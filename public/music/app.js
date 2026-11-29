@@ -8306,7 +8306,19 @@ async function playSong(song, index, forceQuality = null, noPlay = false, isRetr
                 console.error('[Player] Playback failed:', playError);
                 const savedTime = Math.max(audio.currentTime || 0, lastKnownPlaybackTime || 0);
                 if (currentRecoveryState) currentRecoveryState.failureStage = 'playback';
-                await runRecoveryFlow(playError, savedTime);
+                // B① 补全：play() 失败入口也走试听门禁，与 audio:error 共享“最多回退一次”
+                if (currentSourceType === 'preview') {
+                    shouldAutoRecoverPlayback = false;
+                    if (!previewFallbackAttempted) {
+                        previewFallbackAttempted = true;
+                        console.warn('[Player] 试听片段播放失败，最多一次回退到在线完整版...');
+                        playSong(playbackSong, index, targetQuality, noPlay, true);
+                    } else {
+                        console.warn('[Player] 试听片段二次失败，停止自动恢复（避免连发）');
+                    }
+                } else {
+                    await runRecoveryFlow(playError, savedTime);
+                }
             }
         }
 
@@ -8320,7 +8332,19 @@ async function playSong(song, index, forceQuality = null, noPlay = false, isRetr
         if (currentRecoveryState && currentRecoveryState.thisRequestId === thisRequestId && !noPlay) {
             const savedTime = Math.max(audio.currentTime || 0, lastKnownPlaybackTime || 0);
             if (currentRecoveryState) currentRecoveryState.failureStage = 'resolve';
-            await runRecoveryFlow(error, savedTime);
+            // B① 补全：resolve 失败入口也走试听门禁，与 audio:error 共享“最多回退一次”
+            if (currentSourceType === 'preview') {
+                shouldAutoRecoverPlayback = false;
+                if (!previewFallbackAttempted) {
+                    previewFallbackAttempted = true;
+                    console.warn('[Player] 试听片段播放失败，最多一次回退到在线完整版...');
+                    playSong(playbackSong, index, targetQuality, noPlay, true);
+                } else {
+                    console.warn('[Player] 试听片段二次失败，停止自动恢复（避免连发）');
+                }
+            } else {
+                await runRecoveryFlow(error, savedTime);
+            }
         } else {
             setPlayerStatus('播放失败');
             showError(`播放失败: ${error.message || '未知错误'}`);
