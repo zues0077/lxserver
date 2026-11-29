@@ -5787,7 +5787,8 @@ let loadingRequestCounter = 0;   // To identify unique play requests
 let currentLoadingRequestId = 0; // Track latest request ID
 
 let currentQuality = null; // 当前播放音质 (从 settings.preferredQuality 动态获取)
-let currentSourceType = 'normal'; // 当前链接来源类型: 'normal' | 'cache' | 'server_cache'
+let currentSourceType = 'normal'; // 当前链接来源类型: 'normal' | 'cache' | 'server_cache' | 'preview'
+let previewFallbackAttempted = false; // B①: 试听失败最多回退一次
 let currentCacheFolder = 'cache'; // server_cache 时区分目录: 'cache' 缓存副本 | 'music' 已下载文件
 let hintTimeout = null;
 
@@ -5795,6 +5796,7 @@ let hintTimeout = null;
 function getSourceTypeText(sourceType, folder) {
     const map = {
         'server_cache': folder === 'music' ? '已下载文件' : '服务器缓存',
+        'preview': '试听片段',
         'cache': '浏览器链接缓存',
         'normal': '在线解析'
     };
@@ -6848,9 +6850,13 @@ async function fetchSongUrl(song, quality, isRetry = false, isSilent = false, op
             }
             console.log(`[Resolve] Online Success: ${song.name} via ${result.sourceName || 'Unknown'}`);
             clearResolveFailure(backoffKey);
+            // B①: 试听片段单独标记，前端不再当完整版连发重试
+            const resolvedIsPreview = result.isPreview === true || /^soda-preview-/i.test(String(result.sourceId || ''));
             return {
                 url: finalUrl,
-                sourceType: 'normal',
+                sourceType: resolvedIsPreview ? 'preview' : 'normal',
+                isPreview: resolvedIsPreview,
+                previewDurationSec: result.previewDurationSec || 0,
                 // [T5 修正] result.type 可能只是来源类型标记（如本地缓存命中返回 'local'），
                 // 并非音质档。真实音质在 result.quality（服务端本地缓存分支已返回 cached.quality）。
                 // 仅当 type 是有效音质档时才用它，否则回退 result.quality，再兜底请求档位 quality。
@@ -7863,6 +7869,7 @@ async function playSong(song, index, forceQuality = null, noPlay = false, isRetr
     }
 
     if (!isRetry) {
+        previewFallbackAttempted = false;
         lastKnownPlaybackTime = 0;
         // 上游 issue #494：切到非下一首时进度条停在上一首的进度。
         // 两处兜底：① 清掉可能残留的拖拽态（否则 timeupdate 会被 isDragging 直接 return）；
@@ -8146,6 +8153,18 @@ async function playSong(song, index, forceQuality = null, noPlay = false, isRetr
                 return;
             }
 
+            if (currentSourceType === 'preview') {
+                // B①: 试听失败不再走 runRecoveryFlow 连发；最多一次回退到在线完整版
+                shouldAutoRecoverPlayback = false;
+                if (!previewFallbackAttempted) {
+                    previewFallbackAttempted = true;
+                    console.warn('[Player] 试听片段播放失败，最多一次回退到在线完整版...');
+                    playSong(playbackSong, index, targetQuality, noPlay, true);
+                } else {
+                    console.warn('[Player] 试听片段二次失败，停止自动恢复（避免连发）');
+                }
+                return;
+            }
             if (currentSourceType !== 'normal') {
                 shouldAutoRecoverPlayback = false;
                 console.warn(`[Player] ${currentSourceType} link failed, retrying online...`);

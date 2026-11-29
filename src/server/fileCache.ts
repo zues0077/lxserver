@@ -12,7 +12,7 @@ import { buildLyrics, parseLyrics } from '../utils/lrcTool'
 import { formatPlayTime } from '../utils/common'
 import { judgeAudioMismatch, judgeMetadataMismatch } from '@/utils/audioGuard'
 import { verifyTrackOrigin, canVerifyOrigin } from './sourceVerify'
-import { probeAudioDecodable } from './decodeProbe'
+import { probeAudioDecodable, verifyPreviewCache } from './decodeProbe'
 import { getCacheBrowseLocation } from './cacheBrowseLocation'
 import { buildStreamHeaders } from './utils/streamHeaders'
 import { syncLog } from '@/utils/log4js'
@@ -267,6 +267,10 @@ export interface CacheItem {
     isPreview?: boolean
     /** 试听片段实际时长（秒），来自取流时的判定 */
     previewDurationSec?: number
+    /** B②: 命中前解码校验时间戳/文件指纹，绑定 size+mtime，文件被改动即重验 */
+    previewVerifiedAt?: number
+    previewVerifiedSize?: number
+    previewVerifiedMtime?: number
 }
 
 export type CacheFolder = 'cache' | 'music' | 'preview'
@@ -4340,6 +4344,33 @@ export const getPreviewCacheItem = (username: string | undefined, songInfo: any,
         indexManager.remove(user, id, 'preview')
         console.log(`[试听缓存] 条目过期已清理: ${item.name} (TTL=${Math.round(getPreviewTtlMs() / 3600000)}h)`)
         return null
+    }
+    // B②: 命中前解码校验——已落盘的坏试听文件在投放前自愈清除。
+    // 修正3: 验证戳绑 size+mtime，文件被改动即失效重验；
+    // 修正2: degraded（探针无结论）只给 5min 短戳，堵住坏数据靠探针抖动拿 24h 免检的后门。
+    try {
+        const st = fs.statSync(filePath)
+        const stampOk = item.previewVerifiedAt && item.previewVerifiedSize === st.size && item.previewVerifiedMtime === st.mtimeMs
+        const stampFresh = stampOk && (Date.now() - (item.previewVerifiedAt || 0) < 24 * 3600 * 1000)
+        if (!stampFresh) {
+            const v = verifyPreviewCache(filePath)
+            if (!v.ok) {
+                console.warn(`[试听缓存] 命中校验发现坏文件，自愈清理: ${item.name} — ${v.reason}`)
+                try { fs.unlinkSync(filePath) } catch { /* 已删 */ }
+                indexManager.remove(user, id, 'preview')
+                return null
+            }
+            const now = Date.now()
+            item.previewVerifiedAt = v.degraded ? now - (24 * 3600 * 1000 - 5 * 60 * 1000) : now
+            item.previewVerifiedSize = st.size
+            item.previewVerifiedMtime = st.mtimeMs
+            // 落盘验证戳，避免每次重启都全量重验（size+mtime 绑定保证文件被改动仍会重验）
+            indexManager.save(user, 'preview')
+            if (v.degraded) console.warn(`[试听缓存] 命中校验探针无结论，短戳放行: ${item.name}`)
+        }
+    } catch (e: any) {
+        // 校验自身异常按放行处理：不能让增强判据把正常缓存全拦死
+        console.warn(`[试听缓存] 命中校验异常(放行): ${e?.message || e}`)
     }
     return item
 }

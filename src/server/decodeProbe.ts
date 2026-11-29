@@ -91,3 +91,56 @@ export const probeAudioDecodable = (filePath: string): { ok: boolean; reason?: s
         return { ok: true }
     }
 }
+
+/**
+ * B②: 试听缓存命中前的解码校验（比落盘抽检更严，专治已落盘的坏试听文件）。
+ *
+ * 与 probeAudioDecodable 的差异（修正口径）：
+ *  - 只解码音频轨（-vn -map 0:a:0），跳过内嵌封面，避免 mjpeg 封面误报；
+ *  - 尾部用 -sseof -10（负数），原 probeAudioDecodable 的正数写法会被 ffmpeg 拒为无效参数；
+ *  - 判定阈值统一收紧：明确解码特征 ≥1 行 或 错误行 ≥3 即判坏
+ *    （旧 judgeTailProbe 的 ≥2 特征/≥10 行对 11-26 那类坏文件会漏放）；
+ *  - 区分「文件不存在 / 探针参数异常」（degraded，放行不误删）与
+ *    「格式坏到打不开」（moov atom not found / Invalid data found，判坏）。
+ * 返回 degraded=true 表示探针没能给出结论，调用方应只给短验证戳。
+ */
+const PREVIEW_BAD_SIGNATURE = /Decode error rate|Error submitting packet|Prediction is not allowed|channel element .* is not allocated|Number of bands .* exceeds limit|invalid sync code|moov atom not found|Invalid data found when processing input/i
+
+/** B② 判定纯函数（供单测）：head/tail 任一有明确特征≥1行或错误行≥3 即判坏；探针无结论(degraded)则放行。 */
+export const judgePreviewProbe = (
+    headLines: string[], tailLines: string[], headDegraded: boolean, tailDegraded: boolean,
+): { ok: boolean; degraded: boolean; reason?: string } => {
+    const bad = (lines: string[], where: string) => {
+        const sig = lines.filter(l => PREVIEW_BAD_SIGNATURE.test(l))
+        return sig.length >= 1 || lines.length >= 3
+            ? { ok: false, degraded: false, reason: `${where}: ${(sig[0] || lines[0] || '').slice(0, 130)}` }
+            : null
+    }
+    if (!headDegraded) { const v = bad(headLines, 'head'); if (v) return v }
+    if (!tailDegraded) { const v = bad(tailLines, 'tail'); if (v) return v }
+    if (headDegraded || tailDegraded) return { ok: true, degraded: true }
+    return { ok: true, degraded: false }
+}
+
+export const verifyPreviewCache = (filePath: string): { ok: boolean; degraded: boolean; reason?: string } => {
+    const run = (args: string[]): { degraded: boolean; lines: string[] } => {
+        try {
+            const r = spawnSync(ffmpegPath(), args, { timeout: 20000, encoding: 'utf8' })
+            if (r.error && ((r.error as NodeJS.ErrnoException).code === 'ENOENT' || (r.error as NodeJS.ErrnoException).code === 'ETIMEDOUT')) {
+                return { degraded: true, lines: [] }
+            }
+            const lines = String(r.stderr || '').split('\n').map(l => l.trim()).filter(Boolean)
+            // 文件不存在/探针参数异常 → 探针无结论，放行不误删（但调用方只给短戳）
+            if (lines.some(l => /No such file or directory|-sseof value must be negative/.test(l))) {
+                return { degraded: true, lines: [] }
+            }
+            return { degraded: false, lines }
+        } catch {
+            return { degraded: true, lines: [] }
+        }
+    }
+    const head = run(['-v', 'error', '-t', '8', '-i', filePath, '-vn', '-map', '0:a:0', '-f', 'null', '-'])
+    const tail = run(['-v', 'error', '-sseof', '-10', '-i', filePath, '-vn', '-map', '0:a:0', '-f', 'null', '-'])
+    return judgePreviewProbe(head.lines, tail.lines, head.degraded, tail.degraded)
+}
+
