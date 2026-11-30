@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.5.71
+
+- **试听状态用户可见提示（P0）**：播放器对 60 秒试听片段新增状态栏「试听片段（约N秒）」角标、黄色「试听」音源标签；试听被拦截/停止重试时从静默改为弹提示（首次回退/二次停止/60 秒播完收尾），回退文案区分试听场景。同时修复「试听 URL 写入本地缓存后第二次播放丢失试听身份」导致提示失效的问题（试听元数据单独存 `lx_url_preview_*`，命中恢复、一次性消费）。文案避开系统消息抑制词表，按歌 15 秒节流防刷屏。
+- **尾部抽检 -sseof 漏网修复**：`remoteStreamGate.ts` 尾部抽检的 `-sseof` 参数从正数 `10` 改为负数 `-10`（正数被 ffmpeg 拒绝导致尾部坏文件在这一层 100% 漏检），补源码断言回归测试。至此 decodeProbe 两处 + remoteStreamGate 一处三处口径统一。
+- **pendingAborts 资源泄漏修复**：请求终态收口 `settle()` 统一注销 abortFn（先 delete 再置 null，幂等且不影响跳转重发），堵住 timeout/guard/同步抛错/护栏拦截/cancelled 早退等「needle 不回调」路径漏删导致 `trackedSourceResources` 随失败请求单调上涨（实测 1→472）的泄漏；补回归测试。
+- 全套单测 1052/1052；测试容器 A/B 对照验证（1000 次失败请求：旧版 pendingAborts=1000，修复版=0）。
+
 ## v1.5.70
 
 - **汽水试听 via:preview 兜底门禁（线索B）**：新增 `customSource.viaPreviewGuard` 开关（默认关，现状不变）；开启后，ffprobe 探测失败放行时只要 `via` 明确带 `:preview` 仍按试听拦截，避免 60s 试听被当完整版投放。正则严格 `/:preview/i`，不误伤 B站 `audio:q…(试听)`。
