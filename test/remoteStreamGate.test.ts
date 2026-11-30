@@ -1,7 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { dirname, join } from 'node:path'
 import { judgeRemoteGate, parseIntervalSeconds } from '../src/server/remoteStreamGate'
 import { judgeTailProbe } from '../src/server/decodeProbe'
+
+const __dirname = dirname(fileURLToPath(import.meta.url))
 
 // —— parseIntervalSeconds ——
 
@@ -69,6 +74,22 @@ test('judgeRemoteGate: 采样失败窗口（sampled=false）不参与判定', ()
 })
 
 // —— judgeTailProbe（B 型尾部乱序的落盘抽检口径）——
+
+// —— probeRemoteStream 尾部抽检 -sseof 参数（同族 bug 回归）——
+
+/**
+ * 与 decodeProbeSseof.test.ts 同源的 -sseof 漏网回归：
+ * remoteStreamGate.ts 的 probeRemoteStream 尾部抽检曾用正数 '10'，
+ * ffmpeg 要求负值，导致 B 型尾部乱序在此层 100% 漏检。锁住源码必须是 '-10'。
+ */
+test('probeRemoteStream: 尾部抽检 -sseof 必须是负数十（-10），不能是正数 10', () => {
+    const gateSrc = readFileSync(join(__dirname, '..', 'src', 'server', 'remoteStreamGate.ts'), 'utf8')
+    const start = gateSrc.indexOf('export const probeRemoteStream')
+    assert.ok(start >= 0, 'probeRemoteStream 函数体定位失败')
+    const fnBody = gateSrc.slice(start)
+    assert.match(fnBody, /'-sseof',\s*'-10'/, 'probeRemoteStream 尾部抽检应使用 -sseof -10（负数）')
+    assert.doesNotMatch(fnBody, /'-sseof',\s*'10'/, 'probeRemoteStream 尾部抽检不得再用正数 10')
+})
 
 test('judgeTailProbe: 已知损坏特征 ≥1 行 → 拦截', () => {
     const r = judgeTailProbe('[flac @ 0x7415c46a48c0] invalid sync code')
