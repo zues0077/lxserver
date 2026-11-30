@@ -20,6 +20,7 @@ import { configureStdoutBridge } from '@/utils/stdoutBridge'
 
 import { initLogger } from '@/utils/log4js'
 import { startEventLoopMonitor } from '@/utils/eventLoopMonitor'
+import { report as reportBug } from '@/server/utils/bugWatch'
 import defaultConfig from './defaultConfig'
 import { ENV_PARAMS, File } from './constants'
 import { checkAndCreateDirSync } from './utils'
@@ -31,6 +32,7 @@ type ENV_PARAMS_Value_Type = ENV_PARAMS_Type[number]
 
 process.on('uncaughtException', (err) => {
   console.error('[异常捕获] 未捕获的同步异常:', err)
+  reportBug('S1', `[异常捕获] 未捕获的同步异常: ${err?.message || err}`, { stack: (err as any)?.stack })
 })
 process.on('unhandledRejection', (reason: any) => {
   if (global.lx?.config?.['debug.enabled']) {
@@ -44,6 +46,8 @@ process.on('unhandledRejection', (reason: any) => {
       ? String(reason.stack.split('\n').slice(1).find((l: string) => l.trim()) || '').trim().slice(0, 180)
       : ''
     console.warn(`[异步警告] 脚本/网络未捕获异常: ${msg}${frame ? ` @ ${frame}` : ''}`)
+    // bugWatch 会按调用栈自动分流：音源脚本帧归 NOISE 不提示，宿主帧才上报
+    reportBug('S2', `[异步警告] 脚本/网络未捕获异常: ${msg}`, { stack: reason?.stack })
   }
 })
 
@@ -53,7 +57,7 @@ const watchdogTimeoutMs = Number(process.env.EVENT_LOOP_WATCHDOG_TIMEOUT_MS ?? 1
 if (Number.isFinite(watchdogTimeoutMs) && watchdogTimeoutMs > 0) {
   const heartbeat = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
   const watchdogWorker = new Worker(`
-    const { workerData } = require('node:worker_threads')
+    const { workerData, parentPort } = require('node:worker_threads')
     const heartbeat = new Int32Array(workerData.buffer)
     const timeoutMs = workerData.timeoutMs
     let lastValue = Atomics.load(heartbeat, 0)
@@ -68,13 +72,23 @@ if (Number.isFinite(watchdogTimeoutMs) && watchdogTimeoutMs > 0) {
       }
       if (Date.now() - lastBeatAt >= timeoutMs) {
         console.error('[看门狗] 主事件循环心跳超时（' + timeoutMs + 'ms），正在退出进程以触发容器重启')
+        // 主线程侧记录 P0（worker 内无法直接 import bugWatch），先通知再退出
+        try { parentPort?.postMessage({ type: 'watchdog-timeout', timeoutMs }) } catch (e) {}
         try { process.kill(process.pid, 'SIGTERM') } catch (e) {}
         setTimeout(() => { try { process.kill(process.pid, 'SIGKILL') } catch (e) {} }, 5000)
         break
       }
     }
   `, { eval: true, workerData: { buffer: heartbeat.buffer, timeoutMs: watchdogTimeoutMs } })
-  watchdogWorker.on('error', (err: Error) => console.error('[看门狗] Worker 异常:', err.message))
+  watchdogWorker.on('message', (msg: any) => {
+    if (msg?.type === 'watchdog-timeout') {
+      reportBug('S4', `[看门狗] 主事件循环心跳超时（${msg.timeoutMs}ms），进程即将退出`, { forceLevel: 'P0' })
+    }
+  })
+  watchdogWorker.on('error', (err: Error) => {
+    console.error('[看门狗] Worker 异常:', err.message)
+    reportBug('S4', `[看门狗] Worker 异常: ${err.message}`, { forceLevel: 'P0' })
+  })
   watchdogWorker.unref()
   const watchdogHeartbeat = setInterval(() => {
     Atomics.add(heartbeat, 0, 1)

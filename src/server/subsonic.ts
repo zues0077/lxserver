@@ -1419,17 +1419,17 @@ class SubsonicHandler {
     }
 
     private parseDuration(interval: any): number {
-        if (!interval) return 0
-        if (typeof interval === 'number') return interval
-        if (typeof interval === 'string') {
-            if (interval.includes(':')) {
-                const parts = interval.split(':')
-                if (parts.length === 2) return parseInt(parts[0]) * 60 + parseInt(parts[1])
-                if (parts.length === 3) return parseInt(parts[0]) * 3600 + parseInt(parts[1]) * 60 + parseInt(parts[2])
-            }
-            return parseInt(interval) || 0
+        if (interval === null || interval === undefined || interval === '') return 0
+        if (typeof interval === 'number') return Number.isFinite(interval) ? Math.round(interval) : 0
+        // 统一字符串兜底：任何来源的 interval 都先归一化，杜绝 .includes/.split 类型异常
+        const text = String(interval).trim()
+        if (!text) return 0
+        if (text.includes(':')) {
+            const parts = text.split(':')
+            if (parts.length === 2) return parseInt(parts[0]) * 60 + parseInt(parts[1])
+            if (parts.length === 3) return parseInt(parts[0]) * 3600 + parseInt(parts[1]) * 60 + parseInt(parts[2])
         }
-        return 0
+        return parseInt(text) || 0
     }
 
     /**

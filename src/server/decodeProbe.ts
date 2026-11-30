@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import { ffmpegPath } from './xiaoai/transcode'
+import { assertProbeArg, noteProbeDegraded } from '@/server/utils/bugWatch'
 
 /**
  * 下载落盘前的解码抽检（r74）。
@@ -77,13 +78,19 @@ export const probeAudioDecodable = (filePath: string): { ok: boolean; reason?: s
         if (!headVerdict.ok) return headVerdict
         // 头部干净再看尾部（B 型乱序）：探测伪误差按放行处理，只有明确特征才拦
         try {
+            const tailArgs = ['-v', 'error', '-sseof', '-10', '-i', filePath, '-f', 'null', '-']
+            assertProbeArg('decodeProbe.probeAudioDecodable', tailArgs) // 参数写反→P0，不让静默失效再次漏网
             const tail = spawnSync(
                 ffmpegPath(),
-                ['-v', 'error', '-sseof', '-10', '-i', filePath, '-f', 'null', '-'],
+                tailArgs,
                 { timeout: 15000, encoding: 'utf8' },
             )
+            const tailText = String(tail.stderr || '')
+            if (/-sseof value must be negative|Option sseof|Unrecognized option/i.test(tailText)) {
+                noteProbeDegraded('decodeProbe.tail', 'ffmpeg 拒绝 -sseof 参数，抽检未执行')
+            }
             if (!(tail.error && (tail.error as NodeJS.ErrnoException).code === 'ENOENT')) {
-                const tailVerdict = judgeTailProbe(String(tail.stderr || ''))
+                const tailVerdict = judgeTailProbe(tailText)
                 if (!tailVerdict.ok) return tailVerdict
             }
         } catch { /* 尾部抽检异常不拦截 */ }
@@ -143,7 +150,9 @@ export const verifyPreviewCache = (filePath: string): { ok: boolean; degraded: b
         }
     }
     const head = run(['-v', 'error', '-t', '8', '-i', filePath, '-vn', '-map', '0:a:0', '-f', 'null', '-'])
-    const tail = run(['-v', 'error', '-sseof', '-10', '-i', filePath, '-vn', '-map', '0:a:0', '-f', 'null', '-'])
+    const tailArgs = ['-v', 'error', '-sseof', '-10', '-i', filePath, '-vn', '-map', '0:a:0', '-f', 'null', '-']
+    assertProbeArg('decodeProbe.verifyPreviewCache', tailArgs) // 回退成正数即报 P0
+    const tail = run(tailArgs)
     return judgePreviewProbe(head.lines, tail.lines, head.degraded, tail.degraded)
 }
 

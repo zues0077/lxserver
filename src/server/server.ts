@@ -24,6 +24,7 @@ import { isEncryptedRemoteStream } from './utils/streamEncryption'
 import { probeRemoteStream, parseIntervalSeconds } from './remoteStreamGate'
 import { noteSodaPreviewVerdict } from './extraSources/soda'
 import { invalidateDislikeCache } from '@/server/utils/dislikeCache'
+import { getBugWatchSummary, setBugAlerter } from '@/server/utils/bugWatch'
 // 投送前的「时长是否可信」判据：识别占位音频/残片并触发换源（不拒绝播放）
 import { judgePlaybackDuration, parseIntervalSec } from '@/utils/audioGuard'
 // 音源偶尔把 \uXXXX 的反斜杠弄丢，曲名变成 (u5b8cu6574u7248)，需要还原
@@ -2187,6 +2188,13 @@ const sseClients = new Set<http.ServerResponse>()
 // 音乐解析进度 SSE 专属通道: requestId -> response
 const musicProgressClients = new Map<string, http.ServerResponse>()
 
+// P0/P1 告警广播：复用管理后台 SSE 通道（bug_alert），播放器不接，听歌不被打扰。
+// 服务端已按 key 做 10min 去重 + P0/P1 24h 节流，这里只管投递。
+setBugAlerter((evt) => {
+  const msg = `data: ${JSON.stringify({ type: 'bug_alert', level: evt.level, signal: evt.signal, message: evt.message, count: evt.count })}\n\n`
+  for (const client of sseClients) { try { client.write(msg) } catch { /* 断开的客户端忽略 */ } }
+})
+
 // const codeTools: {
 //   timeout: NodeJS.Timer | null
 //   start: () => void
@@ -3037,6 +3045,9 @@ const resolveServerSong = async (
     ? getDownloadQualityCandidates(requestedQuality)
     : [requestedQuality]
   const errors: string[] = []
+  // 与 /api/music/url 的 switchToOtherSource 同款双层硬闸：下载/缓存/小爱链此前是裸 await，
+  // 一个慢源能把整条链拖到几十秒。此处补上「整链 12s + 单候选 5s」，成功路径不变。
+  const tryDeadline = Date.now() + MUSIC_SWITCH_BUDGET_MS
 
   const tryCandidates = async (quality: string, rawCandidates: any[]) => {
     for (const rawCandidate of rawCandidates) {
@@ -3044,8 +3055,23 @@ const resolveServerSong = async (
       const source = candidate?.source
       if (!source || !isPlatformUsableForSwitch(source, username)) continue
 
+      const remain = tryDeadline - Date.now()
+      if (remain <= 800) {
+        errors.push(`${source}/${quality}: skipped by budget`)
+        continue
+      }
+
       try {
-        const result = await resolveSwitchCandidate(candidate, quality, username)
+        const candidateBudget = Math.min(remain, MUSIC_SWITCH_CANDIDATE_MS)
+        const result = await withHardBudget(
+          resolveSwitchCandidate(candidate, quality, username),
+          candidateBudget,
+          `换源 ${source} 取链(下载/缓存)`,
+        )
+        if (result === null) {
+          errors.push(`${source}/${quality}: 取链超出 ${candidateBudget}ms，跳过`)
+          continue
+        }
         if (!result?.url) throw new Error('audio source returned no URL')
         return {
           url: result.url,
@@ -3264,7 +3290,9 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         // 音源活动账本：谁在发请求、谁刚回来响应、谁在加载、谁已被自动降速
         sourceActivity: getSourceActivitySnapshot(),
         // 宿主正在进行的批量动作（音源巡检等）：这类卡顿的真凶是宿主自己
-        hostActivity: getActiveHostActivities()
+        hostActivity: getActiveHostActivities(),
+        // 日志分类层的近期 bug 计数与最近摘要（P0/P1/P2）；近 1h 窗口
+        bugWatch: getBugWatchSummary()
       }))
       return
     }

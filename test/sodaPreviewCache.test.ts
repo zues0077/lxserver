@@ -123,3 +123,20 @@ test('配置开关缺省值：previewCacheEnabled 默认 false（保持现行为
   ;(global as any).lx.config['soda.allowPreview'] = true
   assert.equal(previewCacheEnabled(), true)
 })
+
+test('竞态收口：带有效验证戳的文件在返回前被删，必须返回 null 而不是悬空 item', async () => {
+  // 复刻 verify 期间被并发删除的窗口：给一个 stampFresh 的条目（跳过 verifyPreviewCache），
+  // 但物理文件不存在。修复后 return 前的二次校验会挡住；旧代码会无条件返回 item。
+  const { getCacheDir, indexManager, getPreviewCacheItem } = await mod()
+  const now = Date.now()
+  indexManager.update('u5', {
+    id: 'song5', name: '竞态曲', singer: 'e', album: '', source: 'soda',
+    quality: '128k', filename: 'race.m4a', folder: 'preview', mtime: now,
+    size: 1, ext: 'm4a', isPreview: true,
+    previewVerifiedAt: now, previewVerifiedSize: 1, previewVerifiedMtime: 999,
+  } as any, 'preview')
+  const dir = getCacheDir('u5', 'preview')
+  // 不写物理文件 → statSync 会失败被 catch 放行；关键是 return 前的 existsSync 收口
+  const item = getPreviewCacheItem('u5', { songmid: 'song5' }, '128k')
+  assert.equal(item, null, '文件已被删时必须返回 null，绝不返回指向已删文件的 item')
+})

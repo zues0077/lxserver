@@ -4356,8 +4356,10 @@ export const getPreviewCacheItem = (username: string | undefined, songInfo: any,
             const v = verifyPreviewCache(filePath)
             if (!v.ok) {
                 console.warn(`[试听缓存] 命中校验发现坏文件，自愈清理: ${item.name} — ${v.reason}`)
-                try { fs.unlinkSync(filePath) } catch { /* 已删 */ }
+                // 竞态修正：先摘索引（逻辑删除），再删物理文件。
+                // 并发请求即使已持有 item 引用，也会被下方 return 前的二次校验挡住。
                 indexManager.remove(user, id, 'preview')
+                try { fs.unlinkSync(filePath) } catch { /* 已删 */ }
                 return null
             }
             const now = Date.now()
@@ -4372,6 +4374,13 @@ export const getPreviewCacheItem = (username: string | undefined, songInfo: any,
         // 校验自身异常按放行处理：不能让增强判据把正常缓存全拦死
         console.warn(`[试听缓存] 命中校验异常(放行): ${e?.message || e}`)
     }
+    // 竞态修正：verifyPreviewCache 期间（两次 spawnSync 最坏 40s）可能被并发自愈或
+    // clearPreviewCacheForSong 删掉文件+索引。绝不把指向已删文件的 item 交给上层拼 URL。
+    try {
+        if (!fs.existsSync(filePath)) return null
+        const still = indexManager.get(user, id, 'preview', quality || item.quality, true)
+        if (!still || still.filename !== item.filename) return null
+    } catch { return null }
     return item
 }
 

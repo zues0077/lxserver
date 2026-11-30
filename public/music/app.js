@@ -6521,8 +6521,9 @@ async function findOtherSourceMatches(song, isSilent = false, options = {}) {
  * 辅助：将 mm:ss 转换为秒数
  */
 function timeToSeconds(timeStr) {
-    if (!timeStr || !timeStr.includes(':')) return 0;
-    const parts = timeStr.split(':');
+    const s = String(timeStr || '').trim();
+    if (!s || s.indexOf(':') === -1) return 0;
+    const parts = s.split(':');
     if (parts.length === 2) {
         return parseInt(parts[0]) * 60 + parseInt(parts[1]);
     }
@@ -6876,12 +6877,16 @@ async function fetchSongUrl(song, quality, isRetry = false, isSilent = false, op
                     localStorage.setItem(cacheKey, finalUrl);
                     // 试听 URL 单独记一份元数据；原 lx_url_* 仍存纯字符串，避免旧缓存解析炸掉
                     const isPreviewUrl = result.isPreview === true || /^soda-preview-/i.test(String(result.sourceId || ''));
+                    const previewKey = `lx_url_preview_${cleanedSong.id}_${quality}`;
                     if (isPreviewUrl) {
-                        localStorage.setItem(`lx_url_preview_${cleanedSong.id}_${quality}`, JSON.stringify({
+                        localStorage.setItem(previewKey, JSON.stringify({
                             durationSec: Number(result.previewDurationSec) || 0,
                             sourceId: result.sourceId || '',
                             sourceName: result.sourceName || ''
                         }));
+                    } else {
+                        // 本次是完整版：抹掉同 key 可能残留的试听元数据，避免下次命中被误标试听
+                        try { localStorage.removeItem(previewKey); } catch (e) { }
                     }
                     updateStorageStatsUI();
                 } catch (e) { }
@@ -7009,6 +7014,7 @@ async function prefetchNextSong(startFromIndex = null, depth = 0) {
         // 3. 探活获取到的链接
         if (!(await probeUrl(result.url))) {
             localStorage.removeItem(`lx_url_${cleanSongData(nextSong).id}_${targetQual}`);
+            try { localStorage.removeItem(`lx_url_preview_${cleanSongData(nextSong).id}_${targetQual}`); } catch (e) { }
             result = await resolveSongUrl(nextSong, targetQual, true, true);
         }
 
@@ -8239,7 +8245,10 @@ async function playSong(song, index, forceQuality = null, noPlay = false, isRetr
             if (currentSourceType !== 'normal') {
                 shouldAutoRecoverPlayback = false;
                 console.warn(`[Player] ${currentSourceType} link failed, retrying online...`);
-                if (currentSourceType === 'cache') localStorage.removeItem(`lx_url_${cleanSongData(playbackSong).id}_${currentQuality || targetQuality}`);
+                if (currentSourceType === 'cache') {
+                    localStorage.removeItem(`lx_url_${cleanSongData(playbackSong).id}_${currentQuality || targetQuality}`);
+                    try { localStorage.removeItem(`lx_url_preview_${cleanSongData(playbackSong).id}_${currentQuality || targetQuality}`); } catch (e) { }
+                }
                 playSong(playbackSong, index, targetQuality, noPlay, currentSourceType === 'server_cache' ? 'local_retry' : true);
                 return;
             }
@@ -8248,6 +8257,7 @@ async function playSong(song, index, forceQuality = null, noPlay = false, isRetr
             shouldAutoRecoverPlayback = false;
             try {
                 localStorage.removeItem(`lx_url_${cleanSongData(playbackSong).id}_${currentQuality || targetQuality}`);
+                localStorage.removeItem(`lx_url_preview_${cleanSongData(playbackSong).id}_${currentQuality || targetQuality}`);
             } catch (e) { }
             const mediaError = audio.error || new Error('媒体播放失败');
             if (currentRecoveryState) currentRecoveryState.failureStage = 'playback';

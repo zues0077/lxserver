@@ -4402,6 +4402,16 @@ class App {
             try {
                 const data = JSON.parse(event.data);
 
+                // 0. 分级告警：服务端只对 P0/P1 发此类消息（P2/噪声只在日志里）
+                if (data.type === 'bug_alert') {
+                    if (typeof window.showToast === 'function') {
+                        const title = data.level === 'P0' ? '严重内部异常' : '需要关注';
+                        const times = data.count > 1 ? `（第 ${data.count} 次）` : '';
+                        window.showToast('error', `${title}：${data.message}${times}`, 6000);
+                    }
+                    return;
+                }
+
                 // 1. 实时日志推送
                 if (data.type === 'sync_log' && data.log) {
                     this.appendLiveSyncLog(data.log);

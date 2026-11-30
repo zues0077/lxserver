@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
 import { ffmpegPath } from './xiaoai/transcode'
+import { assertProbeArg } from '@/server/utils/bugWatch'
 
 /**
  * R75-1: 汽水直链「可播性门禁」（取链出口拦截，2026-11-07）。
@@ -174,7 +175,9 @@ export const probeRemoteStream = async (url: string, expectedSec: number): Promi
         // ③ 尾部解码（B 型「尾部乱序」）——头部已拦截时不必再花这一步
         // -sseof 必须是负数（-10）：ffmpeg 要求负值，正数会被拒为无效参数导致尾部抽检从未执行
         // （同族 bug 曾出现在 decodeProbe.ts，此处 2026-11-30 一并修正）
-        const tailErrs = await decodeRemoteWindow(u, ['-sseof', '-10'])
+        const tailArgs = ['-sseof', '-10']
+        assertProbeArg('remoteStreamGate.probeRemoteStream', tailArgs) // 回退成正数即报 P0
+        const tailErrs = await decodeRemoteWindow(u, tailArgs)
         const windows: WindowResult[] = [
             { at: 'head', errLines: headErrs, sampled: headErrs >= 0 },
             { at: 'tail', errLines: tailErrs, sampled: tailErrs >= 0 },
