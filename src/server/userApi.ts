@@ -1162,6 +1162,14 @@ async function createLxRequest(
             if (settled) return false
             settled = true
             clearGuard()
+            // [PATCH] 所有终态（响应/超时护栏/同步抛错/护栏拦截/cancelled 早退/脚本 abort）
+            // 都必经 settle 且只执行一次。abortFn 登记在 pendingAborts 里的注销统一收敛到这里，
+            // 避免 timeout 等「needle 不回调」路径漏删导致 pendingAborts 随失败请求单调上涨。
+            // 先 delete 再置 null：保证幂等，也避免跳转重发处「先删旧 fn」误删新 fn。
+            if (abortHolder.fn) {
+                pendingAborts?.delete(abortHolder.fn)
+                abortHolder.fn = null
+            }
             return true
         }
         const failOnce = (err: any) => {
