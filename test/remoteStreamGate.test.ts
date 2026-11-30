@@ -70,14 +70,21 @@ test('judgeRemoteGate: 采样失败窗口（sampled=false）不参与判定', ()
 
 // —— judgeTailProbe（B 型尾部乱序的落盘抽检口径）——
 
-test('judgeTailProbe: 已知损坏特征 ≥2 行 → 拦截', () => {
+test('judgeTailProbe: 已知损坏特征 ≥1 行 → 拦截', () => {
+    const r = judgeTailProbe('[flac @ 0x7415c46a48c0] invalid sync code')
+    assert.strictEqual(r.ok, false)
+    assert.match(r.reason || '', /invalid sync code/)
+})
+
+test('judgeTailProbe: Error submitting packet / Invalid data found（尾部坏文件实测特征）→ 拦截', () => {
     const stderr = [
-        '[flac @ 0x7415c46a48c0] invalid sync code',
-        '[flac @ 0x7415c46a48c0] invalid sync code',
+        '[mp3float] Header missing',
+        '[dec:mp3float] Error submitting packet to decoder: Invalid data found when processing input',
+        '[dec:mp3float] Decode error rate 1 exceeds maximum 0.666667',
     ].join('\n')
     const r = judgeTailProbe(stderr)
     assert.strictEqual(r.ok, false)
-    assert.match(r.reason || '', /invalid sync code/)
+    assert.match(r.reason || '', /Error submitting packet|Decode error rate/)
 })
 
 test('judgeTailProbe: 错误行数 ≥10 → 拦截', () => {

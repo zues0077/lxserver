@@ -39,16 +39,19 @@ export const judgeDecodeProbe = (stderr: string, code: number): { ok: boolean; r
  * 尾部抽检判定（纯函数，供单测；R75 补充）。
  *
  * 背景：2026-11-07 任素汐审计实测「B 型尾部乱序」——《岁岁》flac 前 85% 完好、
- * 最后 15% 全是 `invalid sync code`，头部 8 秒抽检完全看不见。尾部抽检对
- * `-sseof` 不兼容的容器可能产生探测伪误差，所以口径放宽：
- *  - 已知损坏特征（同上）≥ 2 行 → 坏；
- *  - 错误行数 ≥ 10 → 坏；
- *  - 其余（低频零散错误/退出码非 0）→ 放行（宁可漏杀不误杀）。
+ * 最后 15% 全是 `invalid sync code`，头部 8 秒抽检完全看不见。
+ * 口径（2026-11-30 收紧，随 -sseof 正数 bug 修复）：
+ *  -sseof 曾用正数 10（被 ffmpeg 拒为无效参数），尾部抽检从未真正执行；当时担心
+ *  “不兼容容器伪误差”而放宽口径。参数修成 -10 后尾部抽检真正生效，健康文件在
+ *  -v error 下 stderr 为空，故 signature 对齐 B② PREVIEW_BAD_SIGNATURE：
+ *  - 明确损坏特征（见正则）≥ 1 行 → 坏；
+ *  - 错误行数 ≥ 10 → 坏（零散错误兜底）；
+ *  - 其余 → 放行（宁可漏杀不误杀）。
  */
 export const judgeTailProbe = (stderr: string): { ok: boolean; reason?: string } => {
     const lines = String(stderr || '').split('\n').map(l => l.trim()).filter(Boolean)
-    const signature = lines.filter(l => /Prediction is not allowed|channel element .* is not allocated|Number of bands .* exceeds limit|invalid sync code|Decode error rate/i.test(l))
-    if (signature.length >= 2) {
+    const signature = lines.filter(l => /Decode error rate|Error submitting packet|Invalid data found when processing input|Prediction is not allowed|channel element .* is not allocated|Number of bands .* exceeds limit|invalid sync code/i.test(l))
+    if (signature.length >= 1) {
         return { ok: false, reason: `尾部解码异常: ${signature[0].slice(0, 130)}` }
     }
     if (lines.length >= 10) {
@@ -76,7 +79,7 @@ export const probeAudioDecodable = (filePath: string): { ok: boolean; reason?: s
         try {
             const tail = spawnSync(
                 ffmpegPath(),
-                ['-v', 'error', '-sseof', '10', '-i', filePath, '-f', 'null', '-'],
+                ['-v', 'error', '-sseof', '-10', '-i', filePath, '-f', 'null', '-'],
                 { timeout: 15000, encoding: 'utf8' },
             )
             if (!(tail.error && (tail.error as NodeJS.ErrnoException).code === 'ENOENT')) {
