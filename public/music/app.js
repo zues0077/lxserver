@@ -5789,8 +5789,23 @@ let currentLoadingRequestId = 0; // Track latest request ID
 let currentQuality = null; // 当前播放音质 (从 settings.preferredQuality 动态获取)
 let currentSourceType = 'normal'; // 当前链接来源类型: 'normal' | 'cache' | 'server_cache' | 'preview'
 let previewFallbackAttempted = false; // B①: 试听失败最多回退一次
+let currentPreviewDurationSec = 0;          // 试听片段时长（秒），与 currentSourceType 同步生命周期
+let currentPreviewSourceName = '';          // 后端 sourceName，如「汽水试听」
+let lastPreviewNoticeKey = '';              // 按歌去重的提示 key，仿 lastSwitchNoticeKey
+let lastPreviewToastAt = 0;                 // 时间节流兜底
+let previewFallbackInFlight = false;        // 试听回退进行中，供回退文案区分（一次性消费）
 let currentCacheFolder = 'cache'; // server_cache 时区分目录: 'cache' 缓存副本 | 'music' 已下载文件
 let hintTimeout = null;
+
+// 只在「确实发生试听异常」时放行提示，返回是否真的可以弹（按歌 key + 15 秒节流）
+function notifyPreviewIssue(song, kind) {
+    const id = (song && (song.id || song.songmid || song.name)) || '';
+    const key = `${id}|preview-${kind}`;
+    if (lastPreviewNoticeKey === key && Date.now() - lastPreviewToastAt < 15000) return false;
+    lastPreviewNoticeKey = key;
+    lastPreviewToastAt = Date.now();
+    return true;
+}
 
 // 获取来源类型的中文描述
 function getSourceTypeText(sourceType, folder) {
@@ -6727,6 +6742,25 @@ async function fetchSongUrl(song, quality, isRetry = false, isSilent = false, op
             console.log(`[Cache] Link Hit: ${cleanedSong.name} (${quality})`);
             // 核心修复：命中本地缓存时也必须应用代理逻辑，否则 HTTPS 下无法播放 HTTP 缓存链接
             cachedUrl = await applyAutoProxy(cachedUrl, song);
+            const previewKey = `lx_url_preview_${cleanedSong.id}_${quality}`;
+            let previewMeta = null;
+            try {
+                const previewRaw = localStorage.getItem(previewKey);
+                if (previewRaw) previewMeta = JSON.parse(previewRaw);
+            } catch (e) { previewMeta = null; }
+            if (previewMeta) {
+                // 一次性元数据：读完即删，避免永久把这条链接钉死为试听
+                try { localStorage.removeItem(previewKey); } catch (e) { }
+                return {
+                    url: cachedUrl,
+                    sourceType: 'preview',
+                    isPreview: true,
+                    previewDurationSec: Number(previewMeta.durationSec) || 0,
+                    sourceName: previewMeta.sourceName || '',
+                    sourceId: previewMeta.sourceId || '',
+                    quality
+                };
+            }
             return { url: cachedUrl, sourceType: 'cache', quality };
         }
     }
@@ -6840,6 +6874,15 @@ async function fetchSongUrl(song, quality, isRetry = false, isSilent = false, op
             if (settings.enableSongUrlCache !== false) {
                 try {
                     localStorage.setItem(cacheKey, finalUrl);
+                    // 试听 URL 单独记一份元数据；原 lx_url_* 仍存纯字符串，避免旧缓存解析炸掉
+                    const isPreviewUrl = result.isPreview === true || /^soda-preview-/i.test(String(result.sourceId || ''));
+                    if (isPreviewUrl) {
+                        localStorage.setItem(`lx_url_preview_${cleanedSong.id}_${quality}`, JSON.stringify({
+                            durationSec: Number(result.previewDurationSec) || 0,
+                            sourceId: result.sourceId || '',
+                            sourceName: result.sourceName || ''
+                        }));
+                    }
                     updateStorageStatsUI();
                 } catch (e) { }
             }
@@ -7870,6 +7913,11 @@ async function playSong(song, index, forceQuality = null, noPlay = false, isRetr
 
     if (!isRetry) {
         previewFallbackAttempted = false;
+        currentSourceType = 'normal';
+        currentPreviewDurationSec = 0;
+        currentPreviewSourceName = '';
+        lastPreviewNoticeKey = '';
+        previewFallbackInFlight = false;
         lastKnownPlaybackTime = 0;
         // 上游 issue #494：切到非下一首时进度条停在上一首的进度。
         // 两处兜底：① 清掉可能残留的拖拽态（否则 timeupdate 会被 isDragging 直接 return）；
@@ -7977,12 +8025,18 @@ async function playSong(song, index, forceQuality = null, noPlay = false, isRetr
     }
 
     // Show persistent loading toast
+    const isPreviewFallbackRetry = previewFallbackInFlight;
+    previewFallbackInFlight = false; // 一次性消费，避免影响后续普通重试
     if (!isRetry) {
         RecoveryToast.dismiss();
         showInfo(`正在加载: ${song.name}...`);
     } else if (isRetry === true) {
         if (!RecoveryToast.isActive()) {
-            showInfo(`链接过期或失效，正在为您重新在线解析: ${song.name}...`);
+            if (isPreviewFallbackRetry) {
+                showInfo(`当前为试听片段，正在获取完整版：${song.name}...`);
+            } else {
+                showInfo(`链接过期或失效，正在为您重新在线解析: ${song.name}...`);
+            }
         }
     }
 
@@ -8077,6 +8131,12 @@ async function playSong(song, index, forceQuality = null, noPlay = false, isRetr
             else if (urlResult.sourceType === 'server_cache') detail = urlResult.folder === 'music' ? '命中已下载文件' : '命中服务器缓存';
             else if (sourceName) detail = `${sourceName} 解析成功`;
             showSuccess(`[预读] ${song.name} ${detail}`);
+        } else if (urlResult.sourceType === 'preview' && !urlResult.isPrefetch) {
+            // 「当前正在听试听」属于必须知情的状态；按歌 15 秒去重，预读阶段不弹
+            if (!RecoveryToast.isActive() && notifyPreviewIssue(song, 'active')) {
+                const sec = Number(urlResult.previewDurationSec) > 0 ? `，仅约 ${Math.round(urlResult.previewDurationSec)} 秒` : '';
+                showToast('info', `《${song.name}》当前为试听片段${sec}，不是完整版`, 4000);
+            }
         } else if (urlResult.sourceType !== 'normal') {
             // 非在线解析（如命中本地/服务器缓存），WebSocket 进度不会触发，需手动显示
             if (!RecoveryToast.isActive()) {
@@ -8094,6 +8154,8 @@ async function playSong(song, index, forceQuality = null, noPlay = false, isRetr
         let finalUrl = urlResult.url;
         currentQuality = urlResult.quality;
         currentSourceType = urlResult.sourceType;
+        currentPreviewDurationSec = Math.min(3600, Math.max(0, Math.round(Number(urlResult.previewDurationSec) || 0)));
+        currentPreviewSourceName = urlResult.sourceName || '';
         currentCacheFolder = urlResult.folder || 'cache';
         const playbackSong = (urlResult.switchedSource && urlResult.songInfo) ? urlResult.songInfo : song;
         if (playbackSong !== song) {
@@ -8159,9 +8221,18 @@ async function playSong(song, index, forceQuality = null, noPlay = false, isRetr
                 if (!previewFallbackAttempted) {
                     previewFallbackAttempted = true;
                     console.warn('[Player] 试听片段播放失败，最多一次回退到在线完整版...');
+                    if (notifyPreviewIssue(playbackSong || song, 'fallback')) {
+                        showToast('info', '当前只有试听片段，正在尝试完整版…', 4000);
+                    }
+                    previewFallbackInFlight = true;
                     playSong(playbackSong, index, targetQuality, noPlay, true);
                 } else {
                     console.warn('[Player] 试听片段二次失败，停止自动恢复（避免连发）');
+                    setPlayerStatus('试听片段无法播放，已停止重试', false);
+                    updatePlayButton(false);
+                    if (notifyPreviewIssue(playbackSong || song, 'stopped')) {
+                        showToast('error', '试听片段无法完整播放，已停止自动重试。可手动切换平台，或到后台登录对应平台账号后再试', 6000);
+                    }
                 }
                 return;
             }
@@ -8312,9 +8383,18 @@ async function playSong(song, index, forceQuality = null, noPlay = false, isRetr
                     if (!previewFallbackAttempted) {
                         previewFallbackAttempted = true;
                         console.warn('[Player] 试听片段播放失败，最多一次回退到在线完整版...');
+                        if (notifyPreviewIssue(playbackSong || song, 'fallback')) {
+                            showToast('info', '当前只有试听片段，正在尝试完整版…', 4000);
+                        }
+                        previewFallbackInFlight = true;
                         playSong(playbackSong, index, targetQuality, noPlay, true);
                     } else {
                         console.warn('[Player] 试听片段二次失败，停止自动恢复（避免连发）');
+                        setPlayerStatus('试听片段无法播放，已停止重试', false);
+                        updatePlayButton(false);
+                        if (notifyPreviewIssue(playbackSong || song, 'stopped')) {
+                            showToast('error', '试听片段无法完整播放，已停止自动重试。可手动切换平台，或到后台登录对应平台账号后再试', 6000);
+                        }
                     }
                 } else {
                     await runRecoveryFlow(playError, savedTime);
@@ -8338,9 +8418,18 @@ async function playSong(song, index, forceQuality = null, noPlay = false, isRetr
                 if (!previewFallbackAttempted) {
                     previewFallbackAttempted = true;
                     console.warn('[Player] 试听片段播放失败，最多一次回退到在线完整版...');
+                    if (notifyPreviewIssue(playbackSong || song, 'fallback')) {
+                        showToast('info', '当前只有试听片段，正在尝试完整版…', 4000);
+                    }
+                    previewFallbackInFlight = true;
                     playSong(playbackSong, index, targetQuality, noPlay, true);
                 } else {
                     console.warn('[Player] 试听片段二次失败，停止自动恢复（避免连发）');
+                    setPlayerStatus('试听片段无法播放，已停止重试', false);
+                    updatePlayButton(false);
+                    if (notifyPreviewIssue(playbackSong || song, 'stopped')) {
+                        showToast('error', '试听片段无法完整播放，已停止自动重试。可手动切换平台，或到后台登录对应平台账号后再试', 6000);
+                    }
                 }
             } else {
                 await runRecoveryFlow(error, savedTime);
@@ -8376,7 +8465,7 @@ function setPlayerStatus(status, isPlaying = null, isLoading = false) {
     }
 
     // 处理其他固定文本状态
-    if (typeof status === 'string' && (status.includes('请点击') || status.includes('即将跳过'))) {
+    if (typeof status === 'string' && (status.includes('请点击') || status.includes('即将跳过') || status.includes('试听片段无法播放'))) {
         // [Fix] 如果音频已经在播放，忽略“请点击”提示，直接落入下方获取实时状态逻辑，避免 UI 冲突
         if (status.includes('请点击') && audio && !audio.paused) {
             // Fall through to show real playStatus
@@ -8415,7 +8504,10 @@ function setPlayerStatus(status, isPlaying = null, isLoading = false) {
     }
 
     // 根据链接来源添加提示
-    if (currentSourceType === 'cache') {
+    if (currentSourceType === 'preview') {
+        const sec = currentPreviewDurationSec > 0 ? `（约${currentPreviewDurationSec}秒）` : '';
+        statusText += ` 【试听片段${sec}】`;
+    } else if (currentSourceType === 'cache') {
         statusText += ' 【缓存链接】';
     } else if (currentSourceType === 'server_cache') {
         statusText += currentCacheFolder === 'music' ? ' 【已下载】' : ' 【缓存】';
@@ -8641,7 +8733,10 @@ function updatePlayerInfo(song, actualQuality) {
                 ? (song === currentPlayingSong ? currentQuality : null)
                 : actualQuality;
             const qualityTags = resolvedQuality ? getQualityTags({ quality: resolvedQuality }) : '';
-            sourceEl.innerHTML = getSourceTag(song.source) + qualityTags;
+            const previewTag = currentSourceType === 'preview'
+                ? `<span class="song-tag t-badge-yellow border-yellow-200 dark:border-yellow-500/30 transition-colors" title="${escapeHtmlText(currentPreviewSourceName || '试听片段')}">试听</span>`
+                : '';
+            sourceEl.innerHTML = getSourceTag(song.source) + previewTag + qualityTags;
             sourceEl.classList.remove('hidden');
         } else {
             sourceEl.innerHTML = '';
@@ -9229,6 +9324,9 @@ window.updatePositionState = updatePositionState; // 暴露给保活模块调用
 // 歌曲播放结束时根据播放模式处理
 audio.addEventListener('ended', () => {
     shouldAutoRecoverPlayback = false;
+    if (currentSourceType === 'preview' && currentPlayingSong && notifyPreviewIssue(currentPlayingSong, 'ended')) {
+        showToast('info', '试听片段已播完，自动播放下一首', 3000);
+    }
     playNext();
 });
 
@@ -10403,7 +10501,8 @@ async function clearCache(type) {
         // [Fix] 统一使用 lx_lyric_ 和 lx_url_ 前缀进行清理
         if (type === 'lyric' && key.startsWith('lx_lyric_')) {
             keysToRemove.push(key);
-        } else if (type === 'url' && key.startsWith('lx_url_')) {
+        } else if (type === 'url' && (key.startsWith('lx_url_') || key.startsWith('lx_url_preview_'))) {
+            // lx_url_preview_* 本身也以 lx_url_ 开头；此处显式列出只为可读性，仍是单个 if，不会重复入列
             keysToRemove.push(key);
         }
     }
