@@ -1159,10 +1159,13 @@ const pickMusicUrlBudget = (key: string): number => {
 }
 
 // 远端流加密探测见 `utils/streamEncryption.ts`（server.ts 与 extraSources/soda.ts 共用）
-const buildMusicUrlFailKey = (songInfo: any, quality: string, username: string): string => {
+const buildMusicUrlFailKey = (songInfo: any, quality: string, username: string, enableAutoSwitchApiSource?: boolean): string => {
   const id = String(songInfo?.songmid || songInfo?.id || songInfo?.hash || songInfo?.name || '')
   // 必须带用户名：不同用户的可用音源/平台账号不一样，A 取不到不代表 B 取不到
-  return `${username || ''}|${String(songInfo?.source || '')}|${id}|${quality || ''}`
+  // 必须带自动换源开关：关时 userApi.ts 只试第一个候选、开时试全候选，同一首歌的失败结论
+  // 在两种语义下不能互相复用（否则开着关过的结论会污染）。归一化：undefined 与 true 都是 auto。
+  const auto = enableAutoSwitchApiSource === false ? 'noauto' : 'auto'
+  return `${username || ''}|${String(songInfo?.source || '')}|${id}|${quality || ''}|${auto}`
 }
 
 /**
@@ -1186,6 +1189,9 @@ const buildMusicUrlFlightKey = (payload: any, username: string): string => {
     String(payload?.quality || ''),
     excludes,
     payload?.noCache ? 'nocache' : '',
+    // 自动换源开关会改变候选集（关时只试第一个），语义不同不能合并；
+    // 归一化：不传（默认开）与显式 true 都算 auto，避免同一语义被拆成两个键。
+    payload?.enableAutoSwitchApiSource === false ? 'noauto' : 'auto',
   ].join('|')
 }
 
@@ -10206,7 +10212,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
 
             let result: any
             // 失败短缓存用的键：平台 + 曲目标识 + 音质（换音质/换平台视为新请求）
-            const failKey = buildMusicUrlFailKey(songInfo, quality || '', verifiedUsername)
+            const failKey = buildMusicUrlFailKey(songInfo, quality || '', verifiedUsername, enableAutoSwitchApiSource)
             // 首次点播给宽预算（别误杀慢源），进入失败重试态才收紧
             const budgetMs = pickMusicUrlBudget(failKey)
 

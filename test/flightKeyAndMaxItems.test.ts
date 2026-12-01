@@ -21,17 +21,23 @@ const slice = (from: string, to: string): string => {
   return src.slice(start, end)
 }
 
-const raw = slice('const buildMusicUrlFlightKey', 'const readMusicUrlFailure')
-// const 声明是词法作用域，不会自动挂到 vm 的全局对象上，手动导出一下
-const js = raw.replace(/:\s*(any|string|number|boolean)\b/g, '')
+const rawFlight = slice('const buildMusicUrlFlightKey', 'const readMusicUrlFailure')
+const rawFail = slice('const buildMusicUrlFailKey', '/**\n * 并发取链合并的键')
+// const 声明是词法作用域，不会自动挂到 vm 的全局对象上，手动导出一下。
+// 擦除 TS 类型注解：既处理 `: boolean`，也处理可选参数 `?: boolean`（后者擦完会留下裸 `?`）。
+const stripTs = (s: string): string => s
+  .replace(/\?:\s*(any|string|number|boolean)\b/g, '')
+  .replace(/:\s*(any|string|number|boolean)\b/g, '')
+const js = stripTs(rawFlight) + '\n' + stripTs(rawFail)
   + '\nglobalThis.buildMusicUrlFlightKey = buildMusicUrlFlightKey'
+  + '\nglobalThis.buildMusicUrlFailKey = buildMusicUrlFailKey'
   + '\nglobalThis.clampSearchMaxItems = clampSearchMaxItems'
 
 const sandbox: any = { console, Math, String, Number, Array, Object, JSON }
 vm.createContext(sandbox)
 vm.runInContext(js, sandbox)
 
-const { buildMusicUrlFlightKey, clampSearchMaxItems } = sandbox
+const { buildMusicUrlFlightKey, buildMusicUrlFailKey, clampSearchMaxItems } = sandbox
 
 const payload = (over: any = {}) => ({
   songInfo: {
@@ -96,4 +102,35 @@ test('maxItems：正常值原样返回，上下限夹紧', () => {
   assert.equal(clampSearchMaxItems('300.7'), 301)
   assert.equal(clampSearchMaxItems('10'), 50, '下限 50：聚合搜索每源至少也要够一屏')
   assert.equal(clampSearchMaxItems('5000'), 1200, '上限 1200：不能比原来的全量口径还大')
+})
+
+// 失败短缓存键纳入 enableAutoSwitchApiSource：关/开两种语义不能互相污染结论
+const failPayload = () => ({ songmid: 'abc123', source: 'soda' })
+
+test('failKey：自动换源开/关生成的键必须不同（避免复用错误结论）', () => {
+  const on = buildMusicUrlFailKey(failPayload(), '320k', 'alice', true)
+  const off = buildMusicUrlFailKey(failPayload(), '320k', 'alice', false)
+  assert.notEqual(on, off)
+})
+
+test('failKey：不传与显式 true 是同一语义（auto），键相同，避免无谓分裂', () => {
+  const omitted = buildMusicUrlFailKey(failPayload(), '320k', 'alice')
+  const explicitTrue = buildMusicUrlFailKey(failPayload(), '320k', 'alice', true)
+  assert.equal(omitted, explicitTrue)
+})
+
+test('failKey：用户/平台/曲目/音质任一不同仍是不同键（原有隔离不被破坏）', () => {
+  const base = buildMusicUrlFailKey(failPayload(), '320k', 'alice', true)
+  assert.notEqual(base, buildMusicUrlFailKey(failPayload(), '320k', 'bob', true))
+  assert.notEqual(base, buildMusicUrlFailKey(failPayload(), '128k', 'alice', true))
+  assert.notEqual(base, buildMusicUrlFailKey({ songmid: 'other', source: 'soda' }, '320k', 'alice', true))
+  assert.notEqual(base, buildMusicUrlFailKey({ songmid: 'abc123', source: 'wy' }, '320k', 'alice', true))
+})
+
+test('flightKey：enableAutoSwitchApiSource 开/关不能合并，不传等同 true', () => {
+  const on = buildMusicUrlFlightKey(payload(), 'alice')
+  const off = buildMusicUrlFlightKey(payload({ enableAutoSwitchApiSource: false }), 'alice')
+  const explicitTrue = buildMusicUrlFlightKey(payload({ enableAutoSwitchApiSource: true }), 'alice')
+  assert.notEqual(on, off, '关自动换源与开自动换源语义不同，不能合并')
+  assert.equal(on, explicitTrue, '不传与显式 true 应合并')
 })
