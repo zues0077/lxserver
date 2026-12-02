@@ -27,6 +27,7 @@ import {
   parseVideoModel,
   shapePlainFetch,
   videoItems,
+  PLAYLIST_TAGS,
 } from '../src/server/extraSources/soda'
 import type { SodaStreamDiagnosis } from '../src/server/extraSources/soda'
 
@@ -344,5 +345,25 @@ test('mapPlayerInfoItems: 带出每个码率项的 play_auth（GetPlayInfo 取�
   assert.equal(items.length, 2)
   assert.equal(items[0].play_auth, 'ENC_AAA')
   assert.equal(items[1].play_auth, 'ENC_BBB')
+})
+
+// ---- 歌单分类标签 ----
+
+test('PLAYLIST_TAGS：id 与 name 一致、无重复、覆盖原有6词并新增约20个场景/曲风词', () => {
+  const ids = PLAYLIST_TAGS.map(t => t.id)
+  assert.equal(new Set(ids).size, ids.length, '分类 id 不得重复')
+  for (const t of PLAYLIST_TAGS) {
+    assert.equal(t.id, t.name, 'id/name 需一致（tagId 直接当搜索关键词）')
+    assert.ok(t.name.trim(), '分类名不得为空')
+  }
+  // 原有 6 个必须保留
+  for (const base of ['热歌', '抖音爆款', '华语', '民谣', '说唱', '电子']) {
+    assert.ok(ids.includes(base), `原有分类 ${base} 不得丢失`)
+  }
+  // 新增的场景/曲风分类（均已低频预检可搜到真实歌单）
+  for (const added of ['夜晚', '治愈', '助眠', '开车', '睡前', '健身', '轻音乐', 'R&B', '摇滚', '国风', '粤语', 'DJ']) {
+    assert.ok(ids.includes(added), `新增分类 ${added} 缺失`)
+  }
+  assert.ok(ids.length >= 24, `分类数应扩到约26个，实际 ${ids.length}`)
 })
 

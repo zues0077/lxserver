@@ -1783,12 +1783,36 @@ export async function getPlaylistDetail(playlistId: string, cookie = ''): Promis
 
 /** 歌单分类标签：无官方分类接口，用精选关键词充当（前端渲染为一组标签按钮） */
 export const PLAYLIST_TAGS: Array<{ id: string; name: string }> = [
+  // 原有 6 个热门词
   { id: '热歌', name: '热歌' },
   { id: '抖音爆款', name: '抖音爆款' },
   { id: '华语', name: '华语' },
   { id: '民谣', name: '民谣' },
   { id: '说唱', name: '说唱' },
   { id: '电子', name: '电子' },
+  // 场景 / 心情
+  { id: '夜晚', name: '夜晚' },
+  { id: '治愈', name: '治愈' },
+  { id: '助眠', name: '助眠' },
+  { id: '放松', name: '放松' },
+  { id: '浪漫', name: '浪漫' },
+  { id: '怀旧', name: '怀旧' },
+  { id: '睡前', name: '睡前' },
+  // 活动 / 场景
+  { id: '开车', name: '开车' },
+  { id: '健身', name: '健身' },
+  { id: '通勤', name: '通勤' },
+  { id: '学习', name: '学习' },
+  { id: '旅行', name: '旅行' },
+  // 曲风 / 语言
+  { id: '轻音乐', name: '轻音乐' },
+  { id: 'R&B', name: 'R&B' },
+  { id: '摇滚', name: '摇滚' },
+  { id: '国风', name: '国风' },
+  { id: '古典', name: '古典' },
+  { id: '粤语', name: '粤语' },
+  { id: 'DJ', name: 'DJ' },
+  { id: 'K-pop', name: 'K-pop' },
 ]
 
 export async function getPlaylistTags(): Promise<any> {
