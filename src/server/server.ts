@@ -10252,6 +10252,20 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             }
 
             let result: any
+            // [A5 移植上游] custom（自定义目录）歌曲音频只存在于本站，没有可替换的外部音源。
+            // 前端音频加载失败回退到本接口时，若按「平台源」处理会抛 PLATFORM_SOURCE_UNAVAILABLE，
+            // 前端据此判定该曲无解并自动切歌（误判断流）。对已带本地直链的 custom 歌曲直接原样回传。
+            // 我们的优势：判定同时覆盖 extraSources 本地挂载/自定义音源的 folder 标记，不限上游的 custom 一种。
+            const customLocalUrl = (
+              source === 'custom' || songInfo._isCustomDir || songInfo.folder === 'custom' ||
+              songInfo.folder === 'local' || songInfo.isLocal
+            ) && typeof songInfo.url === 'string' && songInfo.url.startsWith('/api/music/custom/file')
+              ? songInfo.url
+              : null
+            if (customLocalUrl) {
+              console.log(`[歌曲播放] custom/本地目录歌曲直接回传本地直链 (请求ID: ${reqId || '无'})`)
+              result = { url: customLocalUrl, type: 'local', source, quality: quality || '320k' }
+            }
             // 失败短缓存用的键：平台 + 曲目标识 + 音质（换音质/换平台视为新请求）
             const failKey = buildMusicUrlFailKey(songInfo, quality || '', verifiedUsername, enableAutoSwitchApiSource)
             // 首次点播给宽预算（别误杀慢源），进入失败重试态才收紧

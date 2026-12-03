@@ -9,6 +9,7 @@ import { formatPlayTime } from '@/utils/common'
 import { buildLyrics } from '@/utils/lrcTool'
 import { getLyricFetcher, embedLyricsIntoFile, getAudioMetadataUnsupportedStatus, normalizeUsername } from './fileCache'
 import * as fileCache from './fileCache'
+import { serveFile } from './http/serveFile'
 
 export interface CustomCacheItem {
     id: string
@@ -482,7 +483,6 @@ export const serveCustomFile = (req: http.IncomingMessage, res: http.ServerRespo
         return
     }
 
-    const stat = fs.statSync(filePath)
     const ext = path.extname(filePath).toLowerCase()
     const mimeTypes: Record<string, string> = {
         '.mp3': 'audio/mpeg',
@@ -493,28 +493,8 @@ export const serveCustomFile = (req: http.IncomingMessage, res: http.ServerRespo
         '.ape': 'audio/x-ape'
     }
     const contentType = mimeTypes[ext] || 'application/octet-stream'
-    const range = req.headers.range
-
-    if (range) {
-        const parts = range.replace(/bytes=/, '').split('-')
-        const start = parseInt(parts[0], 10)
-        const end = parts[1] ? parseInt(parts[1], 10) : stat.size - 1
-        const chunksize = end - start + 1
-        res.writeHead(206, {
-            'Content-Range': `bytes ${start}-${end}/${stat.size}`,
-            'Accept-Ranges': 'bytes',
-            'Content-Length': chunksize,
-            'Content-Type': contentType
-        })
-        fs.createReadStream(filePath, { start, end }).pipe(res)
-    } else {
-        res.writeHead(200, {
-            'Content-Length': stat.size,
-            'Content-Type': contentType,
-            'Accept-Ranges': 'bytes'
-        })
-        fs.createReadStream(filePath).pipe(res)
-    }
+    // 统一走 serveFile：补全非法 Range→416、HEAD 不开流、断连销毁流（移植上游）
+    serveFile(req, res, filePath, contentType)
 }
 
 // 删除自定义目录下的文件
