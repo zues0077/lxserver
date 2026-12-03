@@ -50,6 +50,8 @@ export interface PinnedLeaderboard {
 export interface UserData {
   syncDownload?: SyncDownloadData
   pinnedLeaderboards?: PinnedLeaderboard[]
+  // [A1] 汽水漫游偏好：记住用户上次选的熟悉/尝鲜模式
+  qishuiRoam?: { preference: 'familiar' | 'fresh'; updatedAt: number }
 }
 
 export interface SyncProgressLog {
@@ -227,6 +229,18 @@ export const getPinnedLeaderboards = (username: string): PinnedLeaderboard[] => 
 export const savePinnedLeaderboards = (username: string, list: PinnedLeaderboard[]): void => {
   const data = loadUserData(username)
   data.pinnedLeaderboards = list
+  saveUserData(username, data)
+}
+
+// [A1] 汽水漫游偏好（熟悉/尝鲜）：同样存 data.json 顶层字段
+export const getQishuiRoamPreference = (username: string): 'familiar' | 'fresh' => {
+  const data = loadUserData(username)
+  return data.qishuiRoam?.preference === 'fresh' ? 'fresh' : 'familiar'
+}
+
+export const saveQishuiRoamPreference = (username: string, preference: 'familiar' | 'fresh'): void => {
+  const data = loadUserData(username)
+  data.qishuiRoam = { preference: preference === 'fresh' ? 'fresh' : 'familiar', updatedAt: Date.now() }
   saveUserData(username, data)
 }
 
