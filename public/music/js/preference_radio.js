@@ -106,11 +106,11 @@ window.PreferenceRadio = (function () {
             overlay.classList.add('hidden');
             await playByTags(selected, true);
         };
-        // 跳过：标记完成、用热歌兜底
+        // 跳过：标记完成、用热歌兜底（传兜底词让后端回退热歌随机，而非空数组）
         overlay.querySelector('#pref-radio-skip').onclick = async function () {
             markOnboarded([]);
             overlay.classList.add('hidden');
-            await playByTags([], false); // 空 tags → 后端回退热歌
+            await playByTags(['热歌'], false);
         };
     }
 
@@ -145,11 +145,17 @@ window.PreferenceRadio = (function () {
         const anchor = document.getElementById('tab-leaderboard');
         if (!anchor || !anchor.parentElement) return;
         const li = document.createElement('li');
+        li.className = 'pref-radio-li';
         li.innerHTML =
+            '<div class="flex items-center pr-3">' +
             '<a href="#" id="tab-pref-radio" ' +
-            'class="flex items-center px-6 py-3 t-text-muted hover:t-bg-main transition-colors duration-200">' +
+            'class="flex-1 flex items-center px-6 py-3 t-text-muted hover:t-bg-main transition-colors duration-200">' +
             '<i class="fas fa-magic w-6 text-center"></i>' +
-            '<span class="ml-3 font-medium">喜好电台</span></a>';
+            '<span class="ml-3 font-medium">喜好电台</span></a>' +
+            '<button id="tab-pref-radio-reset" title="重新选择喜好" ' +
+            'class="pref-radio-reset text-xs t-text-muted hover:text-emerald-500 px-1">' +
+            '<i class="fas fa-rotate"></i></button>' +
+            '</div>';
         anchor.parentElement.insertAdjacentElement('afterend', li);
         li.querySelector('#tab-pref-radio').addEventListener('click', function (e) {
             e.preventDefault();
@@ -159,6 +165,11 @@ window.PreferenceRadio = (function () {
             } else {
                 openWizard(true); // 没喜好：打开向导
             }
+        });
+        li.querySelector('#tab-pref-radio-reset').addEventListener('click', function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+            openWizard(true); // 随时重设喜好
         });
     }
 
