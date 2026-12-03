@@ -650,6 +650,7 @@ class DownloadManager {
         const normalizedCover = cover && cover !== '/music/assets/logo.svg' ? cover : '';
         return {
             ...song,
+            songmid: song.songmid || song.meta?.songmid || song.songId || song.meta?.songId || song.id || '',
             img: song.img || normalizedCover,
             meta: {
                 ...(song.meta || {}),
@@ -662,24 +663,32 @@ class DownloadManager {
         if (!song) return {};
         return {
             id: song.id,
-            songmid: song.songmid,
+            songmid: song.songmid || song.meta?.songmid || song.songId || song.meta?.songId || song.id || '',
             songId: song.songId,
             source: song.source,
             name: song.name,
             singer: song.singer,
-            albumName: song.albumName,
-            albumId: song.albumId,
-            albumMid: song.albumMid,
+            albumName: song.albumName || song.meta?.albumName,
+            albumId: song.albumId || song.meta?.albumId,
+            albumMid: song.albumMid || song.meta?.albumMid,
             interval: song.interval,
             img: song.img,
             types: song.types,
             _types: song._types,
-            strMediaMid: song.strMediaMid,
-            hash: song.hash,
+            strMediaMid: song.strMediaMid || song.meta?.strMediaMid,
+            hash: song.hash || song.meta?.hash,
             meta: song.meta ? {
                 songmid: song.meta.songmid,
                 songId: song.meta.songId,
                 source: song.meta.source,
+                hash: song.meta.hash,
+                albumId: song.meta.albumId,
+                albumMid: song.meta.albumMid,
+                strMediaMid: song.meta.strMediaMid,
+                copyrightId: song.meta.copyrightId,
+                lrcUrl: song.meta.lrcUrl,
+                mrcUrl: song.meta.mrcUrl,
+                trcUrl: song.meta.trcUrl,
                 picUrl: song.meta.picUrl,
                 singerName: song.meta.singerName,
                 songName: song.meta.songName
@@ -963,8 +972,8 @@ class DownloadManager {
                     coverUrl ? `pic=${encodeURIComponent(coverUrl)}` : '',
                     // [新增] 传 source/songmid 供服务端调歌词接口，并标记需要嵌入歌词
                     task.song.source ? `source=${encodeURIComponent(task.song.source)}` : '',
-                    (task.song.songmid || task.song.id) ? `songmid=${encodeURIComponent(task.song.songmid || task.song.id)}` : '',
-                    task.song.hash ? `hash=${encodeURIComponent(task.song.hash)}` : '',
+                    (task.song.songmid || task.song.meta?.songmid || task.song.id) ? `songmid=${encodeURIComponent(task.song.songmid || task.song.meta?.songmid || task.song.id)}` : '',
+                    (task.song.hash || task.song.meta?.hash) ? `hash=${encodeURIComponent(task.song.hash || task.song.meta?.hash)}` : '',
                     task.song.interval ? `interval=${encodeURIComponent(task.song.interval)}` : '',
                     (window.settings?.embedLyricToFile !== false) ? 'lyric=1' : ''
                 ].filter(Boolean).join('&');
