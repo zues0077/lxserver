@@ -120,6 +120,7 @@ import {
   pruneSeekSlices,
 } from './xiaoai'
 import { runPullGuard } from './xiaoai/pullGuard'
+import { startConfirm } from './xiaoai/confirmGuard'
 import { emitFlow, listFlow, subscribeFlow, rememberSid, getSidContext, emitPlayingOnce } from './xiaoai/flowTrace'
 import { isStaleSeekPosition } from './xiaoai/seekGuard'
 import { resolveSeekKnownMs } from './xiaoai/seekDuration'
@@ -450,6 +451,8 @@ const PREFETCH_MIN_INTERVAL_MS = 3000
  * 窗口给足 35s（守门本身 ~10s + URL 直链模式音箱缓冲余量）。
  */
 let xiaoAiGuardBusyUntil = 0
+/** 服务端自主确认闭环的止损函数：新投送/停止时先中止上一次的后台确认。 */
+let confirmStop: (() => void) | null = null
 /**
  * 最近一次 /play 解析好的音源与时长（拖动进度条时复用）。
  *
@@ -9632,6 +9635,12 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                   /* 定时器异常不能影响投送结果 */
                 }
 
+                // 新的一次投送：先中止上一次的后台确认，避免旧 sid 的确认污染新歌
+                if (confirmStop) {
+                  confirmStop()
+                  confirmStop = null
+                }
+
                 // ---- 拉流守门 ----
                 // 带曲库 audioID 投送时，部分触屏固件会**改播小米曲库那一版**：曲库版是 VIP
                 // 就只放一段试听、压根不来拉我们的流，放完还播报「当前歌单没有歌曲」。
@@ -9646,6 +9655,33 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                   // 拉流守门进行中：给前端一个「正在 fallback 重发」的明确信号，
                   // 否则 watchdog 会在此期间判 finished-without-progress 误跳歌（手册 P-1110 续）。
                   xiaoAiGuardBusyUntil = Date.now() + 35000
+                // 服务端自主确认闭环：守门结束后启动，确认「音箱真的在播」。
+                // 关掉浏览器页面后前端不再轮询 /status，这条后台确认是唯一还在跑的确认源。
+                // 只读观测：不重投、不静音、不动音量；确认结果写进流转事件。
+                const startServerConfirm = (guardNote: string) => {
+                  if (confirmStop) confirmStop()
+                  const sid = lastXiaoAiStreamSid
+                  confirmStop = startConfirm({
+                    sid,
+                    deviceId: guardDeviceId,
+                    getStatus: () => xiaoAiService.getStatus(guardDeviceId),
+                    isPulled: () => lastXiaoAiStreamAt > pushAt,
+                    isFailed: () => lastXiaoAiStreamFailedAt > pushAt,
+                    isStale: () => lastXiaoAiPushAt !== pushAt,
+                    markPlaying: (detail) => emitPlayingOnce(sid, detail),
+                    markFailed: (detail) => emitFlow(verifiedUsername, {
+                      sid, stage: 'failed', song: songName, deviceId: guardDeviceId, detail,
+                    }),
+                  }, (result) => {
+                    if (confirmStop) {
+                      confirmStop = null
+                    }
+                    if (result !== 'confirmed' && result !== 'stale') {
+                      syncLog.warn(`[XiaoAi] 服务端确认未落地（${result}）：${songName}${guardNote}`)
+                    }
+                  })
+                }
+
                   void runPullGuard({
                     isPulled: () => lastXiaoAiStreamAt > pushAt,
                     // 期间切歌 / 拖动进度都会改写 lastXiaoAiPushAt，那就别插手新的一次投送
@@ -9716,10 +9752,14 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                             syncLog.warn(`[XiaoAi] 守门失败后停止设备也失败：${error?.message || error}`),
                           )
                       }
+                      // 守门收尾后启动服务端自主确认（sid 此时已稳定）
+                      if (lastXiaoAiPushAt === pushAt) startServerConfirm(action === 'failed' ? '（守门判失败）' : '')
                     })
                     .catch(error => {
                       syncLog.warn(`[XiaoAi] 拉流守门异常：${error?.message || error}`)
                       xiaoAiGuardBusyUntil = 0
+                      // 守门异常也要确认一次（可能其实在播，只是守门采样出错）
+                      if (lastXiaoAiPushAt === pushAt) startServerConfirm('（守门异常）')
                     })
                 }
               }
