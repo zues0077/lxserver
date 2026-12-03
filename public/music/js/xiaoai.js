@@ -234,6 +234,40 @@
         }
     };
 
+    // ===== 缺歌清单：全音源都拿不到可播版本的点播记录 =====
+    const renderMissing = (list) => {
+        const box = $('xiaoai-missing-list');
+        if (!box) return;
+        if (!Array.isArray(list) || !list.length) {
+            box.innerHTML = '<div class="t-text-muted">暂无缺歌记录</div>';
+            return;
+        }
+        box.innerHTML = list.map(e => {
+            const title = `${String(e.name || '').replace(/</g, '&lt;')}${e.singer ? ' - ' + String(e.singer).replace(/</g, '&lt;') : ''}`;
+            const key = String(e.key || '').replace(/"/g, '&quot;');
+            return `<div class="flex items-center justify-between gap-2">
+                <span class="truncate">${title} <span class="t-text-muted">×${e.count}</span></span>
+                <button type="button" class="shrink-0 t-text-muted hover:text-red-500" data-missing-key="${key}" title="忽略这条">忽略</button>
+            </div>`;
+        }).join('');
+        box.querySelectorAll('button[data-missing-key]').forEach(btn => {
+            btn.addEventListener('click', async () => {
+                const key = btn.getAttribute('data-missing-key');
+                try {
+                    await request('/missing-tracks/remove', { key });
+                    await loadMissing();
+                } catch (e) { /* 忽略失败不打扰 */ }
+            });
+        });
+    };
+
+    const loadMissing = async () => {
+        try {
+            const data = await request('/missing-tracks');
+            if (data?.success) renderMissing(data.list);
+        } catch (e) { /* 清单加载失败静默 */ }
+    };
+
     const setMessage = (text, isError) => {
         const el = $('xiaoai-login-message');
         if (!el) return;
@@ -1971,6 +2005,8 @@
         setWatchHint(state.autoNext ? '自动续播待命（播放时生效）' : '自动续播已关闭');
         // 流转可视化：连上事件流（设置面板存在时才连，避免后台无谓长连接）
         connectFlow();
+        // 缺歌清单：首次加载
+        void loadMissing();
         // 定时关机：读取服务端状态并开始本地倒计时刷新（页面关掉服务端也照常到点停）
         void loadSleepTimer();
         startSleepTick();
@@ -2022,6 +2058,8 @@
                 }
             }).catch(() => {});
         },
+        /** 手动刷新缺歌清单 */
+        reloadMissing: loadMissing,
         resetTimeline,
         /**
          * 是否「正在投送小爱音箱且非用户暂停」。

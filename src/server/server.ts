@@ -121,6 +121,7 @@ import {
 } from './xiaoai'
 import { runPullGuard } from './xiaoai/pullGuard'
 import { startConfirm } from './xiaoai/confirmGuard'
+import { noteMissing, clearMissing, listMissing, removeMissing } from './xiaoai/missingTrackLedger'
 import { emitFlow, listFlow, subscribeFlow, rememberSid, getSidContext, emitPlayingOnce } from './xiaoai/flowTrace'
 import { isStaleSeekPosition } from './xiaoai/seekGuard'
 import { resolveSeekKnownMs } from './xiaoai/seekDuration'
@@ -9614,6 +9615,8 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                   deviceId: deviceIds?.[0],
                   detail: `${target.via}｜${caller}`,
                 })
+                // 投播成功：这首歌若之前记进缺歌清单，现在视为「已补上」，清账
+                clearMissing(verifiedUsername, songInfo)
                 // 记下这次投送的音源，供后续拖动进度条复用（不重新取链）
                 lastXiaoAiSeekSec = 0
                 // 新的一次投送：之前那首歌的拖动记录作废，残留位置守卫重新生效
@@ -9795,13 +9798,18 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               // 取链/投送抛异常：也算一次流转失败（取链阶段，还没有 sid）
               try {
                 const errUser = resolveXiaoAiUser(req) || '_open'
+                const errMsg = String(error?.message || error || '投送小爱失败')
                 emitFlow(errUser, {
                   sid: '',
                   stage: 'failed',
                   song: String(payload?.songInfo?.name || payload?.song?.name || 'track'),
-                  detail: String(error?.message || error || '投送小爱失败'),
+                  detail: errMsg,
                 })
-              } catch { /* 流转记录异常不影响主流程 */ }
+                // 只有「全音源都拿不到可播版本」才记缺歌；设备侧失败/参数错误不记
+                if (errMsg.includes('没有可用音源')) {
+                  noteMissing(errUser, payload?.songInfo || payload?.song || {}, errMsg)
+                }
+              } catch { /* 流转/缺歌记录异常不影响主流程 */ }
               failed(error, '投送小爱失败')
             }
           })
@@ -10243,6 +10251,30 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             clearInterval(heartbeat)
             unsubscribe()
           })
+          return
+        }
+
+        // --- 缺歌清单：只记「全音源拿不到」的真失败，用户私有数据 ---
+        if (pathname === '/api/music/xiaoai/missing-tracks' && req.method === 'GET') {
+          const username = resolveXiaoAiUser(req) || '_open'
+          sendJson({ success: true, list: listMissing(username) })
+          return
+        }
+        if (pathname === '/api/music/xiaoai/missing-tracks/remove' && req.method === 'POST') {
+          const username = resolveXiaoAiUser(req)
+          if (username === null) {
+            sendJson({ success: false, message: 'Unauthorized' }, 401)
+            return
+          }
+          void readJsonBody().then(body => {
+            const key = String(body?.key || '')
+            if (!key) {
+              sendJson({ success: false, message: '缺少 key' }, 400)
+              return
+            }
+            removeMissing(username, key)
+            sendJson({ success: true })
+          }).catch(error => failed(error, '移除缺歌失败'))
           return
         }
 

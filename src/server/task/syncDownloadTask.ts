@@ -52,6 +52,16 @@ export interface UserData {
   pinnedLeaderboards?: PinnedLeaderboard[]
   // [A1] 汽水漫游偏好：记住用户上次选的熟悉/尝鲜模式
   qishuiRoam?: { preference: 'familiar' | 'fresh'; updatedAt: number }
+  // 小爱缺歌清单：全音源都拿不到可播版本的点播记录
+  missingTracks?: Array<{
+    key: string
+    name: string
+    singer: string
+    source: string
+    count: number
+    lastAt: number
+    lastReason: string
+  }>
 }
 
 export interface SyncProgressLog {
