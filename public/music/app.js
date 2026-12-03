@@ -5536,6 +5536,18 @@ function renderResults(list) {
                         onclick="event.stopPropagation(); playFromView(${actualIndexInOriginal})">
                     <i class="fas fa-play w-3.5 h-3.5 flex items-center justify-center"></i>
                 </button>
+                ${currentSearchScope === 'network' ? `
+                <button class="p-1 sm:p-1.5 hover:bg-purple-50 rounded-lg text-purple-600 transition-colors"
+                        title="选择其它平台版本"
+                        onclick="event.stopPropagation(); window.openVersionsModal && window.openVersionsModal(${actualIndexInOriginal})">
+                    <i class="fas fa-layer-group w-3.5 h-3.5 flex items-center justify-center"></i>
+                </button>
+                <button class="p-1 sm:p-1.5 hover:bg-pink-50 rounded-lg text-pink-600 transition-colors"
+                        title="观看 MV"
+                        onclick="event.stopPropagation(); window.openMvSearch && window.openMvSearch(${actualIndexInOriginal})">
+                    <i class="fas fa-video w-3.5 h-3.5 flex items-center justify-center"></i>
+                </button>
+                ` : ''}
                 <button class="p-1 sm:p-1.5 hover:bg-blue-50 rounded-lg text-blue-600 transition-colors" 
                         title="下载" 
                         onclick="event.stopPropagation(); downloadSong(${JSON.stringify(item).replace(/"/g, '&quot;')})">
