@@ -97,7 +97,7 @@ export async function fetchPreferenceRadio(
   const cleanTags = (Array.isArray(tags) ? tags : [])
     .map((t) => String(t || '').trim())
     .filter(Boolean)
-    .slice(0, 8) // 最多 8 个喜好，控制外查量
+    .slice(0, 12) // 最多 12 个关键词（曲风+艺人种子合并），控制外查量
   const effective = cleanTags.length ? cleanTags : [FALLBACK_TAG]
   const key = effective.join('|')
 

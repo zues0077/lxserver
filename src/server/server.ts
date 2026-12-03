@@ -85,6 +85,7 @@ import * as musicAccount from './musicAccount'
 import { isUserAllowed, getAllowedUsers } from './musicAccount/permission'
 import * as extraSources from './extraSources'
 import { PREFERENCE_TAGS, fetchPreferenceRadio } from './preferenceRadio'
+import { getPreferenceProfile, setPreferenceProfile } from './preferenceProfile'
 import { hasPlatformSongId } from './songIdMatch'
 import {
   xiaoAiService,
@@ -5221,6 +5222,36 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           res.end('{}')
         }
         return
+      }
+
+      // [喜好电台-阶段2] 用户画像多端同步（仅登录用户）
+      if (pathname === '/api/user/preference-profile') {
+        const username = verifyUserAuth(req)
+        if (!username) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        if (req.method === 'GET') {
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify(getPreferenceProfile(username)))
+          return
+        }
+        if (req.method === 'POST') {
+          void readBody(req).then(body => {
+            try {
+              const profile = setPreferenceProfile(username, JSON.parse(body))
+              res.writeHead(200, { 'Content-Type': 'application/json' })
+              res.end(JSON.stringify(profile))
+            } catch (e: any) {
+              console.error('[喜好电台] 保存用户画像失败:', e)
+              res.writeHead(400, { 'Content-Type': 'application/json' })
+              res.end(JSON.stringify({ success: false, message: 'Invalid profile' }))
+            }
+          })
+          return
+        }
+        res.writeHead(405); res.end('Method Not Allowed'); return
       }
 
       // [新增] Update User Settings (User Auth)
@@ -10926,7 +10957,11 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
       if (pathname === '/api/music/preference/radio') {
         try {
           const tagsParam = urlObj.searchParams.get('tags') || ''
-          const tags = tagsParam.split(',').map((s) => s.trim()).filter(Boolean)
+          const artistsParam = urlObj.searchParams.get('artists') || ''
+          // 艺人作为种子：名字直接当关键词走同一条「关键词→真实歌单→取歌」链路
+          const tags = [tagsParam, artistsParam]
+            .flatMap(s => s.split(','))
+            .map(s => s.trim()).filter(Boolean)
           const result = await fetchPreferenceRadio(tags, '')
           // 与歌单详情端点一致地归一歌曲字段
           if (result && Array.isArray(result.list)) {
