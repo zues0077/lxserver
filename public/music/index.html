@@ -4250,6 +4250,12 @@
                                             <p id="xiaoai-watch-status" class="text-xs t-text-muted">自动续播待命（播放时生效）</p>
                                             <p id="xiaoai-vip-warning" class="text-xs mt-1 hidden" style="color:#dc2626"></p>
 
+                                            <!-- 流转可视化：一次投播「下发→取流→在播/失败」的实时时间线 -->
+                                            <details id="xiaoai-flow-details" class="pt-2 border-t t-border-main">
+                                                <summary class="text-xs t-text-muted cursor-pointer select-none">流转记录（排查"点了没声音"）</summary>
+                                                <div id="xiaoai-flow-list" class="mt-2 space-y-1 max-h-48 overflow-y-auto text-xs"></div>
+                                            </details>
+
                                             <!-- 切歌过渡 -->
                                             <div class="pt-2 grid grid-cols-2 gap-3">
                                                 <label class="block">

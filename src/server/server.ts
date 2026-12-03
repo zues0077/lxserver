@@ -120,6 +120,7 @@ import {
   pruneSeekSlices,
 } from './xiaoai'
 import { runPullGuard } from './xiaoai/pullGuard'
+import { emitFlow, listFlow, subscribeFlow, rememberSid, getSidContext, emitPlayingOnce } from './xiaoai/flowTrace'
 import { isStaleSeekPosition } from './xiaoai/seekGuard'
 import { resolveSeekKnownMs } from './xiaoai/seekDuration'
 import { noteBadTrack, peekBadTrack, clearBadTrack } from './xiaoai/badTrackLedger'
@@ -9267,7 +9268,14 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           if (!streamPayload.cast && streamPayload.sid && streamPayload.sid === lastXiaoAiStreamSid) {
             // 投放流的重连是设备正常行为，不能算进米家云投送的「同一路流连接次数」
             lastXiaoAiStreamConns += 1
-            if (!lastXiaoAiStreamAt) lastXiaoAiStreamAt = Date.now()
+            if (!lastXiaoAiStreamAt) {
+              lastXiaoAiStreamAt = Date.now()
+              // 流转可视化：音箱第一次来拉这一路流 = 「已取流」证据
+              const ctx = getSidContext(streamPayload.sid)
+              if (ctx) {
+                emitFlow(ctx.username, { sid: streamPayload.sid, stage: 'pulled', song: ctx.song, deviceId: ctx.deviceId })
+              }
+            }
           }
           void serveXiaoAiStream(req, res, streamPayload)
         } catch (error: any) {
@@ -9594,6 +9602,15 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                 lastXiaoAiPushAt = Date.now()
                 lastXiaoAiStreamAt = 0
                 lastXiaoAiStreamConns = 0
+                // 流转可视化：登记 sid 归属，并记一条「已下发」事件
+                rememberSid(lastXiaoAiStreamSid, { username: verifiedUsername, song: songName, deviceId: deviceIds?.[0] })
+                emitFlow(verifiedUsername, {
+                  sid: lastXiaoAiStreamSid,
+                  stage: 'pushed',
+                  song: songName,
+                  deviceId: deviceIds?.[0],
+                  detail: `${target.via}｜${caller}`,
+                })
                 // 记下这次投送的音源，供后续拖动进度条复用（不重新取链）
                 lastXiaoAiSeekSec = 0
                 // 新的一次投送：之前那首歌的拖动记录作废，残留位置守卫重新生效
@@ -9713,6 +9730,14 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                   .map((item: any) => `${item?.deviceId || '?'}: ${item?.error || item?.message || '失败'}`)
                   .join('；')
                 syncLog.error(`[XiaoAi] 投送失败（${songName}${singer ? ' - ' + singer : ''}）：${detail || '所有设备均未成功'}｜目标设备 ${(Array.isArray(deviceIds) ? deviceIds : []).join(',') || '-'}`)
+                // 流转可视化：设备侧投送失败
+                emitFlow(verifiedUsername, {
+                  sid: lastXiaoAiStreamSid,
+                  stage: 'failed',
+                  song: songName,
+                  deviceId: deviceIds?.[0],
+                  detail: detail || '所有设备均未成功',
+                })
               }
               sendJson({
                 success: result.success,
@@ -9727,6 +9752,16 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                 message: result.success ? '' : '所有设备投送失败，请检查设备在线状态与登录态',
               })
             } catch (error: any) {
+              // 取链/投送抛异常：也算一次流转失败（取链阶段，还没有 sid）
+              try {
+                const errUser = resolveXiaoAiUser(req) || '_open'
+                emitFlow(errUser, {
+                  sid: '',
+                  stage: 'failed',
+                  song: String(payload?.songInfo?.name || payload?.song?.name || 'track'),
+                  detail: String(error?.message || error || '投送小爱失败'),
+                })
+              } catch { /* 流转记录异常不影响主流程 */ }
               failed(error, '投送小爱失败')
             }
           })
@@ -10068,6 +10103,10 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               // 音箱播完会自己重拉同一个 URL，所以 >=2 就等于「已经放完一遍」，
               // 走 player_play_music 的机型不报进度，这个信号比猜时长可靠。
               const rounds = getStreamRounds(lastXiaoAiStreamSid)
+              // 流转可视化：设备确认在播（且这次确实拉了我们的流）→ 记一条 playing，每 sid 一次
+              if ((result as any)?.playing === true && lastXiaoAiStreamAt > lastXiaoAiPushAt && lastXiaoAiStreamSid) {
+                emitPlayingOnce(lastXiaoAiStreamSid, `进度 ${Math.round(Number((result as any)?.positionMs || 0) / 1000)}s`)
+              }
               // 设备上报的曲目时长：本地探测失败时给 seek 兜底，避免「拖到哪都从头播」
               const reportedDuration = Number(
                 (result as any)?.raw?.play_song_detail?.duration || (result as any)?.durationMs || 0,
@@ -10128,6 +10167,42 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               })
             })
             .catch((error: any) => failed(error, '查询小爱状态失败'))
+          return
+        }
+
+        // --- 流转可视化：事件拉取 + SSE 实时流 ---
+        // 只观测，不参与播放决策。按 username 隔离，与缺歌清单一样是用户私有数据。
+        if (pathname === '/api/music/xiaoai/flow' && req.method === 'GET') {
+          const username = resolveXiaoAiUser(req) || '_open'
+          const since = Number(urlObj.searchParams.get('since') || 0)
+          sendJson({ success: true, events: listFlow(username, Number.isFinite(since) ? since : 0) })
+          return
+        }
+        if (pathname === '/api/music/xiaoai/flow/stream' && req.method === 'GET') {
+          const username = resolveXiaoAiUser(req) || '_open'
+          res.writeHead(200, {
+            'Content-Type': 'text/event-stream',
+            'Cache-Control': 'no-cache, no-transform',
+            'Connection': 'keep-alive',
+            'X-Accel-Buffering': 'no',
+          })
+          res.write('retry: 3000\n\n')
+          const unsubscribe = subscribeFlow(username, (event) => {
+            if (res.writableEnded) return
+            try {
+              res.write(`data: ${JSON.stringify(event)}\n\n`)
+            } catch { /* 客户端已断开 */ }
+          })
+          const heartbeat = setInterval(() => {
+            if (res.writableEnded) return
+            try {
+              res.write(': heartbeat\n\n')
+            } catch { /* 客户端已断开 */ }
+          }, 15000)
+          req.on('close', () => {
+            clearInterval(heartbeat)
+            unsubscribe()
+          })
           return
         }
 

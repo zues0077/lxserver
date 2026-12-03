@@ -180,6 +180,60 @@
         return data;
     };
 
+    // ===== 流转可视化：一次投播「下发→取流→在播/失败」的实时时间线 =====
+    const flowState = { source: null, events: [], lastId: 0, connected: false };
+    const flowStageText = { pushed: '已下发', pulled: '音箱已取流', playing: '已确认在播', failed: '失败' };
+    const flowStageColor = { pushed: '#2563eb', pulled: '#d97706', playing: '#059669', failed: '#dc2626' };
+
+    const renderFlow = () => {
+        const box = $('xiaoai-flow-list');
+        if (!box) return;
+        if (!flowState.events.length) {
+            box.innerHTML = '<div class="t-text-muted">暂无投送记录</div>';
+            return;
+        }
+        box.innerHTML = flowState.events.slice().reverse().map(e => {
+            const t = new Date(e.at);
+            const hh = String(t.getHours()).padStart(2, '0');
+            const mm = String(t.getMinutes()).padStart(2, '0');
+            const ss = String(t.getSeconds()).padStart(2, '0');
+            const label = flowStageText[e.stage] || e.stage;
+            const color = flowStageColor[e.stage] || '#6b7280';
+            const detail = e.detail ? `<span class="t-text-muted"> · ${String(e.detail).replace(/</g, '&lt;')}</span>` : '';
+            return `<div><span style="color:${color}">●</span> ${hh}:${mm}:${ss} ${label} ${String(e.song || '').replace(/</g, '&lt;')}${detail}</div>`;
+        }).join('');
+    };
+
+    const receiveFlowEvents = (events) => {
+        if (!Array.isArray(events) || !events.length) return;
+        for (const e of events) {
+            if (Number(e.id) > flowState.lastId) flowState.lastId = Number(e.id);
+            flowState.events.push(e);
+        }
+        if (flowState.events.length > 100) flowState.events.splice(0, flowState.events.length - 100);
+        renderFlow();
+    };
+
+    const connectFlow = () => {
+        if (flowState.connected || typeof EventSource === 'undefined') return;
+        // 先拉一次全量（含断线期间的事件），再订阅实时流
+        request('/flow').then(data => {
+            if (!data?.success) return;
+            flowState.events = [];
+            flowState.lastId = 0;
+            receiveFlowEvents(data.events);
+        }).catch(() => {});
+        try {
+            flowState.source = new EventSource(`${API}/flow/stream`);
+            flowState.source.onmessage = (ev) => {
+                try { receiveFlowEvents([JSON.parse(ev.data)]); } catch (e) { /* 忽略坏事件 */ }
+            };
+            flowState.connected = true;
+        } catch (e) {
+            flowState.connected = false;
+        }
+    };
+
     const setMessage = (text, isError) => {
         const el = $('xiaoai-login-message');
         if (!el) return;
@@ -1915,6 +1969,8 @@
         const autoNextToggle = $('xiaoai-auto-next-toggle');
         if (autoNextToggle) autoNextToggle.checked = !!state.autoNext;
         setWatchHint(state.autoNext ? '自动续播待命（播放时生效）' : '自动续播已关闭');
+        // 流转可视化：连上事件流（设置面板存在时才连，避免后台无谓长连接）
+        connectFlow();
         // 定时关机：读取服务端状态并开始本地倒计时刷新（页面关掉服务端也照常到点停）
         void loadSleepTimer();
         startSleepTick();
@@ -1955,8 +2011,17 @@
         stop,
         toggleTarget,
         toggleAutoNext,
-        /** 投送模式下拖动进度条：跳到指定秒数（服务端重投一条以该秒开头的流） */
-        seek,
+        /** 手动重新拉取并渲染流转时间线 */
+        openFlowTrace: () => {
+            connectFlow();
+            request('/flow').then(data => {
+                if (data?.success) {
+                    flowState.events = [];
+                    flowState.lastId = 0;
+                    receiveFlowEvents(data.events);
+                }
+            }).catch(() => {});
+        },
         resetTimeline,
         /**
          * 是否「正在投送小爱音箱且非用户暂停」。
