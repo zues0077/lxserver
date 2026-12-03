@@ -2171,8 +2171,11 @@ function toggleQueueDrawer() {
 
     const isHidden = drawer.classList.contains('translate-x-full');
     if (isHidden) {
+        // [A4] 打开队列抽屉前关闭其它侧边抽屉
+        if (typeof window.closeSideDrawers === 'function') window.closeSideDrawers('queue-drawer');
         renderQueue();
         drawer.classList.remove('translate-x-full');
+        if (typeof window.updateSideDrawerBackdrop === 'function') window.updateSideDrawerBackdrop();
         // 自动定位当前歌曲
         setTimeout(() => {
             scrollToCurrentSongInQueue(false);
@@ -2187,6 +2190,7 @@ function toggleQueueDrawer() {
         }
     } else {
         drawer.classList.add('translate-x-full');
+        if (typeof window.updateSideDrawerBackdrop === 'function') window.updateSideDrawerBackdrop();
     }
 }
 window.toggleQueueDrawer = toggleQueueDrawer;
@@ -10667,13 +10671,17 @@ function toggleCacheDrawer() {
     if (drawer) {
         const isHidden = drawer.classList.contains('translate-x-full');
         if (isHidden) {
+            // [A4] 打开缓存抽屉前关闭其它侧边抽屉
+            if (typeof window.closeSideDrawers === 'function') window.closeSideDrawers('cache-drawer');
             drawer.classList.remove('translate-x-full');
             document.body.style.overflow = 'hidden';
             refreshCacheList();
+            if (typeof window.updateSideDrawerBackdrop === 'function') window.updateSideDrawerBackdrop();
         } else {
             drawer.classList.add('translate-x-full');
             document.body.style.overflow = '';
             exitCacheBatchMode(); // 关闭时重置状态
+            if (typeof window.updateSideDrawerBackdrop === 'function') window.updateSideDrawerBackdrop();
         }
     }
 }

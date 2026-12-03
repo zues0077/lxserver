@@ -258,3 +258,60 @@ function sortSearchResults(list, keyword, isSong = true) {
 window.calcSimilar = calcSimilar;
 window.sortSearchResults = sortSearchResults;
 
+/**
+ * [A4] 公共侧边抽屉互斥与遮罩（移植上游思路，按我们三个抽屉改造）。
+ * 抽屉：queue-drawer / cache-drawer / download-drawer。
+ * 遮罩元素 #side-drawer-backdrop 在 index.html 中定义。
+ */
+(function () {
+    const IDS = ['queue-drawer', 'cache-drawer', 'download-drawer'];
+
+    function anyOpen() {
+        return IDS.some(id => {
+            const el = document.getElementById(id);
+            return el && !el.classList.contains('translate-x-full');
+        });
+    }
+
+    function closeOne(id) {
+        const el = document.getElementById(id);
+        if (!el || el.classList.contains('translate-x-full')) return;
+        el.classList.add('translate-x-full');
+        if (id === 'cache-drawer') {
+            document.body.style.overflow = '';
+            if (typeof window.exitCacheBatchMode === 'function') window.exitCacheBatchMode();
+        }
+    }
+
+    window.closeSideDrawers = function (exceptId) {
+        IDS.forEach(id => { if (id !== exceptId) closeOne(id); });
+        if (typeof window.updateSideDrawerBackdrop === 'function') window.updateSideDrawerBackdrop();
+    };
+
+    window.updateSideDrawerBackdrop = function () {
+        const backdrop = document.getElementById('side-drawer-backdrop');
+        if (backdrop) {
+            const open = anyOpen();
+            backdrop.classList.toggle('hidden', !open);
+            backdrop.classList.toggle('opacity-0', !open);
+            backdrop.classList.toggle('opacity-100', open);
+        }
+        IDS.forEach(id => {
+            const el = document.getElementById(id);
+            if (!el) return;
+            const isOpen = !el.classList.contains('translate-x-full');
+            if (isOpen) { el.removeAttribute('inert'); el.setAttribute('aria-hidden', 'false'); }
+            else { el.setAttribute('inert', ''); el.setAttribute('aria-hidden', 'true'); }
+        });
+    };
+
+    document.addEventListener('DOMContentLoaded', () => {
+        const backdrop = document.getElementById('side-drawer-backdrop');
+        if (backdrop) backdrop.addEventListener('click', () => window.closeSideDrawers());
+        document.addEventListener('keydown', e => {
+            if (e.key === 'Escape' && anyOpen()) window.closeSideDrawers();
+        });
+        window.updateSideDrawerBackdrop();
+    });
+})();
+

@@ -5768,6 +5768,11 @@
         </div>
     </div>
 
+    <!-- [A4] 侧边抽屉遮罩：点击关闭、Esc 关闭（由 js/ui/common_ui.js 管理） -->
+    <div id="side-drawer-backdrop"
+        class="fixed inset-0 z-50 bg-black/40 hidden opacity-0 transition-opacity duration-300"
+        aria-hidden="true"></div>
+
     <!-- Queue Drawer (播放队列) -->
     <div id="queue-drawer"
         class="fixed inset-y-0 right-0 w-full md:w-96 t-bg-panel/95 backdrop-blur-xl z-[60] shadow-[-10px_0_30px_rgba(0,0,0,0.1)] transform translate-x-full transition-transform duration-300 ease-out border-l t-border-main flex flex-col">
