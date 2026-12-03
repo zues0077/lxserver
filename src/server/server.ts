@@ -84,6 +84,7 @@ import { encodeRequestUrl } from '../utils/urlEncode'
 import * as musicAccount from './musicAccount'
 import { isUserAllowed, getAllowedUsers } from './musicAccount/permission'
 import * as extraSources from './extraSources'
+import { PREFERENCE_TAGS, fetchPreferenceRadio } from './preferenceRadio'
 import { hasPlatformSongId } from './songIdMatch'
 import {
   xiaoAiService,
@@ -10911,6 +10912,32 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           // Return empty array instead of 500 to keep UI stable
           res.writeHead(200, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify([]))
+        }
+        return
+      }
+
+      // ---- 喜好电台（首启喜好向导 → 按喜好搜歌单取歌随机播放）----
+      // 纯新增，不改现有歌单/榜单/取链逻辑；tags 接口只返回静态选项，radio 接口低频联网并缓存。
+      if (pathname === '/api/music/preference/tags') {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ tags: PREFERENCE_TAGS }))
+        return
+      }
+      if (pathname === '/api/music/preference/radio') {
+        try {
+          const tagsParam = urlObj.searchParams.get('tags') || ''
+          const tags = tagsParam.split(',').map((s) => s.trim()).filter(Boolean)
+          const result = await fetchPreferenceRadio(tags, '')
+          // 与歌单详情端点一致地归一歌曲字段
+          if (result && Array.isArray(result.list)) {
+            result.list = result.list.map(normalizeSongInfo)
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify(result))
+        } catch (err: any) {
+          console.error('[喜好电台] 请求失败:', err)
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ tags: [], list: [], total: 0 }))
         }
         return
       }
