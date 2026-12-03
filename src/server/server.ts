@@ -9593,6 +9593,8 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                 streamUrl,
                 deviceIds,
                 song: { name: songName, singer },
+                // 换版本重投：跳过投送去重，确保新音源真的下发（普通点播不带此参数）
+                force: payload.force === true,
               })
               // 记住本次投送的流标识：/status 会把「这一路被拉了几遍」带下去，
               // 前端据此判断音箱是否已经把这首放完（它播完会自己重拉同一个 URL）

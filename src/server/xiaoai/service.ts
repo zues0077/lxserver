@@ -448,10 +448,11 @@ class XiaoAiService {
    * 触屏机型走 player_play_music 时，会先按「歌名 + 歌手」去小米曲库搜真实 audioID，
    * 这样音箱屏幕上能显示对应封面与歌词（搜不到则回退默认封面）。
    */
-  async play(params: { streamUrl: string; deviceIds?: string[]; song?: { name?: string; singer?: string } }) {
+  async play(params: { streamUrl: string; deviceIds?: string[]; song?: { name?: string; singer?: string }; force?: boolean }) {
     const streamUrl = String(params.streamUrl || '').trim()
     if (!streamUrl) throw new Error('缺少可投送的播放地址')
-    this.sweepRecentPushes()
+    const force = params.force === true
+    if (!force) this.sweepRecentPushes()
     const config = loadConfig()
     const songName = String(params.song?.name || '').trim()
     const singer = String(params.song?.singer || '').trim()
@@ -471,7 +472,9 @@ class XiaoAiService {
       // 注意 key 不能带 streamUrl——每次 /play 都会签出新的地址，带地址等于永远去重不上。
       // 重复的 player_play_music 会让音箱把刚起的拉流作废重来，实测能把它卡成「拉了不播」。
       const dedupeKey = `${deviceId}|${songName}|${singer}`
-      const dup = this.recentPushes.get(dedupeKey)
+      // force=true 用于「换版本重投」：歌名歌手没变但音源变了，必须真的重新下发，
+      // 否则会被 PUSH_DEDUPE_MS 窗口吞掉，用户点了换版本却没反应。
+      const dup = force ? undefined : this.recentPushes.get(dedupeKey)
       if (dup) {
         const line = `[XiaoAi] 重复投送已合并（${((Date.now() - dup.at) / 1000).toFixed(1)}s 内同曲目，跳过重复下发） → ${deviceId}`
         console.log(line)

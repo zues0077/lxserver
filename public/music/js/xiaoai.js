@@ -1775,6 +1775,8 @@
             queueIndex: context.queueIndex,
             playMode: context.playMode,
             caller: (meta && meta.caller) || 'manual',
+            // 换版本重投：跳过服务端投送去重（歌名歌手没变但音源变了）
+            force: !!(meta && meta.force),
         });
         if (!data.success) throw new Error(data.message || '投送失败');
         // 所有源都只有不完整版本：歌照常播，只如实说明原因，别让用户以为播放器坏了
@@ -1828,7 +1830,7 @@
      * 播放器把播放交给小爱时调用。
      * 先用 noPlay 模式跑一遍原 playSong，让标题/封面/队列索引保持一致，再推送到音箱。
      */
-    const playSongViaXiaoAi = async (song, index, quality, origPlaySong, explicitCaller) => {
+    const playSongViaXiaoAi = async (song, index, quality, origPlaySong, explicitCaller, force) => {
         // 自动续播由 advanceToNext 提前打好标记，这里取走后清空，避免影响下一次手动点播
         const caller = explicitCaller || state.nextCaller || 'manual';
         state.nextCaller = '';
@@ -1871,7 +1873,7 @@
         try {
             // 服务端可能要先校验音源、必要时把整首缓存下来，先给个提示免得看起来像卡住
             if (typeof setPlayerStatus === 'function') setPlayerStatus(`正在准备音频：${song.name || ''}`, false);
-            const pushed = await pushSong(song, quality, { index, caller });
+            const pushed = await pushSong(song, quality, { index, caller, force: force === true });
             markRemotePaused(false);
             state.remoteStopped = false;
             updatePlayButtonSafe(true);

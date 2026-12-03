@@ -106,7 +106,13 @@
                 const v = versions[Number(btn.getAttribute('data-i'))];
                 if (!v) return;
                 close();
-                // 复用我们现有的播放链路：把该版本作为单曲播放（保留 source）
+                // 小爱目标：选版本后直接重新投送到音箱（force 跳过投送去重，确保新音源真的下发）
+                if (window.XiaoAi && typeof window.XiaoAi.shouldRoute === 'function' && window.XiaoAi.shouldRoute()) {
+                    window.XiaoAi.playSong({ ...v }, 0, v.quality || undefined, undefined, 'version_switch', true);
+                    toast('success', `已切换到 ${v.source || ''} 版本并投送到小爱`);
+                    return;
+                }
+                // 本机目标：复用我们现有的播放链路，把该版本作为单曲播放（保留 source）
                 if (typeof window.updatePlaylist === 'function') {
                     window.updatePlaylist([{ ...v }], 0, 'network_versions', false);
                     toast('success', `已切换到 ${v.source || ''} 版本`);
