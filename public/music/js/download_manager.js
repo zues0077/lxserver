@@ -616,9 +616,42 @@ class DownloadManager {
     // Toggle drawer
     toggleDrawer() {
         if (this.drawer.classList.contains('translate-x-full')) {
+            // [A4] 打开自己前先关掉其它抽屉，并同步服务端队列
+            if (typeof window.closeSideDrawers === 'function') {
+                window.closeSideDrawers('download-drawer');
+            }
             this.drawer.classList.remove('translate-x-full');
+            if (typeof window.updateSideDrawerBackdrop === 'function') {
+                window.updateSideDrawerBackdrop();
+            }
+            this.syncServerQueue(true);
         } else {
             this.drawer.classList.add('translate-x-full');
+            if (typeof window.updateSideDrawerBackdrop === 'function') {
+                window.updateSideDrawerBackdrop();
+            }
+        }
+    }
+
+    // [A4 移植上游] 已完成的下载任务可直接送进 Web 播放器播放。
+    // 我们的优势：下载任务来自全部音源（含 bili/soda/自定义源），统一带 source 交给
+    // window.updatePlaylist，由我们现有的全音源取链链路解析，而非只认上游五个平台。
+    isPlayableTask(task) {
+        return Boolean(task?.song && ['finished', 'exists'].includes(task.status));
+    }
+
+    playTask(taskId) {
+        const task = this.tasks.find(item => item.id === taskId);
+        if (!this.isPlayableTask(task)) return;
+
+        const playableTasks = this.tasks.filter(item => this.isPlayableTask(item));
+        const playableSongs = playableTasks.map(item => ({ ...item.song, source: item.song.source || '' }));
+        const targetIndex = Math.max(0, playableTasks.findIndex(item => item.id === task.id));
+
+        if (typeof window.updatePlaylist === 'function') {
+            window.updatePlaylist(playableSongs, targetIndex, 'download_manager', false);
+        } else if (typeof window.playSong === 'function') {
+            window.playSong(task.song, 0, task.quality || null);
         }
     }
 
@@ -1640,6 +1673,11 @@ class DownloadManager {
 
                 <!-- Actions -->
                 <div class="flex items-center pl-1 opacity-100 sm:opacity-0 group-hover:opacity-100 transition-all sm:translate-x-2 group-hover:translate-x-0">
+                    ${this.isPlayableTask(task) ? `
+                    <button onclick="event.stopPropagation(); window.SystemDownloadManager.playTask('${task.id}')" class="w-8 h-8 rounded-full border border-blue-100 dark:border-blue-500/30 text-blue-500 hover:bg-blue-50 dark:hover:bg-blue-500/15 flex items-center justify-center transition-colors mr-1 shadow-sm" title="播放">
+                        <i class="fas fa-play text-xs ml-0.5"></i>
+                    </button>
+                    ` : ''}
                     <button onclick="window.SystemDownloadManager.addTaskToPlaylist('${task.id}')" class="w-8 h-8 rounded-full border border-emerald-100 text-emerald-500 hover:bg-emerald-50 flex items-center justify-center transition-colors mr-1 shadow-sm" title="添加到歌单">
                         <i class="fas fa-plus text-xs"></i>
                     </button>
