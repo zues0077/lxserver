@@ -40,8 +40,16 @@ export interface SyncDownloadData {
   lastSyncResult: string | null
 }
 
+export interface PinnedLeaderboard {
+  source: string
+  bangid: string
+  name: string
+  pinnedAt: number
+}
+
 export interface UserData {
   syncDownload?: SyncDownloadData
+  pinnedLeaderboards?: PinnedLeaderboard[]
 }
 
 export interface SyncProgressLog {
@@ -206,6 +214,19 @@ export const getSyncDownloadData = (username: string): SyncDownloadData => {
 export const saveSyncDownloadData = (username: string, syncData: SyncDownloadData): void => {
   const data = loadUserData(username)
   data.syncDownload = syncData
+  saveUserData(username, data)
+}
+
+// 固定榜单：存 data.json 顶层字段，与同步下载数据互不干扰
+export const getPinnedLeaderboards = (username: string): PinnedLeaderboard[] => {
+  const data = loadUserData(username)
+  const list = data.pinnedLeaderboards
+  return Array.isArray(list) ? list : []
+}
+
+export const savePinnedLeaderboards = (username: string, list: PinnedLeaderboard[]): void => {
+  const data = loadUserData(username)
+  data.pinnedLeaderboards = list
   saveUserData(username, data)
 }
 

@@ -9,6 +9,7 @@ window.LeaderboardManager = (function () {
     let state = {
         source: 'wy',
         boards: [],          // 当前来源的榜单列表
+        pinnedBoards: [],    // 用户固定的榜单（持久化服务端 data.json）
         currentBangid: null, // 当前选中榜单 bangid
         currentBoardName: '',
         songs: [],           // 当前榜单歌曲列表
@@ -37,10 +38,60 @@ window.LeaderboardManager = (function () {
         // 同步 source select 的值
         const sel = document.getElementById('lb-source-select');
         if (sel) sel.value = state.source;
+        loadPinnedBoards();
         loadBoards(state.source);
     }
 
     // ==================== 数据加载 ====================
+
+    function authHeaders(extra) {
+        const headers = Object.assign({}, extra || {});
+        if (window.getUserAuthHeaders) {
+            Object.assign(headers, window.getUserAuthHeaders());
+        }
+        return headers;
+    }
+
+    async function loadPinnedBoards() {
+        try {
+            const res = await fetch(`${API_BASE}/pins`, { headers: authHeaders() });
+            if (!res.ok) return;
+            const data = await res.json();
+            if (data.success && Array.isArray(data.list)) {
+                state.pinnedBoards = data.list;
+                renderBoards(state.boards);
+            }
+        } catch (e) {
+            console.warn('[Leaderboard] loadPinnedBoards failed:', e);
+        }
+    }
+
+    async function togglePin(bangid, name, source) {
+        const targetSource = String(source || state.source);
+        const targetId = String(bangid || '');
+        if (!targetSource || !targetId) return;
+        try {
+            const res = await fetch(`${API_BASE}/pin`, {
+                method: 'POST',
+                headers: authHeaders({ 'Content-Type': 'application/json' }),
+                body: JSON.stringify({ source: targetSource, bangid: targetId, name: name || targetId }),
+            });
+            if (res.status === 401) {
+                if (typeof window.showToast === 'function') window.showToast('error', '请先登录后再固定榜单');
+                return;
+            }
+            const data = await res.json();
+            if (!res.ok || !data.success) throw new Error(data.message || '操作失败');
+            state.pinnedBoards = Array.isArray(data.list) ? data.list : [];
+            renderBoards(state.boards);
+            if (typeof window.showToast === 'function') {
+                window.showToast('success', data.pinned ? '已固定到榜单顶部' : '已取消固定');
+            }
+        } catch (e) {
+            console.error('[Leaderboard] togglePin failed:', e);
+            if (typeof window.showToast === 'function') window.showToast('error', e.message || '固定榜单失败');
+        }
+    }
 
     async function loadBoards(source) {
         state.source = source;
@@ -151,20 +202,41 @@ window.LeaderboardManager = (function () {
     function renderBoards(boards) {
         const container = document.getElementById('lb-boards-list');
         if (!container) return;
-        if (!boards || boards.length === 0) {
+
+        const pinnedList = (state.pinnedBoards || []).filter(p => p.source === state.source);
+        const pinnedIds = new Set(pinnedList.map(p => String(p.bangid)));
+        const defaultList = (boards || []).filter(b => !pinnedIds.has(String(b.bangid)));
+
+        if (pinnedList.length === 0 && defaultList.length === 0) {
             container.innerHTML = '<div class="p-4 text-center t-text-muted text-sm">暂无榜单</div>';
             return;
         }
 
-        container.innerHTML = boards.map((board, i) => `
+        const renderItem = (board, indexLabel, isPinned) => `
             <div id="lb-board-${board.bangid}"
-                onclick="window.LeaderboardManager.selectBoard('${board.bangid}', '${board.name.replace(/'/g, "\\'")}' )"
+                onclick="window.LeaderboardManager.selectBoard('${board.bangid}', '${String(board.name).replace(/'/g, "\\'")}' )"
                 class="lb-board-item flex items-center gap-2 px-3 py-2.5 rounded-lg cursor-pointer transition-all duration-200 group ${state.currentBangid == board.bangid ? 'active-option' : 'hover:t-bg-panel t-text-muted'}">
-                <span class="text-xs font-mono w-5 text-center flex-shrink-0 ${i < 3 ? 'text-emerald-600 dark:text-emerald-500 font-bold' : 't-text-muted'}">${i + 1}</span>
+                <span class="text-xs font-mono w-5 text-center flex-shrink-0 ${isPinned ? 'text-emerald-500 font-bold' : (typeof indexLabel === 'number' && indexLabel < 3 ? 'text-emerald-600 dark:text-emerald-500 font-bold' : 't-text-muted')}">${indexLabel}</span>
                 <span class="text-sm font-medium truncate flex-1 ${state.currentBangid == board.bangid ? '' : 't-text-main group-hover:t-text-main'}">${board.name}</span>
+                <button type="button"
+                    onclick="event.stopPropagation(); window.LeaderboardManager.togglePin('${board.bangid}', '${String(board.name).replace(/'/g, "\\'")}', '${state.source}')"
+                    title="${isPinned ? '取消固定' : '固定到最上方'}"
+                    class="p-1 rounded hover:bg-black/5 dark:hover:bg-white/10 transition-opacity flex-shrink-0 ${isPinned ? 'text-emerald-500 opacity-100' : 't-text-muted opacity-60 sm:opacity-0 group-hover:opacity-100 hover:text-emerald-500'}">
+                    <i class="fas fa-thumbtack text-[11px] ${isPinned ? '' : 'rotate-45'}"></i>
+                </button>
                 <i class="fas fa-chevron-right text-[10px] t-text-muted opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0"></i>
             </div>
-        `).join('');
+        `;
+
+        let html = '';
+        if (pinnedList.length > 0) {
+            html += pinnedList.map(b => renderItem(b, '<i class="fas fa-thumbtack text-[10px]"></i>', true)).join('');
+            if (defaultList.length > 0) {
+                html += '<div class="my-1.5 px-2 flex items-center gap-1.5 text-[10px] t-text-muted select-none opacity-75"><span>——</span><span class="flex-1 border-t border-dashed t-border-main"></span><span>默认榜单</span><span class="flex-1 border-t border-dashed t-border-main"></span><span>——</span></div>';
+            }
+        }
+        html += defaultList.map((b, i) => renderItem(b, i + 1, false)).join('');
+        container.innerHTML = html;
     }
 
     function renderSongs(songs) {
@@ -490,6 +562,7 @@ window.LeaderboardManager = (function () {
         init,
         changeSource,
         selectBoard,
+        togglePin,
         playSong,
         playAll,
         changePage,

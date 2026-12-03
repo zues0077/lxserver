@@ -75,7 +75,7 @@ import * as serverDownloadQueue from './serverDownloadQueue'
 import * as remasterQueue from './remasterQueue'
 import * as scheduler from './scheduler'
 import { getUpdatedListIds, removeUpdatedListId } from './task/networkListTask'
-import { setSongResolver, getSyncDownloadData, saveSyncDownloadData, getUserSyncProgress, triggerUserSync, cancelUserSync, getUserSyncStorageLocation, isUserSyncRunning, migrateSyncStorage } from './task/syncDownloadTask'
+import { setSongResolver, getSyncDownloadData, saveSyncDownloadData, getPinnedLeaderboards, savePinnedLeaderboards, getUserSyncProgress, triggerUserSync, cancelUserSync, getUserSyncStorageLocation, isUserSyncRunning, migrateSyncStorage } from './task/syncDownloadTask'
 import { getDownloadQualityCandidates } from './downloadQuality'
 import crypto from 'node:crypto'
 import needle from 'needle'
@@ -11242,6 +11242,76 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           res.writeHead(500, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ error: err.message || '获取用户歌单失败' }))
         }
+        return
+      }
+
+      // 固定排行榜 - 获取用户固定的榜单（未登录返回 401）
+      if (pathname === '/api/music/leaderboard/pins' && req.method === 'GET') {
+        const verified = verifyUserAuth(req)
+        if (!verified) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        try {
+          const list = getPinnedLeaderboards(verified)
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+          res.end(JSON.stringify({ success: true, list }))
+        } catch (err: any) {
+          console.error('[排行榜] 获取固定榜单失败:', err)
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: err.message || '获取固定榜单失败' }))
+        }
+        return
+      }
+
+      // 固定排行榜 - 固定/取消固定榜单（未登录返回 401）
+      if (pathname === '/api/music/leaderboard/pin' && req.method === 'POST') {
+        const verified = verifyUserAuth(req)
+        if (!verified) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        void readBody(req).then(body => {
+          try {
+            const payload = JSON.parse(body || '{}')
+            const source = String(payload.source || '').trim()
+            const bangid = String(payload.bangid || '').trim()
+            const name = String(payload.name || '').trim()
+            if (!source || !bangid) {
+              res.writeHead(400, { 'Content-Type': 'application/json' })
+              res.end(JSON.stringify({ success: false, message: 'Missing source or bangid' }))
+              return
+            }
+            const current = getPinnedLeaderboards(verified)
+            const idx = current.findIndex(item => item.source === source && String(item.bangid) === bangid)
+            const shouldPin = typeof payload.pinned === 'boolean' ? payload.pinned : idx === -1
+            let next = [...current]
+            if (shouldPin) {
+              const entry = { source, bangid, name: name || (idx >= 0 ? current[idx].name : bangid), pinnedAt: Date.now() }
+              if (idx >= 0) next[idx] = entry
+              else next.unshift(entry)
+            } else if (idx >= 0) {
+              next.splice(idx, 1)
+            }
+            savePinnedLeaderboards(verified, next)
+            res.writeHead(200, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ success: true, pinned: shouldPin, list: next }))
+          } catch (err: any) {
+            console.error('[排行榜] 更新固定榜单失败:', err)
+            if (!res.headersSent) {
+              res.writeHead(500, { 'Content-Type': 'application/json' })
+              res.end(JSON.stringify({ success: false, message: err.message || '更新固定榜单失败' }))
+            }
+          }
+        }).catch((err: any) => {
+          console.error('[排行榜] 读取固定榜单请求体失败:', err)
+          if (!res.headersSent) {
+            res.writeHead(500, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ success: false, message: '请求体读取失败' }))
+          }
+        })
         return
       }
 

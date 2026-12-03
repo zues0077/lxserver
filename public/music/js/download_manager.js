@@ -540,7 +540,7 @@ class DownloadManager {
             const song = task.song || {};
             const meta = song.meta || {};
             const source = song.source || meta.source || '';
-            const songmid = song.songmid || song.songId || meta.songmid || meta.songId || song.id || '';
+            const songmid = song.songmid || meta.songmid || song.songId || meta.songId || song.id || '';
             const songId = song.id || song.songId || meta.songId || songmid;
             const url = `/api/music/cache/lyric?source=${encodeURIComponent(source)}&songmid=${encodeURIComponent(songmid)}&songId=${encodeURIComponent(songId || '')}&name=${encodeURIComponent(song.name || meta.songName || '')}&singer=${encodeURIComponent(song.singer || meta.singerName || '')}`;
 

@@ -120,6 +120,8 @@ const DEFAULT_SETTINGS = {
     autoFilterDislikedSongs: true, // 播放列表自动剔除不喜欢歌曲 (默认开启)
     autoResume: true, // 自动恢复进度 (默认开启)
     showSidebarSongInfo: false, // 展示侧边栏封面
+    showTitleSongInfo: true, // 标签页标题显示歌曲信息 (默认开启)
+    showTitleLyric: false, // 播放时标签页标题显示歌词 (默认关闭)
     enableCrossfade: true, // 音频淡入淡出
     keepScreenAwake: true, // 保持屏幕唤醒设置
     enableKeyboardShortcuts: true, // 按键快捷方式 (默认开启)
@@ -279,19 +281,25 @@ let playbackStallDetectionTimer = null;
 let lastKnownPlaybackTime = 0;
 
 async function checkServerOnline() {
-    try {
-        const controller = new AbortController();
-        const tid = setTimeout(() => controller.abort(), 2500);
-        const res = await fetch('/api/music/auth/verify?t=' + Date.now(), {
-            method: 'GET',
-            cache: 'no-store',
-            signal: controller.signal
-        });
-        clearTimeout(tid);
-        return res.ok || res.status === 401 || res.status === 403;
-    } catch (e) {
-        return false;
+    // 服务端高负载时 2.5s 单次探测容易误报断连；放宽到 5s 并重试 1 次（移植上游）
+    for (let attempt = 0; attempt < 2; attempt++) {
+        let tid;
+        try {
+            const controller = new AbortController();
+            tid = setTimeout(() => controller.abort(), 5000);
+            const res = await fetch('/api/music/auth/verify?t=' + Date.now(), {
+                method: 'GET',
+                cache: 'no-store',
+                signal: controller.signal
+            });
+            return res.ok || res.status === 401 || res.status === 403;
+        } catch (e) {
+            if (attempt === 0) await new Promise(r => setTimeout(r, 300));
+        } finally {
+            clearTimeout(tid);
+        }
     }
+    return false;
 }
 
 async function reconnectServerAndResume(targetSong, resumeTime, targetQuality, targetIndex) {
@@ -5861,10 +5869,14 @@ const prefetchManager = {
     set(songId, data) {
         this.cache.set(songId, { ...data, timestamp: Date.now() });
 
-        // 核心升级：触发数据流预加载
-        if (data.url) {
+        // 核心升级：触发数据流预加载。本地/缓存/试听流跳过双路并发预缓冲（移植上游），
+        // 同一 URL 已在缓冲时不重复重置，避免重复拉取。
+        const url = data.url || '';
+        const isLocalStream = /^\/api\/music\/(cache|custom)\/file\//.test(url) || url.startsWith('file://') ||
+            data.sourceType === 'server_cache' || data.sourceType === 'cache' || data.sourceType === 'preview';
+        if (url && !isLocalStream && this.bufferer.src !== url) {
             console.log(`[Prefetch] Pre-loading data stream for ID: ${songId}`);
-            this.bufferer.src = data.url;
+            this.bufferer.src = url;
             this.bufferer.load(); // 诱导浏览器开始填充缓冲区
         }
 
@@ -8716,7 +8728,40 @@ window.setImg = (id, src) => {
     }
 };
 
+const DEFAULT_DOCUMENT_TITLE = document.title;
+
+// 浏览器标签页标题显示当前歌曲/歌词（移植上游 v2.2.1）
+function updateDocumentTitle() {
+    const song = currentPlayingSong;
+    let nextTitle = DEFAULT_DOCUMENT_TITLE;
+
+    if (song) {
+        const lyricText = (
+            settings.showTitleLyric &&
+            typeof audio !== 'undefined' &&
+            !audio.paused &&
+            currentLyricIndex >= 0 &&
+            Array.isArray(currentLyricLines) &&
+            currentLyricLines[currentLyricIndex] &&
+            currentLyricLines[currentLyricIndex].text
+        ) ? currentLyricLines[currentLyricIndex].text.trim() : '';
+
+        if (lyricText) {
+            nextTitle = lyricText;
+        } else if (settings.showTitleSongInfo) {
+            const name = (song.name || '').trim();
+            const singer = (song.singer || '').trim();
+            nextTitle = (name && singer) ? `${name} - ${singer}` : (name || singer || DEFAULT_DOCUMENT_TITLE);
+        }
+    }
+
+    if (document.title !== nextTitle) {
+        document.title = nextTitle;
+    }
+}
+
 function updatePlayerInfo(song, actualQuality) {
+    updateDocumentTitle();
     // Bottom Player - 更新标题
     const titleEl = document.getElementById('player-title');
     if (titleEl) {
@@ -9107,6 +9152,7 @@ function toggleNoSleep(enable) {
 // Update Media Session State on Play/Pause
 audio.addEventListener('play', () => {
     toggleNoSleep(true);
+    updateDocumentTitle(); // 标签页标题：暂停时回退，播放时恢复歌曲/歌词
     // 确保播放时始终保持音调保真与倍速
     audio.preservesPitch = true;
     if ('webkitPreservesPitch' in audio) audio.webkitPreservesPitch = true;
@@ -9166,6 +9212,7 @@ audio.addEventListener('playing', () => {
 
 audio.addEventListener('pause', () => {
     toggleNoSleep(false);
+    updateDocumentTitle(); // 标签页标题：暂停时回退为静态标题
     if ('mediaSession' in navigator) {
         navigator.mediaSession.playbackState = 'paused';
     }
@@ -10157,6 +10204,16 @@ const SETTINGS_UI_MAP = {
             const sidebarInfo = document.querySelector('.sidebar-song-info-wrapper');
             if (sidebarInfo) v ? sidebarInfo.classList.add('md:block') : sidebarInfo.classList.remove('md:block');
         }
+    },
+    showTitleSongInfo: {
+        id: 'setting-show-title-song-info',
+        type: 'checkbox',
+        action: () => updateDocumentTitle()
+    },
+    showTitleLyric: {
+        id: 'setting-show-title-lyric',
+        type: 'checkbox',
+        action: () => updateDocumentTitle()
     },
     showLyricTranslation: {
         id: 'setting-show-lyric-translation',
@@ -11678,6 +11735,7 @@ function syncLyricByLineNum(lineNum) {
         currentLyricIndex = lineNum;
         window.currentLyricIndex = lineNum;   // expose for lyric-card.js
         window.currentLyricLines = currentLyricLines; // expose for lyric-card.js
+        updateDocumentTitle(); // 标签页标题实时跟随当前歌词行
 
         // Remove active class from previous line
         const prev = container.querySelector('.active');
