@@ -51,14 +51,26 @@ test('前端：多端同步（登录才上传/拉取）存在', () => {
   assert.ok(js.includes("'/api/user/preference-profile'"), '同步接口路径')
 })
 
-test('前端：反馈调权（dislike过滤/收藏加权/会话降权）存在', () => {
+test('前端：反馈调权（dislike过滤/收藏加权）存在，且无死代码', () => {
   assert.ok(js.includes('DislikeManager.isDisliked'), '缺少 dislike 过滤')
   assert.ok(js.includes('getLovedSingers'), '缺少收藏歌手加权')
-  assert.ok(js.includes('sessionDownweighted'), '缺少会话降权集合')
+  // 跳过降权因无可靠切歌事件、硬接会误伤自然播完，已移除；确保不残留死代码
+  assert.ok(!js.includes('sessionDownweighted'), '不应残留会话降权死代码')
+  assert.ok(!js.includes('lx-radio-song-change'), '不应残留无监听源的事件')
 })
 
-test('后端：preference-profile 路由仅登录可用', () => {
+test('前端 bug 回归：逗号过滤/chip可重选/密码认证/上限32/JSON缓存key', () => {
+  assert.ok(js.includes("replace(/,/g, '')"), '自定义艺人名应过滤英文逗号（后端按逗号拆词）')
+  assert.ok(js.includes("else { selectedArtists.push(v); chip.classList.add('selected'); }"), '自定义chip应能重新点回')
+  assert.ok(js.includes("h['x-user-password']"), 'isLoggedIn 应兼容旧密码认证用户')
+  const radio = fs.readFileSync(path.join(ROOT, 'src/server/preferenceRadio.ts'), 'utf8')
+  assert.ok(radio.includes('.slice(0, 32)'), '关键词上限应支持 16 曲风+16 艺人，避免艺人被截断')
+  assert.ok(radio.includes('JSON.stringify(effective)'), '缓存 key 应用 JSON 序列化避免分隔符串台')
+})
+
+test('后端：preference-profile 路由仅登录可用且 readBody 有兜底 catch', () => {
   assert.ok(server.includes("pathname === '/api/user/preference-profile'"), '缺少画像接口路由')
-  const block = server.slice(server.indexOf("pathname === '/api/user/preference-profile'"), server.indexOf("pathname === '/api/user/preference-profile'") + 700)
+  const block = server.slice(server.indexOf("pathname === '/api/user/preference-profile'"), server.indexOf("pathname === '/api/user/preference-profile'") + 1400)
   assert.ok(block.includes('verifyUserAuth(req)'), '画像接口必须鉴权')
+  assert.ok(/\.catch\(\(e: any\) =>/.test(block), 'POST readBody 必须有 catch，避免请求挂死/未处理拒绝')
 })

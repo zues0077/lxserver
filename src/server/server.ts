@@ -5245,8 +5245,17 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               res.end(JSON.stringify(profile))
             } catch (e: any) {
               console.error('[喜好电台] 保存用户画像失败:', e)
+              if (!res.headersSent) {
+                res.writeHead(400, { 'Content-Type': 'application/json' })
+                res.end(JSON.stringify({ success: false, message: 'Invalid profile' }))
+              }
+            }
+          }).catch((e: any) => {
+            // readBody 自身失败（客户端中断/socket error）：兜底响应，避免请求挂死或未处理拒绝
+            console.error('[喜好电台] 读取画像请求体失败:', e)
+            if (!res.headersSent) {
               res.writeHead(400, { 'Content-Type': 'application/json' })
-              res.end(JSON.stringify({ success: false, message: 'Invalid profile' }))
+              res.end(JSON.stringify({ success: false, message: 'Bad request' }))
             }
           })
           return

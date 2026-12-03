@@ -38,8 +38,8 @@ export const PREFERENCE_TAGS: Array<{ id: string; name: string; icon: string }> 
 /** 兜底：用户跳过 / 没选 / 池空时用热歌随机 */
 export const FALLBACK_TAG = '热歌'
 
-/** 每个标签取几个歌单、每个歌单取多少首（控制外查量与池大小） */
-const PLAYLISTS_PER_TAG = 2
+/** 每个标签取 1 个歌单即可（pickDistinctBoards 每标签只返回 1 个 ID，取多了浪费外查） */
+const PLAYLISTS_PER_TAG = 1
 const SONGS_PER_PLAYLIST = 30
 /** 候选池缓存 30 分钟（与 soda 榜单解析缓存一致） */
 const POOL_CACHE_TTL = 30 * 60 * 1000
@@ -94,12 +94,19 @@ export async function fetchPreferenceRadio(
   tags: string[],
   cookie = '',
 ): Promise<{ tags: string[]; list: any[]; total: number }> {
+  // 去重+限量：16 曲风 + 16 艺人种子最多 32 个，去重后仍截断到 32，避免艺人被静默丢弃
+  const seen = new Set<string>()
   const cleanTags = (Array.isArray(tags) ? tags : [])
     .map((t) => String(t || '').trim())
-    .filter(Boolean)
-    .slice(0, 12) // 最多 12 个关键词（曲风+艺人种子合并），控制外查量
+    .filter((t) => {
+      if (!t || seen.has(t)) return false
+      seen.add(t)
+      return true
+    })
+    .slice(0, 32)
   const effective = cleanTags.length ? cleanTags : [FALLBACK_TAG]
-  const key = effective.join('|')
+  // JSON 序列化做 key，避免分隔符（| 或逗号）在关键词里出现时串台
+  const key = JSON.stringify(effective)
 
   const now = Date.now()
   if (poolCache && poolCache.key === key && now - poolCache.at < POOL_CACHE_TTL) {

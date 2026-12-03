@@ -25,12 +25,14 @@ window.PreferenceRadio = (function () {
     ];
 
     let optionsCache = null;
-    const sessionDownweighted = new Set(); // 会话内被跳过的歌手（短期降权，不落盘）
+    // 反馈调权只保留两种可可靠生效的：收藏歌手加权、dislike 强过滤。
+    // 原"跳过降权"因 app.js 没有可区分「跳过 vs 自然播完」的切歌事件，硬接会误伤自然播完的歌，故不实现。
 
     function isLoggedIn() {
         try {
             const h = (typeof window.getUserAuthHeaders === 'function') ? window.getUserAuthHeaders() : {};
-            return !!(h['x-user-token'] || localStorage.getItem('lx_user_token'));
+            // 兼容两种认证：新 token 与旧密码头（verifyUserAuth 两种都接受）
+            return !!(h['x-user-token'] || h['x-user-password'] || localStorage.getItem('lx_user_token') || localStorage.getItem('lx_user_password'));
         } catch (e) { return false; }
     }
 
@@ -113,29 +115,18 @@ window.PreferenceRadio = (function () {
                 out = out.filter(function (s) { return !window.DislikeManager.isDisliked(s); });
             }
         } catch (e) { /* 过滤失败就用原列表 */ }
-        // 2) 收藏歌手加权（同歌手且被收藏的排前面）+ 会话跳过降权（排后面）
+        // 2) 收藏歌手加权（收藏歌手的歌排前面，作为首曲优先）
         try {
             const loved = await getLovedSingers();
             const weight = function (s) {
                 const singer = (s && s.singer) || '';
-                let w = 0;
-                if (loved.has(singer)) w += 1;
-                if (sessionDownweighted.has(singer)) w -= 1;
-                return w;
+                return loved.has(singer) ? 1 : 0;
             };
             out = out.slice().map(function (s, i) { return { s: s, i: i, w: weight(s) }; })
                 .sort(function (a, b) { return (b.w - a.w) || (a.i - b.i); })
                 .map(function (x) { return x.s; });
         } catch (e) { /* 加权失败保持原顺序 */ }
         return out;
-    }
-
-    /** 记录一次跳过（把当前歌曲歌手加入会话降权集合） */
-    function noteSkip(song) {
-        try {
-            const singer = song && song.singer;
-            if (typeof singer === 'string' && singer) sessionDownweighted.add(singer);
-        } catch (e) { /* ignore */ }
     }
 
     /** 按曲风+艺人拉取候选池并接入播放器 */
@@ -206,9 +197,14 @@ window.PreferenceRadio = (function () {
         addBtn.textContent = '添加';
         addBtn.className = 'px-3 py-2 rounded-lg text-sm bg-emerald-500 text-white';
         function addCustom() {
-            const v = (input.value || '').trim();
+            // 英文逗号是后端关键词分隔符，艺人名里不允许出现；中文逗号保留
+            const v = (input.value || '').trim().replace(/,/g, '');
             if (!v) return;
-            if (selectedArtists.indexOf(v) < 0) {
+            // 若内置名单里已有同名艺人，直接把那个卡片设为选中，避免重复 chip / 状态不一致
+            const existing = Array.from(grid.querySelectorAll('[data-artist]')).find(function (c) { return c.dataset.artist === v; });
+            if (existing) {
+                if (selectedArtists.indexOf(v) < 0) { selectedArtists.push(v); existing.classList.add('selected'); }
+            } else if (selectedArtists.indexOf(v) < 0) {
                 selectedArtists.push(v);
                 const chip = document.createElement('button');
                 chip.type = 'button';
@@ -218,6 +214,7 @@ window.PreferenceRadio = (function () {
                 chip.addEventListener('click', function () {
                     const i = selectedArtists.indexOf(v);
                     if (i >= 0) { selectedArtists.splice(i, 1); chip.classList.remove('selected'); }
+                    else { selectedArtists.push(v); chip.classList.add('selected'); } // 可重新点回
                 });
                 grid.appendChild(chip);
             }
@@ -344,11 +341,6 @@ window.PreferenceRadio = (function () {
         }
     }
 
-    // 供 app.js 在切歌时可选调用：记录当前歌以便跳过降权
-    window.addEventListener('lx-radio-song-change', function (e) {
-        try { window.PreferenceRadio.currentSong = e.detail; } catch (err) { /* ignore */ }
-    });
-
     if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', init);
     } else {
@@ -360,7 +352,6 @@ window.PreferenceRadio = (function () {
         playByTags: playByTags,
         playByProfile: playByProfile,
         isOnboarded: isOnboarded,
-        noteSkip: noteSkip,
         applyFeedback: applyFeedback,
         BUILTIN_ARTISTS: BUILTIN_ARTISTS,
     };
