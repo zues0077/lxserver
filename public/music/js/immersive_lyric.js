@@ -7,7 +7,8 @@
  *   （二者已由主播放器按歌词 offset 算好），播放时间取 #audio-player.currentTime。
  * - 逐字算法与主列表 startWordProgressUpdate 保持一致（同样以 audio.currentTime 为基准），
  *   因此歌词微调 offset 的行为与常规列表一致。
- * - 只在沉浸模式开启时跑一个轻量 rAF；关闭即停，零常驻开销。
+ * - 只在沉浸模式开启时跑一个轻量 rAF（歌词 + 几何背景合并为单循环，统一节流）；关闭即停，零常驻开销。
+ * - 桌面且页面已有真频谱图时，只读现有 analyser 驱动律动；手机/无图回退伪律动，行为与改动前一致。
  */
 (function () {
     'use strict';
@@ -22,13 +23,27 @@
     const modes = () => window.__immersiveModes;
     const curMode = () => (modes && modes().getMode()) || { id: 'flow', bg: true, beat: true };
 
+    /** 本帧频段：桌面有真频谱图 -> 只读采样；手机/无图/注入缺失 -> 伪律动。
+     *  注：采样器内部有 40ms 节流，未到采样点时返回缓存，不会因单循环每帧调用而超频。 */
+    function getBandsForFrame(now) {
+        const spec = window.__immersiveSpectrum;
+        if (spec && typeof spec.sample === 'function') {
+            try {
+                const real = spec.sample(now);
+                if (real) return real;
+            } catch (e) { /* 频谱异常回退伪律动 */ }
+        }
+        return modes ? modes().getBands(now) : null;
+    }
+
     let on = false;
-    let lyricRaf = null;
-    let geoRaf = null;
+    let raf = null;
     let lastLinesRef = null;
     let lastSongKey = '';
     let lineEls = [];
     let accent = '#fbbf24';
+    let lastBeatWrite = 0;   // CSS 变量写入节流（~33ms）
+    let curBands = null;     // 本帧频谱：真频谱优先，否则伪律动
 
     // 几何漂浮背景
     let geoCtx = null;
@@ -223,29 +238,42 @@
         }
     }
 
-    let lastBeatWrite = 0;
-    function lyricLoop(now) {
+    // 单循环：歌词 + 几何背景合并到一条 rAF，统一节流、共用同一帧频段快照，避免双循环各算一次
+    function drawGeoFrame() {
+        geoCtx.clearRect(0, 0, geoW, geoH);
+        const bass = curBands ? curBands.bass / 255 : 0;
+        for (const s of shapes) {
+            s.x += s.vx; s.y += s.vy; s.rot += s.vr;
+            if (s.x < -0.1) s.x = 1.1; if (s.x > 1.1) s.x = -0.1;
+            if (s.y < -0.1) s.y = 1.1; if (s.y > 1.1) s.y = -0.1;
+            drawShape(geoCtx, s, bass);
+        }
+    }
+
+    function frameLoop(now) {
         if (!on) return;
         const l = layer();
         const detail = $('view-player-detail');
         // 详情页被关闭（隐藏）时暂停渲染，但不销毁状态，重开可恢复
         if (l && !l.classList.contains('hidden') && detail && !detail.classList.contains('hidden')) {
             updateStage();
-            // 伪律动：把合成频段写进舞台 CSS 变量，驱动背景呼吸/光晕。
-            // 30fps 节流（每 ~33ms 一次），避免每帧 style 写入；不建 AudioContext。
-            if (curMode().beat && modes && now - lastBeatWrite > 33) {
+            // 每帧只取一次频段快照，歌词光晕与几何背景共用（真频谱采样器内部已按 40ms 节流）。
+            // 手机/无图/注入缺失时回退伪律动，静止等 beat=false 模式不取频段（bass=0）。
+            curBands = (curMode().beat && modes) ? getBandsForFrame(now) : null;
+            // 写 CSS 变量单独按 ~30fps 节流，避免每帧 style 写入。
+            if (curBands && now - lastBeatWrite > 33) {
                 lastBeatWrite = now;
-                const b = modes().getBands(now);
                 const st = stage();
                 if (st) {
-                    st.style.setProperty('--im-bass', (b.bass / 255).toFixed(3));
-                    st.style.setProperty('--im-mid', (b.mid / 255).toFixed(3));
-                    st.style.setProperty('--im-vocal', (b.vocal / 255).toFixed(3));
-                    st.style.setProperty('--im-beat', b.beat.toFixed(3));
+                    st.style.setProperty('--im-bass', (curBands.bass / 255).toFixed(3));
+                    st.style.setProperty('--im-mid', (curBands.mid / 255).toFixed(3));
+                    st.style.setProperty('--im-vocal', (curBands.vocal / 255).toFixed(3));
+                    st.style.setProperty('--im-beat', curBands.beat.toFixed(3));
                 }
             }
+            if (geoCtx) drawGeoFrame();
         }
-        lyricRaf = requestAnimationFrame(lyricLoop);
+        raf = requestAnimationFrame(frameLoop);
     }
 
     // ── 几何漂浮背景 ──────────────────────────────────────────
@@ -320,27 +348,6 @@
         ctx.restore();
     }
 
-    function geoLoop() {
-        if (!on || !geoCtx) return;
-        const detail = $('view-player-detail');
-        // 详情页隐藏时暂停绘制，避免不可见时白耗 CPU
-        if (detail && detail.classList.contains('hidden')) {
-            geoRaf = requestAnimationFrame(geoLoop);
-            return;
-        }
-        geoCtx.clearRect(0, 0, geoW, geoH);
-        // 背景随伪律动轻微呼吸；静止模式不画背景（省电）
-        const beatOn = curMode().beat && modes;
-        const bass = beatOn ? modes().getBands(Date.now()).bass / 255 : 0;
-        for (const s of shapes) {
-            s.x += s.vx; s.y += s.vy; s.rot += s.vr;
-            if (s.x < -0.1) s.x = 1.1; if (s.x > 1.1) s.x = -0.1;
-            if (s.y < -0.1) s.y = 1.1; if (s.y > 1.1) s.y = -0.1;
-            drawShape(geoCtx, s, bass);
-        }
-        geoRaf = requestAnimationFrame(geoLoop);
-    }
-
     // ── 模式外观：控制背景 canvas 显隐与舞台 class ──────────────
     function applyModeChrome() {
         const cv = $(GEO_ID);
@@ -371,15 +378,15 @@
         const btn = $('btn-immersive');
         if (btn) btn.classList.add('im-active');
         on = true;
-        cancelAnimationFrame(lyricRaf); cancelAnimationFrame(geoRaf);
-        lyricLoop();
-        geoLoop();
+        cancelAnimationFrame(raf);
+        curBands = null; lastBeatWrite = 0;
+        frameLoop();
     }
 
     function stop() {
         on = false;
-        cancelAnimationFrame(lyricRaf); lyricRaf = null;
-        cancelAnimationFrame(geoRaf); geoRaf = null;
+        cancelAnimationFrame(raf); raf = null;
+        curBands = null;
         const l = layer();
         if (l) l.classList.add('hidden');
         const btn = $('btn-immersive');
@@ -407,8 +414,8 @@
     window.addEventListener('resize', function () {
         if (!on) return;
         resizeGeo();
-        // 跨越手机/桌面断点时重建槽位（5 行 ↔ 7 行）
-        if ((isNarrow() ? 5 : 7) !== WINDOW) { lastLinesRef = null; buildStage(); }
+        // 跨越手机/桌面断点时重建槽位（行数由当前模式决定，如 flow 5↔7、fume 3↔5）
+        if (modes && modes().rows(isNarrow()) !== WINDOW) { lastLinesRef = null; buildStage(); }
     });
 
     // 主题色变化时即时刷新发光色：手动切主题会改根元素 data-theme 并清掉封面色的
