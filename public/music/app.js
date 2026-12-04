@@ -157,6 +157,7 @@ const DEFAULT_SETTINGS = {
     enablePersistentToken: false, // 启用持久化 Token 验证
     playerBackground: 'blur', // 播放页背景: 'blur', 'solid', 'dark'
     playerBackgroundEffect: 'none', // 动态背景特效: 'none', 'snow', 'sakura', 'particles', 'bubbles'
+    immersiveVisual: 'flow', // 沉浸歌词可视化效果: 'flow','cloud','tilt','fume','still'
     saveAccountSettingsToFile: true, // 同步账号设置到文件 (默认开启)
     autoUpdateNetworkList: false, // 自动更新网络歌单 (默认关闭)
     networkListAutoCheckInterval: '6h', // 网络歌单自动检测间隔
@@ -10267,6 +10268,11 @@ const SETTINGS_UI_MAP = {
         id: 'setting-player-bg-effect',
         type: 'value',
         action: (v) => { if (window.DynamicBackground) window.DynamicBackground.setEffect(v); }
+    },
+    immersiveVisual: {
+        id: 'setting-immersive-visual',
+        type: 'value',
+        action: (v) => { if (window.__immersiveLyric) window.__immersiveLyric.applyVisual(v); }
     },
     lyricFontSize: {
         id: 'lyric-font-size-slider',

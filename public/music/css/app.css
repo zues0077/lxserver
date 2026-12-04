@@ -1519,6 +1519,12 @@ aside {
 }
 .im-word[data-state="passed"] .im-word-body { filter: blur(0); color: #c9cedd; }
 
+/* 逐字歌词（每字一个 word）：整齐排列，去掉 waiting/passed 的歪斜与位移，
+   靠 active 放大发光区分——对齐 Folia 中文逐字扫光的观感，避免「字挤在一起」。 */
+.im-word.im-char[data-state="waiting"] { translate: 0 0; rotate: 0deg; }
+.im-word.im-char[data-state="passed"] { translate: 0 0; rotate: 0deg; }
+.im-word.im-char { --wx: 0px; --wy: 0px; }
+
 /* 老浏览器（无独立变换属性）回退到原先 transform 方案：慢转退化为 0.5s，其余观感不变 */
 @supports not (rotate: 1deg) {
     .im-word { transform: translate(var(--wx), var(--wy)) rotate(var(--wr)) scale(var(--ws)); transition: transform 0.55s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.12s ease-out; }
@@ -1548,6 +1554,75 @@ aside {
     }
     .im-line.is-near { opacity: 0.28; }
     .im-line:not(.is-current):not(.is-near) { opacity: 0.14; }
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   沉浸模式 · 5 种效果布局（共用上面的逐字三态内核）
+   由 immersive_lyric.js 给舞台加 .im-mode-<id> 类切换。
+   flow 为默认（沿用上面样式），下面只写其余 4 种的差异。
+   ═══════════════════════════════════════════════════════════════ */
+
+/* 云阶：行向右下阶梯错落，行间距离拉开，像逐级下落 */
+.im-mode-cloud {
+    align-items: flex-start;
+    padding-left: 12vw !important;
+    gap: 0.55em;
+}
+.im-mode-cloud .im-line {
+    justify-content: flex-start;
+    transform: translateX(calc(var(--im-x, 0%) * 0.35 + var(--im-level) * 3vw)) scale(calc(1 - var(--im-level) * 0.05));
+}
+.im-mode-cloud .im-line.is-current { transform: translateX(calc(var(--im-x, 0%) * 0.35 + var(--im-level) * 3vw)) scale(1.04); }
+
+/* 倾诉：主行水平、副行倾斜；两行上下叠置，副行轻微倾斜 + 缩小 */
+.im-mode-tilt { gap: 0.2em; }
+.im-mode-tilt .im-line {
+    transform: translateX(var(--im-x, 0%)) skewX(-8deg) scale(0.94);
+    font-size: clamp(1.4rem, calc(6.5vw - var(--im-level) * 1.2vw), 4rem);
+}
+.im-mode-tilt .im-line.is-current {
+    transform: translateX(var(--im-x, 0%)) skewX(0deg) scale(1.06);
+    animation: none;
+}
+.im-mode-tilt .im-line.is-near { transform: translateX(var(--im-x, 0%)) skewX(10deg) scale(0.82); opacity: 0.42; }
+
+/* 浮名：当前行超大超界、副行淡化退到背后；最接近 Folia 宣传图观感 */
+.im-mode-fume { gap: 0; }
+.im-mode-fume .im-line {
+    position: absolute;
+    font-size: clamp(1.2rem, calc(4vw - var(--im-level) * 0.6vw), 2.6rem);
+    opacity: calc(0.34 - var(--im-level) * 0.07);
+    transform: translateX(var(--im-x, 0%)) scale(0.9);
+    filter: blur(calc(var(--im-level) * 0.6px));
+}
+.im-mode-fume .im-line.is-current {
+    position: relative;
+    font-size: clamp(1.8rem, calc(8.4vw - 8px), 5.4rem);
+    opacity: 1;
+    filter: none;
+    transform: none;
+    z-index: 3;
+    /* 伪律动：随合成低频轻微起伏 */
+    scale: calc(1 + var(--im-bass, 0) * 0.02);
+    animation: none;
+}
+.im-mode-fume .im-line.is-near { opacity: 0.2; filter: blur(1.2px); }
+
+/* 静止：三行静态，去掉呼吸/弹入/慢转，低占用省电 */
+.im-mode-still { gap: 0.35em; }
+.im-mode-still .im-line.is-current { animation: none; }
+.im-mode-still .im-line { transition: none; }
+.im-mode-still .im-word,
+.im-mode-still .im-word-glow,
+.im-mode-still .im-word-body { transition: none !important; }
+.im-mode-still .im-word[data-state="waiting"] { opacity: 0.55; translate: var(--wx) var(--wy); rotate: var(--wr); scale: var(--ws); }
+.im-mode-still .im-word[data-state="waiting"] .im-word-body { filter: none; color: #c9cedd; }
+
+/* 移动端微调：云阶/浮名的留白与字号收窄，避免溢出 */
+@media (max-width: 768px) {
+    .im-mode-cloud { padding-left: 6vw !important; }
+    .im-mode-fume .im-line.is-current { font-size: clamp(1.6rem, calc(9vw - 4px), 3.2rem); }
+    .im-mode-tilt .im-line { font-size: clamp(1.1rem, calc(7vw - var(--im-level) * 1vw), 2.6rem); }
 }
 
 /* 尊重减少动画偏好 */

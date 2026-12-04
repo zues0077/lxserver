@@ -18,6 +18,10 @@
     const AUDIO_ID = 'audio-player';
     const STORE_KEY = 'lx_immersive_lyric';
 
+    // 多模式：模式注册表由 immersive_modes.js 提供（须在其后加载）
+    const modes = () => window.__immersiveModes;
+    const curMode = () => (modes && modes().getMode()) || { id: 'flow', bg: true, beat: true };
+
     let on = false;
     let lyricRaf = null;
     let geoRaf = null;
@@ -51,8 +55,12 @@
     // ── 歌词舞台渲染 ──────────────────────────────────────────
     // 同时可见的歌词槽位数：桌面 7 行、手机 5 行（窄屏少放两行更透气）
     const isNarrow = () => window.innerWidth <= 768;
-    let WINDOW = isNarrow() ? 5 : 7;
-    let CENTER = Math.floor(WINDOW / 2);
+    let WINDOW = 5;
+    let CENTER = 2;
+    function recomputeWindow() {
+        WINDOW = modes ? modes().rows(isNarrow()) : (isNarrow() ? 5 : 7);
+        CENTER = Math.floor(WINDOW / 2);
+    }
 
     /** 用行时间做种子的稳定伪随机（照 Folia：sin(seed+i+k)*10000 取小数），
         同一句歌词每次渲染姿态一致，只有播放进度改变动画状态。 */
@@ -66,8 +74,9 @@
     function buildStage() {
         const st = stage();
         if (!st) return;
-        WINDOW = isNarrow() ? 5 : 7;
-        CENTER = Math.floor(WINDOW / 2);
+        recomputeWindow();
+        // 模式 class 驱动 CSS 布局；切换模式时只改 class，内核槽位复用
+        st.className = 'immersive-stage im-mode-' + curMode().id;
         st.innerHTML = '';
         lineEls = [];
         const spread = isNarrow() ? 2.2 : 5.5; // 行级错落幅度
@@ -102,19 +111,24 @@
         }
         const seed = (line.time || 0) / 1000;
         const narrow = isNarrow();
+        // 关键：判断歌词是「逐字」还是「词组」。
+        // 逐字歌词（每 word 仅 1 字）若施加词级错落，每个字都会歪斜散开→挤成一团，
+        // 这正是 Folia 与我们的观感分水岭：Folia 的错落以「词/词组」为单位，逐字时字是整齐排列的。
+        const perChar = words.every(w => [...(w.text || '')].length <= 1);
+        const wordScale = perChar ? 0 : 1; // 逐字歌词取消词级错落/旋转，排成整齐一行
         const spread = narrow ? 8 : 22;   // 词级错落 px（Folia normal≈20）
         const rotate = narrow ? 3 : 6;    // 词级旋转 deg（Folia normal≈5）
-        const burst = narrow ? 40 : 100;  // waiting 弹入位移量级（Folia ≈100/50，窄屏收窄防溢出）
+        const burst = (narrow ? 40 : 100) * (perChar ? 0 : 1); // 逐字不做大位移弹入
         const frag = document.createDocumentFragment();
         words.forEach((w, i) => {
             const word = document.createElement('span');
-            word.className = 'im-word';
+            word.className = 'im-word' + (perChar ? ' im-char' : '');
             word.dataset.state = 'waiting';
             // 固定随机姿态：同一句不重新洗牌
-            const dx = (seeded(seed, i, 1) - 0.5) * spread * 2;
-            const dy = (seeded(seed, i, 2) - 0.5) * spread * 1.2;
-            const rot = (seeded(seed, i, 3) - 0.5) * rotate * 2;
-            const base = 1.1 + seeded(seed, i, 4) * 0.2; // 基础缩放 1.1~1.3（对齐 Folia）
+            const dx = (seeded(seed, i, 1) - 0.5) * spread * 2 * wordScale;
+            const dy = (seeded(seed, i, 2) - 0.5) * spread * 1.2 * wordScale;
+            const rot = (seeded(seed, i, 3) - 0.5) * rotate * 2 * wordScale;
+            const base = perChar ? 1 : (1.1 + seeded(seed, i, 4) * 0.2); // 词组随机缩放；逐字统一，靠 active 放大区分
             // waiting 弹入起点：在原错落基础上放大位移，方向沿用同一随机量的正负
             const dx2 = (seeded(seed, i, 5) - 0.5) * burst * 2;
             const dy2 = (seeded(seed, i, 6) - 0.5) * burst;
@@ -209,13 +223,27 @@
         }
     }
 
-    function lyricLoop() {
+    let lastBeatWrite = 0;
+    function lyricLoop(now) {
         if (!on) return;
         const l = layer();
         const detail = $('view-player-detail');
         // 详情页被关闭（隐藏）时暂停渲染，但不销毁状态，重开可恢复
         if (l && !l.classList.contains('hidden') && detail && !detail.classList.contains('hidden')) {
             updateStage();
+            // 伪律动：把合成频段写进舞台 CSS 变量，驱动背景呼吸/光晕。
+            // 30fps 节流（每 ~33ms 一次），避免每帧 style 写入；不建 AudioContext。
+            if (curMode().beat && modes && now - lastBeatWrite > 33) {
+                lastBeatWrite = now;
+                const b = modes().getBands(now);
+                const st = stage();
+                if (st) {
+                    st.style.setProperty('--im-bass', (b.bass / 255).toFixed(3));
+                    st.style.setProperty('--im-mid', (b.mid / 255).toFixed(3));
+                    st.style.setProperty('--im-vocal', (b.vocal / 255).toFixed(3));
+                    st.style.setProperty('--im-beat', b.beat.toFixed(3));
+                }
+            }
         }
         lyricRaf = requestAnimationFrame(lyricLoop);
     }
@@ -253,14 +281,15 @@
         geoCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     }
 
-    function drawShape(ctx, s) {
-        const x = s.x * geoW, y = s.y * geoH, sz = s.size;
+    function drawShape(ctx, s, bass) {
+        const x = s.x * geoW, y = s.y * geoH;
+        const sz = s.size * (1 + (bass || 0) * 0.12);
         ctx.save();
         ctx.translate(x, y);
         ctx.rotate(s.rot);
         ctx.lineWidth = 1.4;
         ctx.strokeStyle = accent;
-        ctx.globalAlpha = s.alpha;
+        ctx.globalAlpha = s.alpha * (1 + (bass || 0) * 0.3);
         ctx.beginPath();
         switch (s.type) {
             case 'circle':
@@ -300,13 +329,32 @@
             return;
         }
         geoCtx.clearRect(0, 0, geoW, geoH);
+        // 背景随伪律动轻微呼吸；静止模式不画背景（省电）
+        const beatOn = curMode().beat && modes;
+        const bass = beatOn ? modes().getBands(Date.now()).bass / 255 : 0;
         for (const s of shapes) {
             s.x += s.vx; s.y += s.vy; s.rot += s.vr;
             if (s.x < -0.1) s.x = 1.1; if (s.x > 1.1) s.x = -0.1;
             if (s.y < -0.1) s.y = 1.1; if (s.y > 1.1) s.y = -0.1;
-            drawShape(geoCtx, s);
+            drawShape(geoCtx, s, bass);
         }
         geoRaf = requestAnimationFrame(geoLoop);
+    }
+
+    // ── 模式外观：控制背景 canvas 显隐与舞台 class ──────────────
+    function applyModeChrome() {
+        const cv = $(GEO_ID);
+        if (cv) cv.style.display = curMode().bg ? '' : 'none';
+        const st = stage();
+        if (st) st.className = 'immersive-stage im-mode-' + curMode().id;
+    }
+
+    // 设置里切换效果时即时生效：改模式 class + 重建槽位（行数可能变）
+    function applyVisual() {
+        lastLinesRef = null;
+        buildStage();
+        applyModeChrome();
+        resizeGeo();
     }
 
     // ── 开关 ──────────────────────────────────────────────────
@@ -319,6 +367,7 @@
         l.classList.remove('hidden');
         initGeo();
         resizeGeo();
+        applyModeChrome();
         const btn = $('btn-immersive');
         if (btn) btn.classList.add('im-active');
         on = true;
@@ -396,6 +445,7 @@
     // 暴露给排障用
     window.__immersiveLyric = {
         start, stop, isOn: () => on,
-        rebuild: () => { lastLinesRef = null; buildStage(); },
+        rebuild: () => { lastLinesRef = null; buildStage(); applyModeChrome(); },
+        applyVisual,
     };
 })();
