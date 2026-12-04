@@ -104,6 +104,7 @@
         const narrow = isNarrow();
         const spread = narrow ? 8 : 22;   // 词级错落 px（Folia normal≈20）
         const rotate = narrow ? 3 : 6;    // 词级旋转 deg（Folia normal≈5）
+        const burst = narrow ? 40 : 100;  // waiting 弹入位移量级（Folia ≈100/50，窄屏收窄防溢出）
         const frag = document.createDocumentFragment();
         words.forEach((w, i) => {
             const word = document.createElement('span');
@@ -113,11 +114,16 @@
             const dx = (seeded(seed, i, 1) - 0.5) * spread * 2;
             const dy = (seeded(seed, i, 2) - 0.5) * spread * 1.2;
             const rot = (seeded(seed, i, 3) - 0.5) * rotate * 2;
-            const base = 1 + seeded(seed, i, 4) * 0.18; // 基础缩放 1~1.18
+            const base = 1.1 + seeded(seed, i, 4) * 0.2; // 基础缩放 1.1~1.3（对齐 Folia）
+            // waiting 弹入起点：在原错落基础上放大位移，方向沿用同一随机量的正负
+            const dx2 = (seeded(seed, i, 5) - 0.5) * burst * 2;
+            const dy2 = (seeded(seed, i, 6) - 0.5) * burst;
             word.style.setProperty('--wx', dx.toFixed(1) + 'px');
             word.style.setProperty('--wy', dy.toFixed(1) + 'px');
             word.style.setProperty('--wr', rot.toFixed(1) + 'deg');
             word.style.setProperty('--ws', base.toFixed(3));
+            word.style.setProperty('--wx2', dx2.toFixed(1) + 'px');
+            word.style.setProperty('--wy2', dy2.toFixed(1) + 'px');
             // 双层：光晕层（逐字发光，绝对定位叠在正文字上）+ 正文层
             const glow = document.createElement('span');
             glow.className = 'im-word-glow';
@@ -185,15 +191,16 @@
                     const ws = w.startTime || 0;
                     const dur = Math.max(1, w.duration || 200);
                     const rel = curMs - lineTime;
-                    const lookahead = Math.min(300, dur * 0.6); // 提前预热
-                    const tail = Math.max(320, dur * 0.9);      // 唱完后的余辉
+                    const lookahead = 150;                    // 固定 150ms 提前预热（对齐 Folia 0.15s）
+                    const tail = Math.max(180, dur * 0.4);     // 唱完后的余辉，收窄避免相邻词同亮
                     let state = 'waiting';
                     if (rel >= ws - lookahead && rel <= ws + dur + tail) state = 'active';
                     else if (rel > ws + dur + tail) state = 'passed';
                     if (we.dataset.state !== state) we.dataset.state = state;
-                    // 光晕强度：唱到该字时脉冲到峰值，随时间平滑衰减
+                    // 光晕强度：唱到该字时前 20% 快速点亮，之后驻留在峰值（Folia「快速点亮后驻留」）
                     const p = clamp((rel - ws) / dur, 0, 1);
-                    we.style.setProperty('--im-pulse', state === 'active' ? (1 - Math.abs(p - 0.35) * 1.2).toFixed(3) : '0');
+                    const pulse = p <= 0.2 ? p / 0.2 : 1;
+                    we.style.setProperty('--im-pulse', state === 'active' ? pulse.toFixed(3) : '0');
                 });
             } else if (slot.wordEls.length) {
                 // 非当前行：清掉 active 态，避免残留发光

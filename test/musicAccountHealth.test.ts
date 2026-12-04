@@ -40,6 +40,14 @@ test('classifyHealth：在线校验失败 = 已失效；结构校验失败 = 待
   assert.notEqual(structural.text, '已失效')
 })
 
+test('classifyHealth：网络异常失败 ≠ Cookie 过期，绝不能标红「已失效」', () => {
+  const network = classifyHealth(true, { at: now - HOUR, ok: false, verified: 'network_error' }, now)
+  assert.notEqual(network.health, 'expired')
+  assert.equal(network.health, 'unchecked')
+  assert.notEqual(network.text, '已失效')
+  assert.equal(network.ageHours, 1)
+})
+
 test('classifyHealth：新鲜的绿灯是 ok，过期的绿灯降级为待复查', () => {
   const fresh = classifyHealth(true, { at: now - 3 * HOUR, ok: true, verified: 'online' }, now)
   assert.equal(fresh.health, 'ok')

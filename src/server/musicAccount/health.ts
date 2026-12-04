@@ -28,7 +28,7 @@ export type AccountHealth =
 export interface VerifySnapshot {
   at: number
   ok: boolean
-  verified?: 'online' | 'structural'
+  verified?: 'online' | 'structural' | 'network_error'
   /** 写下这条结论时的应用版本（见 isSnapshotFromOtherVersion） */
   byVersion?: string
 }
@@ -87,6 +87,9 @@ export function classifyHealth(
     // 结构校验没过 ≠ Cookie 过期：多半是平台换了字段名或压根没登录。
     // 标成「待确认」而不是「已失效」，避免用红色吓人（口径同前端原来的处理）。
     if (last.verified === 'structural') return { health: 'structural', text: '待确认', ageHours }
+    // 网络异常 / 超时 / 5xx 压根没拿到平台判定，Cookie 很可能是好的。
+    // 不能标红「已失效」（会误导用户反复重新登录），回到「待复查」等下次校验。
+    if (last.verified === 'network_error') return { health: 'unchecked', text: '待复查', ageHours }
     return { health: 'expired', text: '已失效', ageHours }
   }
 

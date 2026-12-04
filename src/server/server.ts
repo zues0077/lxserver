@@ -668,6 +668,8 @@ const resolvePlayableAudio = async (
      */
     skipDirect?: boolean
   } = {},
+  /** 逐源尝试进度回调：有 SSE 推送通道的调用方传入（小爱投送链路当前无 reqId，传不了） */
+  onProgress?: (attempt: any) => Promise<void> | void,
 ): Promise<ResolvedPlayableAudio> => {
   const failures: string[] = []
   const tried = new Set<string>()
@@ -798,7 +800,7 @@ const resolvePlayableAudio = async (
       try {
         // 第 8 个参数是整体 deadline：让每个自定义源按剩余预算收缩超时，
         // 别让一个 20 秒超时的聚合源把 25 秒预算一次吃光（2026-11-03 实测 mg《平凡之路》）
-        result = await callUserApiGetMusicUrl(source, candidate, quality, username, undefined, true, exclude, deadline)
+        result = await callUserApiGetMusicUrl(source, candidate, quality, username, onProgress, true, exclude, deadline)
       } catch (error: any) {
         failures.push(`${source}: ${error?.message || error}`)
         return null
@@ -2894,7 +2896,13 @@ const isPlatformUsableForSwitch = (source: string, username: string, caps?: any)
  * 换源候选取链：常规平台走自定义源 / 账号通道，额外平台（汽水/B站）先走脚本、再落服务端通道。
  * 汽水的 CENC 加密流在这里直接判失败 —— 没有密钥就解不了，别把 DRM 流当可播地址返回。
  */
-const resolveSwitchCandidate = async (candidate: any, quality: string, username: string) => {
+const resolveSwitchCandidate = async (
+  candidate: any,
+  quality: string,
+  username: string,
+  /** 逐源尝试进度回调：有 SSE 推送通道的调用方传入（下载/缓存/小爱链路无需进度，不传） */
+  onProgress?: (attempt: any) => Promise<void> | void,
+) => {
   const source = candidate?.source
   if (extraSources.isExtraSource(source)) {
     let extra: any = null
@@ -2902,7 +2910,7 @@ const resolveSwitchCandidate = async (candidate: any, quality: string, username:
     // 这条通道不受「启用账号取链」影响，账号总开关关着也应当能用。
     if (hasScriptChannel(source, username)) {
       try {
-        const viaScript = await callUserApiGetMusicUrl(source, candidate, quality, username, undefined, true)
+        const viaScript = await callUserApiGetMusicUrl(source, candidate, quality, username, onProgress, true)
         if (viaScript?.url) {
           extra = {
             url: viaScript.url,
@@ -2923,7 +2931,7 @@ const resolveSwitchCandidate = async (candidate: any, quality: string, username:
     if (await isEncryptedRemoteStream(extra.url)) throw new Error('返回的是加密流，需先解密')
     return { url: extra.url, quality: extra.type, sourceName: extra.sourceName }
   }
-  const result = await callUserApiGetMusicUrl(source, candidate, quality, username, undefined, true)
+  const result = await callUserApiGetMusicUrl(source, candidate, quality, username, onProgress, true)
   if (!result?.url) throw new Error('音源未返回地址')
   return { url: result.url, quality: result.type, sourceName: result.sourceName }
 }
@@ -2944,6 +2952,7 @@ const switchToOtherSource = async (
   requestedQuality: string,
   username: string,
   precomputedMatches?: any[],
+  onProgress?: (attempt: any) => Promise<void> | void,
 ): Promise<ServerSongResolveResult | null> => {
   const matches = precomputedMatches && precomputedMatches.length
     ? precomputedMatches
@@ -2968,7 +2977,7 @@ const switchToOtherSource = async (
       // 只在外层 for 循环上看 deadline 掐不住（单次调用就能超预算好几倍）
       const candidateBudget = Math.min(remain, MUSIC_SWITCH_CANDIDATE_MS)
       const result = await withHardBudget(
-        resolveSwitchCandidate(candidate, requestedQuality, username),
+        resolveSwitchCandidate(candidate, requestedQuality, username, onProgress),
         candidateBudget,
         `换源 ${source} 取链`,
       )
@@ -10642,7 +10651,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             if (!result && (source === 'soda' || source === 'bili')) {
               const switchReason = customSourceError || '汽水/B站所有取链通道均失败'
               try {
-                const switched = await switchToOtherSource(songInfo, quality || '128k', verifiedUsername)
+                const switched = await switchToOtherSource(songInfo, quality || '128k', verifiedUsername, undefined, (attempt) => { void pushProgress(attempt) })
                 if (switched?.url) {
                   // [R75-1] 换源结果同样过「可播性门禁」：换源目标若也是汽水系（如 lx-animemusic
                   // 脚本直连抖音 CDN），拿到的直链同样可能是乱序流/试听片段，不检就等于把
@@ -10868,7 +10877,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                   let switchedOk = false
                   if (enableAutoSwitchApiSource !== false) {
                     try {
-                      const switched = await switchToOtherSource(songInfo, quality || '128k', verifiedUsername)
+                      const switched = await switchToOtherSource(songInfo, quality || '128k', verifiedUsername, undefined, (attempt) => { void pushProgress(attempt) })
                       if (switched?.url) {
                         const verify = await probePlayableUrl(switched.url, MUSIC_URL_PROBE_TIMEOUT_MS)
                         if (verify.ok) {

@@ -41,7 +41,9 @@ export type { AccountResolveResult, AccountInfo } from './types'
 
 /** 平台 id → 解析器。新增平台时在这里补一行即可。 */
 const RESOLVERS: Record<string, PlatformResolver> = {
-  wy: netease,
+  // 网易 resolver 会给网络异常加 verified:'network_error'（公共 AccountInfo 类型未含该值），
+  // 这里局部断言放行；健康分类只按标记分流，不影响其他平台。
+  wy: netease as unknown as PlatformResolver,
   tx: qq,
   kw: kuwo,
   kg: kugou,
@@ -365,7 +367,8 @@ export async function verifyAccount(id: string, itemId?: string): Promise<Accoun
       info = { ...info, refreshedCookie: info.refreshedCookie || rot.cookie }
     }
   } catch (e: any) {
-    info = { ok: false, message: `校验超时或网络异常：${e?.message || e}` }
+    // 超时 / 网络异常：没拿到平台判定，不能沿用默认 online 落盘（会被判「已失效」）。
+    info = { ok: false, verified: 'network_error', message: `校验超时或网络异常：${e?.message || e}` } as unknown as AccountInfo
   }
 
   // 会员缓存只记主账号的：它服务于「取链时判断能不能上无损」，多账号平台的副账号不参与取链
@@ -393,7 +396,7 @@ export async function verifyAccount(id: string, itemId?: string): Promise<Accoun
     isVip: info.isVip,
     message: info.message,
     nickname: info.nickname,
-    verified: info.verified ?? 'online',
+    verified: (info.verified ?? 'online') as AccountInfo['verified'],
   }, itemId)
   return info
 }

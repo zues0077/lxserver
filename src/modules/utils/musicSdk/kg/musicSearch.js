@@ -2,6 +2,12 @@ import { httpFetch } from '../../request'
 import { decodeName, formatPlayTime, sizeFormate } from '../../index'
 import { formatSingerName } from '../utils'
 
+// 风控空返回负缓存（生产日志：几乎每首 kg 歌都刷 250ms/600ms 重试 3 次，换来的多半还是空）。
+// 只按 query 字符串缓存（空返回判定本来就限定 page===1），45 秒内同一 query 直接返回空，
+// 不再打 3 次请求；末尾 10 秒放行一次真实请求探路，kg 恢复后能自愈，不会被钉死一整窗。
+const EMPTY_RESULT_NEG_TTL_MS = 45000
+const EMPTY_RESULT_PROBE_WINDOW_MS = 10000
+const emptyResultNegativeCache = new Map()
 
 export default {
   // 每页条数：2026-10-09 串行实测（关键词「周杰伦」，平台报 total=480）。kg 的墙是 page × pagesize ≤ 480，
@@ -97,6 +103,21 @@ export default {
     return list
   },
   search(str, page = 1, limit, retryNum = 0) {
+    const negKey = String(str)
+    if (Number(page) === 1 && retryNum === 0) {
+      const expiresAt = emptyResultNegativeCache.get(negKey)
+      if (expiresAt) {
+        const now = Date.now()
+        if (now >= expiresAt) {
+          emptyResultNegativeCache.delete(negKey)
+        } else if (expiresAt - now > EMPTY_RESULT_PROBE_WINDOW_MS) {
+          // Summary 级：负缓存命中只留一条，避免每首歌刷 3 条 WARN
+          console.info(`[kg搜索] 负缓存命中，跳过重试：${str}`)
+          return Promise.resolve({ list: [], allPage: 0, limit: limit == null ? this.limit : limit, total: 0, source: 'kg' })
+        }
+        // 窗口末尾 10 秒：放行这一次真实请求作为探路，成功结果会清缓存自愈
+      }
+    }
     if (++retryNum > 3) return Promise.reject(new Error('try max num'))
     if (limit == null) limit = this.limit
     // http://newlyric.kuwo.cn/newlyric.lrc?62355680
@@ -109,12 +130,24 @@ export default {
       // 风控假成功拦截：酷狗对部分 IP/UA 会秒回 error_code:0 + 空 lists（实测 30min 216 次探测 83% 空返回，
       // 其中 169 次 <100ms 秒回）。空数组不是 null，旧判定直接当正常结果返回，搜索层整段失效。
       // 实测空/成功是秒级窗口交替（同轮混合率 69%），紧邻退避重试即可恢复。
-      // 首页空结果才重试（翻页时空页是正常回绕），退避 250/600ms 共 2 次。
+      // 首页空结果才重试（翻页时空页是正常回绕），退避 2 次：200~400 / 500~900ms 随机抖动，
+      // 上限不超过原来的 250/600ms 量级，避免各并发请求踩着同一步调一起撞墙。
       if (list.length === 0 && Number(page) === 1 && retryNum <= 2) {
-        const backoff = retryNum === 1 ? 250 : 600
+        const backoff = retryNum === 1
+          ? 200 + Math.floor(Math.random() * 201)
+          : 500 + Math.floor(Math.random() * 401)
         console.warn(`[kg搜索] 疑似风控空返回（第${retryNum}次），${backoff}ms 后重试：${str}`)
         return new Promise(resolve => setTimeout(resolve, backoff))
           .then(() => this.search(str, page, limit, retryNum))
+      }
+
+      if (list.length > 0 && Number(page) === 1) {
+        // 成功探路结果：清掉负缓存，下次同 query 立刻走真实请求
+        emptyResultNegativeCache.delete(negKey)
+      } else if (list.length === 0 && Number(page) === 1 && retryNum === 3) {
+        // 3 次都空：跨请求记住 45 秒；窗口末尾的探路每次刷新到期时间，
+        // 最多钉住一个 TTL；kg 一旦恢复，探路拿到非空结果即在上一个分支自愈。
+        emptyResultNegativeCache.set(negKey, Date.now() + EMPTY_RESULT_NEG_TTL_MS)
       }
 
       this.total = result.data.total
