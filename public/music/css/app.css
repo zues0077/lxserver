@@ -1386,7 +1386,7 @@ aside {
         #05070f 78%);
 }
 
-/* 舞台整体：7 行窗口，当前行居中且超大，像 Folia 那样聚焦 */
+/* 舞台整体：多行窗口，当前行居中聚焦；每行内逐词错落分布 */
 .immersive-stage {
     position: absolute;
     inset: 0;
@@ -1394,117 +1394,136 @@ aside {
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 0.02em;
+    gap: 0.35em;
     overflow: hidden;
     font-family: var(--lyric-font-family, inherit);
     text-align: center;
-    mask-image: linear-gradient(to bottom, transparent 0%, #000 16%, #000 84%, transparent 100%);
-    -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 16%, #000 84%, transparent 100%);
+    perspective: 1000px;
+    mask-image: linear-gradient(to bottom, transparent 0%, #000 14%, #000 86%, transparent 100%);
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 14%, #000 86%, transparent 100%);
 }
 
-/* 单行歌词：字号由 --im-level（离当前行的距离）决定，近大远小、近亮远暗 */
-.immersive-line {
+/* 一行歌词：近大远小、近亮远暗；当前行有整体呼吸感 */
+.im-line {
     --im-level: 0;
     position: relative;
-    max-width: 94%;
-    line-height: 1.22;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 0.12em;
+    max-width: 96%;
+    line-height: 1.3;
     font-weight: 800;
-    letter-spacing: 0.04em;
-    white-space: pre-wrap;
-    overflow-wrap: break-word;
+    letter-spacing: 0.01em;
     color: #dfe3ee;
-    /* 当前行很大，相邻逐级缩小；clamp 防止极端屏幕 */
-    font-size: clamp(1rem, calc(6.4vw - var(--im-level) * 1.5vw), 5.2rem);
-    opacity: calc(0.92 - var(--im-level) * 0.2);
-    transform: translateX(var(--im-x, 0%)) scale(1);
+    font-size: clamp(1.1rem, calc(5.6vw - var(--im-level) * 1.3vw), 4.4rem);
+    opacity: calc(0.9 - var(--im-level) * 0.19);
+    transform: translateX(var(--im-x, 0%)) scale(calc(1 - var(--im-level) * 0.06));
     transform-origin: center center;
-    transition: opacity 0.5s ease, transform 0.6s cubic-bezier(0.22, 1, 0.36, 1),
-                font-size 0.5s ease, color 0.4s ease;
-    will-change: opacity, transform, font-size;
-    padding: 0.04em 0.3em;
+    transition: opacity 0.5s ease, transform 0.6s cubic-bezier(0.22, 1, 0.36, 1), font-size 0.5s ease;
+    will-change: opacity, transform;
+    padding: 0.1em 0.3em;
 }
 
-.immersive-line.is-far {
-    opacity: calc(0.30 - (var(--im-level) - 3) * 0.08);
-    font-weight: 600;
-}
-
-.immersive-line.is-current {
+.im-line.is-current {
     opacity: 1;
     font-weight: 900;
     z-index: 2;
+    animation: im-line-breathe 7s ease-in-out infinite;
 }
 
-/* 当前行的逐字：已唱暖金发光、未唱浅灰；--word-progress 控制扫色 */
-.immersive-line .im-word {
+.im-line.is-far { opacity: calc(0.26 - (var(--im-level) - 3) * 0.07); }
+
+@keyframes im-line-breathe {
+    0%, 100% { transform: translateX(var(--im-x, 0%)) scale(1); }
+    50%      { transform: translateX(var(--im-x, 0%)) scale(1.02); }
+}
+
+/* ── 逐词：每颗词独立错落姿态 + waiting/active/passed 三态 ──
+   借鉴 Folia GlowWord：active 放大到 1.4×、spring 弹入、blur 10px→0；
+   passed 缩回原尺度、降透明度、缓慢旋转；waiting 半透明模糊待命。 */
+.im-word {
+    --wx: 0px; --wy: 0px; --wr: 0deg; --ws: 1;
     position: relative;
     display: inline-block;
     white-space: pre;
+    transform-origin: center center;
+    will-change: transform, opacity;
+    transform: translate(var(--wx), var(--wy)) rotate(var(--wr)) scale(var(--ws));
+    opacity: 0.42;
+    transition: transform 0.45s cubic-bezier(0.2, 1.4, 0.4, 1), opacity 0.4s ease;
 }
 
-.immersive-line.is-current .im-word {
-    color: #b9becb;
-    background: linear-gradient(to right,
-        var(--im-accent, #fbbf24) var(--word-progress, 0%),
-        #b9becb var(--word-progress, 0%));
-    background-clip: text;
-    -webkit-background-clip: text;
-    -webkit-text-fill-color: transparent;
-    filter: drop-shadow(0 0 6px color-mix(in srgb, var(--im-accent, #fbbf24) 45%, transparent));
+/* 光晕层：叠在正文字上的绝对层，双层 text-shadow 随 --im-pulse 呼吸 */
+.im-word-glow {
+    position: absolute;
+    inset: 0;
+    display: block;
+    pointer-events: none;
+    user-select: none;
+    color: var(--im-accent, #fbbf24);
+    text-shadow:
+        0 0 calc(10px + 14px * var(--im-pulse, 0)) color-mix(in srgb, var(--im-accent, #fbbf24) calc(30% + 60% * var(--im-pulse, 0)), transparent),
+        0 0 calc(20px + 26px * var(--im-pulse, 0)) color-mix(in srgb, var(--im-accent, #fbbf24) calc(18% + 45% * var(--im-pulse, 0)), transparent);
+    opacity: 0;
+    transition: opacity 0.25s ease;
 }
 
-/* 当前正在唱的那个字：强发光 + 轻微跳动，是视觉焦点 */
-.immersive-line.is-current .im-word.im-singing {
-    animation: im-word-glow var(--im-beat-ms, 480ms) ease-in-out infinite;
-    transform-origin: center bottom;
+/* 正文层：负责颜色与模糊清理 */
+.im-word-body {
+    position: relative;
+    z-index: 1;
+    display: block;
+    filter: blur(6px);
+    transition: filter 0.35s ease, color 0.3s ease;
 }
 
-@keyframes im-word-glow {
-    0%, 100% {
-        filter: drop-shadow(0 0 6px var(--im-accent, #fbbf24)) drop-shadow(0 0 14px var(--im-accent, #fbbf24));
-        transform: scale(1);
-    }
-    50% {
-        filter: drop-shadow(0 0 16px var(--im-accent, #fbbf24))
-                drop-shadow(0 0 34px var(--im-accent, #fbbf24));
-        transform: scale(1.16);
-    }
+/* waiting：模糊、偏暗、微缩 */
+.im-word[data-state="waiting"] .im-word-body { filter: blur(6px); color: #9aa0b0; }
+
+/* active：弹大、发光、变清晰 */
+.im-word[data-state="active"] {
+    transform: translate(var(--wx), var(--wy)) rotate(var(--wr)) scale(calc(var(--ws) * 1.4));
+    opacity: 1;
 }
+.im-word[data-state="active"] .im-word-glow { opacity: calc(0.35 + 0.65 * var(--im-pulse, 0)); }
+.im-word[data-state="active"] .im-word-body { filter: blur(0); color: #f5f7ff; }
+
+/* passed：缩回、淡出、缓慢旋转余辉 */
+.im-word[data-state="passed"] {
+    transform: translate(var(--wx), var(--wy)) rotate(calc(var(--wr) + 8deg)) scale(var(--ws));
+    opacity: 0.62;
+}
+.im-word[data-state="passed"] .im-word-body { filter: blur(0); color: #c9cedd; }
 
 /* 无逐字数据的行：当前行整体暖金发光 */
-.immersive-line.is-current.im-plain {
+.im-line.is-current.im-plain {
     color: var(--im-accent, #fbbf24);
-    text-shadow: 0 0 34px color-mix(in srgb, var(--im-accent, #fbbf24) 70%, transparent);
+    text-shadow: 0 0 30px color-mix(in srgb, var(--im-accent, #fbbf24) 65%, transparent);
 }
 
-/* 移动端：拉开字号层次与行距，避免窄屏下几行字糊在一起 */
+/* 移动端：收窄错落与字号，保持层次但避免折行 */
 @media (max-width: 768px) {
     .immersive-stage {
-        padding-left: 1rem;
-        padding-right: 1rem;
-        gap: 0.55rem;
-        justify-content: center;
+        padding-left: 0.8rem;
+        padding-right: 0.8rem;
+        gap: 0.45em;
     }
-    .immersive-line {
-        /* 当前行按"单行放得下"来定：390px 下约 24px，12 字歌词也能单行不折行；
-           相邻每级差 2vw，层次依然清晰 */
-        font-size: clamp(0.78rem, calc(6.2vw - var(--im-level) * 2vw), 2.4rem);
+    .im-line {
+        font-size: clamp(0.8rem, calc(6.2vw - var(--im-level) * 1.6vw), 2.4rem);
         line-height: 1.3;
-        padding: 0.14em 0.2em;
-        letter-spacing: 0;
+        padding: 0.12em 0.15em;
+        gap: 0.06em;
     }
-    /* 手机端非当前行再压暗一档，突出当前行 */
-    .immersive-line.is-near { opacity: 0.30; }
-    .immersive-line:not(.is-current):not(.is-near) { opacity: 0.16; }
+    .im-line.is-near { opacity: 0.28; }
+    .im-line:not(.is-current):not(.is-near) { opacity: 0.14; }
 }
 
 /* 尊重减少动画偏好 */
 @media (prefers-reduced-motion: reduce) {
-    .immersive-line,
-    .immersive-line.is-current .im-word.im-singing {
-        animation: none !important;
-        transition-duration: 0.01ms !important;
-    }
+    .im-line.is-current { animation: none !important; }
+    .im-word, .im-word-glow, .im-word-body { transition-duration: 0.01ms !important; }
 }
 
 

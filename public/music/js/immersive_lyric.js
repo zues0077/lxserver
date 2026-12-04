@@ -54,8 +54,15 @@
     let WINDOW = isNarrow() ? 5 : 7;
     let CENTER = Math.floor(WINDOW / 2);
 
+    /** 用行时间做种子的稳定伪随机（照 Folia：sin(seed+i+k)*10000 取小数），
+        同一句歌词每次渲染姿态一致，只有播放进度改变动画状态。 */
+    function seeded(seed, i, k) {
+        const x = Math.sin(seed + i + k * 7.3) * 10000;
+        return x - Math.floor(x);
+    }
+
     /** 建立固定槽位 DOM，内容在 updateStage 里按播放进度填充。
-        这样舞台上永远只有少数几行，当前行能放到很大，像 Folia 那样聚焦。 */
+        每个槽位是一行；行内每个词是独立的可动画单元。 */
     function buildStage() {
         const st = stage();
         if (!st) return;
@@ -63,19 +70,19 @@
         CENTER = Math.floor(WINDOW / 2);
         st.innerHTML = '';
         lineEls = [];
-        const spread = isNarrow() ? 2.5 : 6; // 手机端错落幅度收窄，避免横向挤在一起
+        const spread = isNarrow() ? 2.2 : 5.5; // 行级错落幅度
         for (let s = 0; s < WINDOW; s++) {
             const row = document.createElement('div');
-            row.className = 'immersive-line';
-            // 固定的错落偏移：离中心越远，左右错开越明显
-            const jitter = (s - CENTER) * spread + (((s * 7) % 5) - 2) * (isNarrow() ? 0.4 : 1);
+            row.className = 'im-line';
+            const jitter = (s - CENTER) * spread + (((s * 7) % 5) - 2) * (isNarrow() ? 0.3 : 1);
             row.style.setProperty('--im-x', jitter + '%');
             st.appendChild(row);
-            lineEls.push({ el: row, words: null, line: null, lineIndex: -2 });
+            lineEls.push({ el: row, words: null, line: null, lineIndex: -2, wordEls: [] });
         }
     }
 
-    /** 把一个歌词行的数据填进槽位（复用 DOM，仅当行号变化才重建字词） */
+    /** 把一句歌词填进槽位：逐词生成「光晕层 + 正文层」双层结构，
+        并为每个词写入固定随机姿态（位置/旋转/基础缩放）。 */
     function fillSlot(slot, line, idx) {
         if (slot.lineIndex === idx) return;
         slot.lineIndex = idx;
@@ -84,25 +91,48 @@
         el.innerHTML = '';
         el.classList.remove('im-plain');
         slot.words = null;
-        if (!line) {
-            el.textContent = '';
-            return;
-        }
+        slot.wordEls = [];
+        if (!line) { el.textContent = ''; return; }
+
         const words = line.words;
-        if (words && words.length) {
-            const frag = document.createDocumentFragment();
-            words.forEach((w) => {
-                const ws = document.createElement('span');
-                ws.className = 'im-word';
-                ws.textContent = w.text;
-                frag.appendChild(ws);
-            });
-            el.appendChild(frag);
-            slot.words = words;
-        } else {
+        if (!words || !words.length) {
             el.classList.add('im-plain');
             el.textContent = line.text || '';
+            return;
         }
+        const seed = (line.time || 0) / 1000;
+        const narrow = isNarrow();
+        const spread = narrow ? 8 : 22;   // 词级错落 px（Folia normal≈20）
+        const rotate = narrow ? 3 : 6;    // 词级旋转 deg（Folia normal≈5）
+        const frag = document.createDocumentFragment();
+        words.forEach((w, i) => {
+            const word = document.createElement('span');
+            word.className = 'im-word';
+            word.dataset.state = 'waiting';
+            // 固定随机姿态：同一句不重新洗牌
+            const dx = (seeded(seed, i, 1) - 0.5) * spread * 2;
+            const dy = (seeded(seed, i, 2) - 0.5) * spread * 1.2;
+            const rot = (seeded(seed, i, 3) - 0.5) * rotate * 2;
+            const base = 1 + seeded(seed, i, 4) * 0.18; // 基础缩放 1~1.18
+            word.style.setProperty('--wx', dx.toFixed(1) + 'px');
+            word.style.setProperty('--wy', dy.toFixed(1) + 'px');
+            word.style.setProperty('--wr', rot.toFixed(1) + 'deg');
+            word.style.setProperty('--ws', base.toFixed(3));
+            // 双层：光晕层（逐字发光，绝对定位叠在正文字上）+ 正文层
+            const glow = document.createElement('span');
+            glow.className = 'im-word-glow';
+            glow.setAttribute('aria-hidden', 'true');
+            glow.textContent = w.text;
+            const body = document.createElement('span');
+            body.className = 'im-word-body';
+            body.textContent = w.text;
+            word.appendChild(glow);
+            word.appendChild(body);
+            frag.appendChild(word);
+            slot.wordEls.push(word);
+        });
+        el.appendChild(frag);
+        slot.words = words;
     }
 
     function songKey() {
@@ -110,10 +140,9 @@
         return (s.source || '') + '|' + (s.songmid || s.id || '') + '|' + (s.name || '');
     }
 
-    /** 每帧：根据当前行号取 ±3 行窗口填入槽位，更新高亮层级与逐字进度 */
+    /** 每帧：根据当前行号取窗口填入槽位，并更新每个词的三态（waiting/active/passed） */
     function updateStage() {
         const lines = window.currentLyricLines || [];
-        // 切歌或歌词重载 -> 重建舞台
         const sk = songKey();
         if (lines !== lastLinesRef || sk !== lastSongKey) {
             lastLinesRef = lines;
@@ -126,7 +155,6 @@
         const a = audio();
         const curMs = a ? a.currentTime * 1000 : 0;
 
-        // 计算窗口起始行：优先让当前行落在正中；开头/结尾夹紧
         let start = idx - CENTER;
         if (start < 0) start = 0;
         if (lines.length && start > lines.length - WINDOW) start = Math.max(0, lines.length - WINDOW);
@@ -141,32 +169,35 @@
             const el = slot.el;
             const d = Math.abs(li - idx);
             const isCur = li === idx && idx >= 0;
-            const isNear = d === 1;
-            const isFar = d >= 3;
             el.classList.toggle('is-current', isCur);
-            el.classList.toggle('is-near', isNear && !isCur);
-            el.classList.toggle('is-far', isFar);
-            // 距离衰减：用 CSS 变量控制字号/透明度，近大远小
+            el.classList.toggle('is-near', d === 1 && !isCur);
+            el.classList.toggle('is-far', d >= 3);
             el.style.setProperty('--im-level', String(Math.min(d, 4)));
 
+            // 只有当前行做逐词三态动画；其他行整行淡出即可（省性能）。
+            // word.startTime 是相对本行起始的毫秒偏移（与常规列表 dataset.start 一致），
+            // 所以先算 relativeTime = 当前播放毫秒 - 本行起始毫秒。
             if (isCur && slot.words) {
-                const lineTime = (slot.line && slot.line.time) || 0;
-                const relative = curMs - lineTime;
-                const wordEls = el.querySelectorAll('.im-word');
+                const lineTime = (line && line.time) || 0;
                 slot.words.forEach((w, wi) => {
-                    const we = wordEls[wi];
+                    const we = slot.wordEls[wi];
                     if (!we) return;
-                    const st = w.startTime || 0;
+                    const ws = w.startTime || 0;
                     const dur = Math.max(1, w.duration || 200);
-                    const p = clamp((relative - st) / dur, 0, 1);
-                    we.style.setProperty('--word-progress', (p * 100).toFixed(1) + '%');
-                    const singing = relative >= st && relative < st + dur;
-                    we.classList.toggle('im-singing', singing);
-                    if (singing) we.style.setProperty('--im-beat-ms', Math.max(180, dur) + 'ms');
+                    const rel = curMs - lineTime;
+                    const lookahead = Math.min(300, dur * 0.6); // 提前预热
+                    const tail = Math.max(320, dur * 0.9);      // 唱完后的余辉
+                    let state = 'waiting';
+                    if (rel >= ws - lookahead && rel <= ws + dur + tail) state = 'active';
+                    else if (rel > ws + dur + tail) state = 'passed';
+                    if (we.dataset.state !== state) we.dataset.state = state;
+                    // 光晕强度：唱到该字时脉冲到峰值，随时间平滑衰减
+                    const p = clamp((rel - ws) / dur, 0, 1);
+                    we.style.setProperty('--im-pulse', state === 'active' ? (1 - Math.abs(p - 0.35) * 1.2).toFixed(3) : '0');
                 });
-            } else {
-                const singing = el.querySelector('.im-word.im-singing');
-                if (singing) singing.classList.remove('im-singing');
+            } else if (slot.wordEls.length) {
+                // 非当前行：清掉 active 态，避免残留发光
+                for (const we of slot.wordEls) if (we.dataset.state === 'active') we.dataset.state = 'passed';
             }
         }
     }
