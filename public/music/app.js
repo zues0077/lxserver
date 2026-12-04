@@ -12123,6 +12123,9 @@ function renderLyric(lines, emptyMsg = '暂无歌词') {
                 wordSpan.textContent = word.text;
                 wordSpan.dataset.start = word.startTime;
                 wordSpan.dataset.duration = word.duration;
+                // 拍点脉冲周期 = 当前字的演唱时长，下限 120ms 避免极短字闪烁
+                const beatMs = Math.max(120, Number(word.duration) || 400);
+                wordSpan.style.setProperty('--word-beat-ms', `${beatMs}ms`);
                 span.appendChild(wordSpan);
             });
         } else {

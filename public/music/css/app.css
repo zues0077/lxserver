@@ -480,6 +480,27 @@
     -webkit-text-fill-color: transparent;
 }
 
+/* 逐字拍点脉冲：仅作用于当前演唱中的字，时长由渲染时写入的 --word-beat-ms 控制。
+   不覆盖 --word-progress 扫色，也不影响 passed / waiting 字。 */
+@keyframes word-beat-pulse {
+    0%,
+    100% {
+        transform: scale(1);
+        text-shadow: 0 0 0 var(--c-300);
+    }
+
+    50% {
+        transform: scale(1.08);
+        text-shadow: 0 0 8px var(--c-300), 0 0 14px var(--c-200);
+    }
+}
+
+.lyric-line.has-words.active .word-item.playing {
+    animation: word-beat-pulse var(--word-beat-ms, 400ms) ease-in-out infinite;
+    transform-origin: center bottom;
+    will-change: transform, text-shadow;
+}
+
 /* 正在扫过（演唱中）及已唱过去的字，显示主题荧光 */
 .enable-lyric-glow .lyric-line.active .word-item.playing,
 .enable-lyric-glow .lyric-line.active .word-item.passed {
