@@ -314,6 +314,25 @@
 
     window.addEventListener('resize', function () { if (on) resizeGeo(); });
 
+    // 主题色变化时即时刷新发光色：手动切主题会改根元素 data-theme 并清掉封面色的
+    // inline 覆盖，封面取色会写根元素 style 的 --c-*；两种路径都在这里被捕获。
+    // 仅沉浸开启时响应，且用 rAF 合并同一帧内的多次属性变化，避免重复计算。
+    if (typeof MutationObserver !== 'undefined') {
+        let accentRefreshQueued = false;
+        const observer = new MutationObserver(function () {
+            if (!on || accentRefreshQueued) return;
+            accentRefreshQueued = true;
+            requestAnimationFrame(function () {
+                accentRefreshQueued = false;
+                if (on) readAccent();
+            });
+        });
+        observer.observe(document.documentElement, {
+            attributes: true,
+            attributeFilter: ['style', 'data-theme', 'class'],
+        });
+    }
+
     // 移动端歌词区点按：显示微调控件几秒再隐藏（桌面靠 :hover 已够）
     window.showLyricOffsetCtl = function (ev) {
         if (ev) ev.stopPropagation();
