@@ -49,21 +49,26 @@
     }
 
     // ── 歌词舞台渲染 ──────────────────────────────────────────
-    const WINDOW = 7;               // 同时可见的歌词槽位数（当前行居中）
-    const CENTER = Math.floor(WINDOW / 2);
+    // 同时可见的歌词槽位数：桌面 7 行、手机 5 行（窄屏少放两行更透气）
+    const isNarrow = () => window.innerWidth <= 768;
+    let WINDOW = isNarrow() ? 5 : 7;
+    let CENTER = Math.floor(WINDOW / 2);
 
-    /** 建立 7 个固定槽位 DOM，内容在 updateStage 里按播放进度填充。
-        这样舞台上永远只有 7 行，当前行能放到很大，像 Folia 那样聚焦。 */
+    /** 建立固定槽位 DOM，内容在 updateStage 里按播放进度填充。
+        这样舞台上永远只有少数几行，当前行能放到很大，像 Folia 那样聚焦。 */
     function buildStage() {
         const st = stage();
         if (!st) return;
+        WINDOW = isNarrow() ? 5 : 7;
+        CENTER = Math.floor(WINDOW / 2);
         st.innerHTML = '';
         lineEls = [];
+        const spread = isNarrow() ? 2.5 : 6; // 手机端错落幅度收窄，避免横向挤在一起
         for (let s = 0; s < WINDOW; s++) {
             const row = document.createElement('div');
             row.className = 'immersive-line';
             // 固定的错落偏移：离中心越远，左右错开越明显
-            const jitter = (s - CENTER) * 6 + (((s * 7) % 5) - 2);
+            const jitter = (s - CENTER) * spread + (((s * 7) % 5) - 2) * (isNarrow() ? 0.4 : 1);
             row.style.setProperty('--im-x', jitter + '%');
             st.appendChild(row);
             lineEls.push({ el: row, words: null, line: null, lineIndex: -2 });
@@ -312,7 +317,12 @@
         if (pref === '1' && !on) setTimeout(start, 60);
     });
 
-    window.addEventListener('resize', function () { if (on) resizeGeo(); });
+    window.addEventListener('resize', function () {
+        if (!on) return;
+        resizeGeo();
+        // 跨越手机/桌面断点时重建槽位（5 行 ↔ 7 行）
+        if ((isNarrow() ? 5 : 7) !== WINDOW) { lastLinesRef = null; buildStage(); }
+    });
 
     // 主题色变化时即时刷新发光色：手动切主题会改根元素 data-theme 并清掉封面色的
     // inline 覆盖，封面取色会写根元素 style 的 --c-*；两种路径都在这里被捕获。

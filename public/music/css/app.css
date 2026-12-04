@@ -1477,15 +1477,25 @@ aside {
     text-shadow: 0 0 34px color-mix(in srgb, var(--im-accent, #fbbf24) 70%, transparent);
 }
 
-/* 移动端：字号收敛，避免过度放大撑破屏幕 */
+/* 移动端：拉开字号层次与行距，避免窄屏下几行字糊在一起 */
 @media (max-width: 768px) {
     .immersive-stage {
-        padding-left: 0.8rem;
-        padding-right: 0.8rem;
+        padding-left: 1rem;
+        padding-right: 1rem;
+        gap: 0.55rem;
+        justify-content: center;
     }
     .immersive-line {
-        font-size: clamp(0.95rem, calc(7.5vw - var(--im-level) * 1.6vw), 3.4rem);
+        /* 当前行按"单行放得下"来定：390px 下约 24px，12 字歌词也能单行不折行；
+           相邻每级差 2vw，层次依然清晰 */
+        font-size: clamp(0.78rem, calc(6.2vw - var(--im-level) * 2vw), 2.4rem);
+        line-height: 1.3;
+        padding: 0.14em 0.2em;
+        letter-spacing: 0;
     }
+    /* 手机端非当前行再压暗一档，突出当前行 */
+    .immersive-line.is-near { opacity: 0.30; }
+    .immersive-line:not(.is-current):not(.is-near) { opacity: 0.16; }
 }
 
 /* 尊重减少动画偏好 */
