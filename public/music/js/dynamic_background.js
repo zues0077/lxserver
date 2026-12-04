@@ -76,9 +76,19 @@
     }
   }
 
+  function themeParticleColor() {
+    try {
+      var css = getComputedStyle(document.documentElement);
+      return css.getPropertyValue('--c-400').trim() || css.getPropertyValue('--c-300').trim() || '#a7f3d0';
+    } catch (e) {
+      return '#a7f3d0';
+    }
+  }
+
   function draw(effect) {
     if (!ctx || !canvas) return;
     var w = canvas.width, h = canvas.height;
+    var particleColor = themeParticleColor(); // 每帧读取，跟随手动主题/封面主题变化
     ctx.clearRect(0, 0, w, h);
     for (var i = 0; i < particles.length; i++) {
       var p = particles[i];
@@ -108,7 +118,7 @@
         ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
         ctx.stroke();
       } else {
-        ctx.fillStyle = effect === 'snow' ? '#ffffff' : '#a7f3d0';
+        ctx.fillStyle = effect === 'snow' ? '#ffffff' : particleColor;
         ctx.beginPath();
         ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
         ctx.fill();
