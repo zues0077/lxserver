@@ -21,6 +21,9 @@ function setTheme(themeName, save = true) {
     // Apply to Body
     document.documentElement.setAttribute('data-theme', themeName);
 
+    // 手动切换主题时清除封面取色的 inline 覆盖（保留缓存，切歌后可复用）
+    if (typeof window.resetCoverTheme === 'function') window.resetCoverTheme();
+
     // Save Preference
     if (save) {
         localStorage.setItem('lx_theme', themeName);

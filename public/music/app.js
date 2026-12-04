@@ -8839,6 +8839,7 @@ function updatePlayerInfo(song, actualQuality) {
     setImg('player-cover', imgUrl);
     setImg('sidebar-cover', imgUrl);
     setImg('detail-cover', imgUrl);
+    if (typeof window.applyCoverTheme === 'function') window.applyCoverTheme(imgUrl);
 
     // Sidebar Mini Info
     document.getElementById('sidebar-song-info').classList.remove('hidden');
@@ -11245,6 +11246,7 @@ function updateDetailInfo(song) {
     // Use high res image if possible or same URL
     setImg('detail-cover', imgUrl);
     setImg('detail-bg-cover', imgUrl);
+    if (typeof window.applyCoverTheme === 'function') window.applyCoverTheme(imgUrl);
 }
 
 
