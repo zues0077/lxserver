@@ -1366,3 +1366,141 @@ aside {
         grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 }
+
+/* ═══════════════════════════════════════════════════════════════
+   歌词时间轴微调：默认隐藏，鼠标移到歌词区才淡入（移动端点按显示）
+   ═══════════════════════════════════════════════════════════════ */
+#lyrics-wrapper:hover .lyric-offset-ctl,
+#lyrics-wrapper:focus-within .lyric-offset-ctl,
+.lyric-offset-ctl.show-touch {
+    opacity: 1 !important;
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   沉浸海报歌词模式（借鉴 Folia「歌词即舞台」观感，纯原生实现）
+   与常规滚动列表完全独立，由 immersive_lyric.js 驱动。
+   ═══════════════════════════════════════════════════════════════ */
+#immersive-lyric-layer {
+    background: radial-gradient(ellipse at 50% 40%,
+        color-mix(in srgb, var(--c-900) 88%, #05070f) 0%,
+        #05070f 78%);
+}
+
+/* 舞台整体：7 行窗口，当前行居中且超大，像 Folia 那样聚焦 */
+.immersive-stage {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.02em;
+    overflow: hidden;
+    font-family: var(--lyric-font-family, inherit);
+    text-align: center;
+    mask-image: linear-gradient(to bottom, transparent 0%, #000 16%, #000 84%, transparent 100%);
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 16%, #000 84%, transparent 100%);
+}
+
+/* 单行歌词：字号由 --im-level（离当前行的距离）决定，近大远小、近亮远暗 */
+.immersive-line {
+    --im-level: 0;
+    position: relative;
+    max-width: 94%;
+    line-height: 1.22;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+    color: #dfe3ee;
+    /* 当前行很大，相邻逐级缩小；clamp 防止极端屏幕 */
+    font-size: clamp(1rem, calc(6.4vw - var(--im-level) * 1.5vw), 5.2rem);
+    opacity: calc(0.92 - var(--im-level) * 0.2);
+    transform: translateX(var(--im-x, 0%)) scale(1);
+    transform-origin: center center;
+    transition: opacity 0.5s ease, transform 0.6s cubic-bezier(0.22, 1, 0.36, 1),
+                font-size 0.5s ease, color 0.4s ease;
+    will-change: opacity, transform, font-size;
+    padding: 0.04em 0.3em;
+}
+
+.immersive-line.is-far {
+    opacity: calc(0.30 - (var(--im-level) - 3) * 0.08);
+    font-weight: 600;
+}
+
+.immersive-line.is-current {
+    opacity: 1;
+    font-weight: 900;
+    z-index: 2;
+}
+
+/* 当前行的逐字：已唱暖金发光、未唱浅灰；--word-progress 控制扫色 */
+.immersive-line .im-word {
+    position: relative;
+    display: inline-block;
+    white-space: pre;
+}
+
+.immersive-line.is-current .im-word {
+    color: #b9becb;
+    background: linear-gradient(to right,
+        var(--im-accent, #fbbf24) var(--word-progress, 0%),
+        #b9becb var(--word-progress, 0%));
+    background-clip: text;
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    filter: drop-shadow(0 0 6px color-mix(in srgb, var(--im-accent, #fbbf24) 45%, transparent));
+}
+
+/* 当前正在唱的那个字：强发光 + 轻微跳动，是视觉焦点 */
+.immersive-line.is-current .im-word.im-singing {
+    animation: im-word-glow var(--im-beat-ms, 480ms) ease-in-out infinite;
+    transform-origin: center bottom;
+}
+
+@keyframes im-word-glow {
+    0%, 100% {
+        filter: drop-shadow(0 0 6px var(--im-accent, #fbbf24)) drop-shadow(0 0 14px var(--im-accent, #fbbf24));
+        transform: scale(1);
+    }
+    50% {
+        filter: drop-shadow(0 0 16px var(--im-accent, #fbbf24))
+                drop-shadow(0 0 34px var(--im-accent, #fbbf24));
+        transform: scale(1.16);
+    }
+}
+
+/* 无逐字数据的行：当前行整体暖金发光 */
+.immersive-line.is-current.im-plain {
+    color: var(--im-accent, #fbbf24);
+    text-shadow: 0 0 34px color-mix(in srgb, var(--im-accent, #fbbf24) 70%, transparent);
+}
+
+/* 移动端：字号收敛，避免过度放大撑破屏幕 */
+@media (max-width: 768px) {
+    .immersive-stage {
+        padding-left: 0.8rem;
+        padding-right: 0.8rem;
+    }
+    .immersive-line {
+        font-size: clamp(0.95rem, calc(7.5vw - var(--im-level) * 1.6vw), 3.4rem);
+    }
+}
+
+/* 尊重减少动画偏好 */
+@media (prefers-reduced-motion: reduce) {
+    .immersive-line,
+    .immersive-line.is-current .im-word.im-singing {
+        animation: none !important;
+        transition-duration: 0.01ms !important;
+    }
+}
+
+
+/* 沉浸模式开关：开启时高亮 */
+#btn-immersive.im-active {
+    color: #05070f !important;
+    background: var(--c-400, #34d399) !important;
+    border-color: var(--c-300, #6ee7b7) !important;
+}

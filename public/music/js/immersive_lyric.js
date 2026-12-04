@@ -1,0 +1,334 @@
+/**
+ * 沉浸海报歌词模式（借鉴 Folia「歌词即舞台」观感，纯原生实现）
+ *
+ * 设计要点：
+ * - 完全独立：不修改常规滚动列表，不碰 app.js 的逐字动画，随时可切回。
+ * - 数据复用：歌词行取 window.currentLyricLines，当前行取 window.currentLyricIndex
+ *   （二者已由主播放器按歌词 offset 算好），播放时间取 #audio-player.currentTime。
+ * - 逐字算法与主列表 startWordProgressUpdate 保持一致（同样以 audio.currentTime 为基准），
+ *   因此歌词微调 offset 的行为与常规列表一致。
+ * - 只在沉浸模式开启时跑一个轻量 rAF；关闭即停，零常驻开销。
+ */
+(function () {
+    'use strict';
+
+    const LAYER_ID = 'immersive-lyric-layer';
+    const STAGE_ID = 'immersive-stage';
+    const GEO_ID = 'immersive-geo-canvas';
+    const AUDIO_ID = 'audio-player';
+    const STORE_KEY = 'lx_immersive_lyric';
+
+    let on = false;
+    let lyricRaf = null;
+    let geoRaf = null;
+    let lastLinesRef = null;
+    let lastSongKey = '';
+    let lineEls = [];
+    let accent = '#fbbf24';
+
+    // 几何漂浮背景
+    let geoCtx = null;
+    let geoW = 0, geoH = 0;
+    let shapes = [];
+
+    const $ = (id) => document.getElementById(id);
+    const layer = () => $(LAYER_ID);
+    const stage = () => $(STAGE_ID);
+    const audio = () => $(AUDIO_ID);
+
+    function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
+
+    function readAccent() {
+        try {
+            const cs = getComputedStyle(document.documentElement);
+            const c = (cs.getPropertyValue('--c-400') || '').trim() || (cs.getPropertyValue('--c-500') || '').trim();
+            if (c) accent = c;
+        } catch (e) { /* keep fallback */ }
+        const st = stage();
+        if (st) st.style.setProperty('--im-accent', accent);
+    }
+
+    // ── 歌词舞台渲染 ──────────────────────────────────────────
+    const WINDOW = 7;               // 同时可见的歌词槽位数（当前行居中）
+    const CENTER = Math.floor(WINDOW / 2);
+
+    /** 建立 7 个固定槽位 DOM，内容在 updateStage 里按播放进度填充。
+        这样舞台上永远只有 7 行，当前行能放到很大，像 Folia 那样聚焦。 */
+    function buildStage() {
+        const st = stage();
+        if (!st) return;
+        st.innerHTML = '';
+        lineEls = [];
+        for (let s = 0; s < WINDOW; s++) {
+            const row = document.createElement('div');
+            row.className = 'immersive-line';
+            // 固定的错落偏移：离中心越远，左右错开越明显
+            const jitter = (s - CENTER) * 6 + (((s * 7) % 5) - 2);
+            row.style.setProperty('--im-x', jitter + '%');
+            st.appendChild(row);
+            lineEls.push({ el: row, words: null, line: null, lineIndex: -2 });
+        }
+    }
+
+    /** 把一个歌词行的数据填进槽位（复用 DOM，仅当行号变化才重建字词） */
+    function fillSlot(slot, line, idx) {
+        if (slot.lineIndex === idx) return;
+        slot.lineIndex = idx;
+        slot.line = line;
+        const el = slot.el;
+        el.innerHTML = '';
+        el.classList.remove('im-plain');
+        slot.words = null;
+        if (!line) {
+            el.textContent = '';
+            return;
+        }
+        const words = line.words;
+        if (words && words.length) {
+            const frag = document.createDocumentFragment();
+            words.forEach((w) => {
+                const ws = document.createElement('span');
+                ws.className = 'im-word';
+                ws.textContent = w.text;
+                frag.appendChild(ws);
+            });
+            el.appendChild(frag);
+            slot.words = words;
+        } else {
+            el.classList.add('im-plain');
+            el.textContent = line.text || '';
+        }
+    }
+
+    function songKey() {
+        const s = window.currentPlayingSong || {};
+        return (s.source || '') + '|' + (s.songmid || s.id || '') + '|' + (s.name || '');
+    }
+
+    /** 每帧：根据当前行号取 ±3 行窗口填入槽位，更新高亮层级与逐字进度 */
+    function updateStage() {
+        const lines = window.currentLyricLines || [];
+        // 切歌或歌词重载 -> 重建舞台
+        const sk = songKey();
+        if (lines !== lastLinesRef || sk !== lastSongKey) {
+            lastLinesRef = lines;
+            lastSongKey = sk;
+            readAccent();
+            buildStage();
+        }
+
+        const idx = (typeof window.currentLyricIndex === 'number') ? window.currentLyricIndex : -1;
+        const a = audio();
+        const curMs = a ? a.currentTime * 1000 : 0;
+
+        // 计算窗口起始行：优先让当前行落在正中；开头/结尾夹紧
+        let start = idx - CENTER;
+        if (start < 0) start = 0;
+        if (lines.length && start > lines.length - WINDOW) start = Math.max(0, lines.length - WINDOW);
+
+        for (let s = 0; s < WINDOW; s++) {
+            const slot = lineEls[s];
+            if (!slot) continue;
+            const li = start + s;
+            const line = (li >= 0 && li < lines.length) ? lines[li] : null;
+            fillSlot(slot, line, li < 0 || li >= lines.length ? -2 - s : li);
+
+            const el = slot.el;
+            const d = Math.abs(li - idx);
+            const isCur = li === idx && idx >= 0;
+            const isNear = d === 1;
+            const isFar = d >= 3;
+            el.classList.toggle('is-current', isCur);
+            el.classList.toggle('is-near', isNear && !isCur);
+            el.classList.toggle('is-far', isFar);
+            // 距离衰减：用 CSS 变量控制字号/透明度，近大远小
+            el.style.setProperty('--im-level', String(Math.min(d, 4)));
+
+            if (isCur && slot.words) {
+                const lineTime = (slot.line && slot.line.time) || 0;
+                const relative = curMs - lineTime;
+                const wordEls = el.querySelectorAll('.im-word');
+                slot.words.forEach((w, wi) => {
+                    const we = wordEls[wi];
+                    if (!we) return;
+                    const st = w.startTime || 0;
+                    const dur = Math.max(1, w.duration || 200);
+                    const p = clamp((relative - st) / dur, 0, 1);
+                    we.style.setProperty('--word-progress', (p * 100).toFixed(1) + '%');
+                    const singing = relative >= st && relative < st + dur;
+                    we.classList.toggle('im-singing', singing);
+                    if (singing) we.style.setProperty('--im-beat-ms', Math.max(180, dur) + 'ms');
+                });
+            } else {
+                const singing = el.querySelector('.im-word.im-singing');
+                if (singing) singing.classList.remove('im-singing');
+            }
+        }
+    }
+
+    function lyricLoop() {
+        if (!on) return;
+        const l = layer();
+        const detail = $('view-player-detail');
+        // 详情页被关闭（隐藏）时暂停渲染，但不销毁状态，重开可恢复
+        if (l && !l.classList.contains('hidden') && detail && !detail.classList.contains('hidden')) {
+            updateStage();
+        }
+        lyricRaf = requestAnimationFrame(lyricLoop);
+    }
+
+    // ── 几何漂浮背景 ──────────────────────────────────────────
+    function initGeo() {
+        const cv = $(GEO_ID);
+        if (!cv) return;
+        geoCtx = cv.getContext('2d');
+        resizeGeo();
+        const types = ['circle', 'triangle', 'square', 'cross', 'line', 'star'];
+        shapes = [];
+        for (let i = 0; i < 11; i++) {
+            shapes.push({
+                type: types[i % types.length],
+                x: Math.random(), y: Math.random(),
+                size: 18 + Math.random() * 46,
+                rot: Math.random() * Math.PI * 2,
+                vr: (Math.random() - 0.5) * 0.006,
+                vx: (Math.random() - 0.5) * 0.00022,
+                vy: (Math.random() - 0.5) * 0.00022,
+                alpha: 0.05 + Math.random() * 0.10,
+            });
+        }
+    }
+
+    function resizeGeo() {
+        const cv = $(GEO_ID);
+        if (!cv || !geoCtx) return;
+        const r = cv.getBoundingClientRect();
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        geoW = Math.max(1, r.width); geoH = Math.max(1, r.height);
+        cv.width = Math.round(geoW * dpr);
+        cv.height = Math.round(geoH * dpr);
+        geoCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    function drawShape(ctx, s) {
+        const x = s.x * geoW, y = s.y * geoH, sz = s.size;
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(s.rot);
+        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = accent;
+        ctx.globalAlpha = s.alpha;
+        ctx.beginPath();
+        switch (s.type) {
+            case 'circle':
+                ctx.arc(0, 0, sz, 0, Math.PI * 2);
+                break;
+            case 'triangle':
+                ctx.moveTo(0, -sz); ctx.lineTo(sz * 0.87, sz * 0.5); ctx.lineTo(-sz * 0.87, sz * 0.5); ctx.closePath();
+                break;
+            case 'square':
+                ctx.rect(-sz * 0.7, -sz * 0.7, sz * 1.4, sz * 1.4);
+                break;
+            case 'cross':
+                ctx.moveTo(-sz, 0); ctx.lineTo(sz, 0); ctx.moveTo(0, -sz); ctx.lineTo(0, sz);
+                break;
+            case 'line':
+                ctx.moveTo(-sz * 1.3, 0); ctx.lineTo(sz * 1.3, 0);
+                break;
+            case 'star':
+                for (let k = 0; k < 5; k++) {
+                    const a1 = (k * 4 * Math.PI) / 5 - Math.PI / 2;
+                    const px = Math.cos(a1) * sz, py = Math.sin(a1) * sz;
+                    if (k === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+                }
+                ctx.closePath();
+                break;
+        }
+        ctx.stroke();
+        ctx.restore();
+    }
+
+    function geoLoop() {
+        if (!on || !geoCtx) return;
+        const detail = $('view-player-detail');
+        // 详情页隐藏时暂停绘制，避免不可见时白耗 CPU
+        if (detail && detail.classList.contains('hidden')) {
+            geoRaf = requestAnimationFrame(geoLoop);
+            return;
+        }
+        geoCtx.clearRect(0, 0, geoW, geoH);
+        for (const s of shapes) {
+            s.x += s.vx; s.y += s.vy; s.rot += s.vr;
+            if (s.x < -0.1) s.x = 1.1; if (s.x > 1.1) s.x = -0.1;
+            if (s.y < -0.1) s.y = 1.1; if (s.y > 1.1) s.y = -0.1;
+            drawShape(geoCtx, s);
+        }
+        geoRaf = requestAnimationFrame(geoLoop);
+    }
+
+    // ── 开关 ──────────────────────────────────────────────────
+    function start() {
+        const l = layer();
+        if (!l) return;
+        readAccent();
+        lastLinesRef = null; lastSongKey = '';
+        buildStage();
+        l.classList.remove('hidden');
+        initGeo();
+        resizeGeo();
+        const btn = $('btn-immersive');
+        if (btn) btn.classList.add('im-active');
+        on = true;
+        cancelAnimationFrame(lyricRaf); cancelAnimationFrame(geoRaf);
+        lyricLoop();
+        geoLoop();
+    }
+
+    function stop() {
+        on = false;
+        cancelAnimationFrame(lyricRaf); lyricRaf = null;
+        cancelAnimationFrame(geoRaf); geoRaf = null;
+        const l = layer();
+        if (l) l.classList.add('hidden');
+        const btn = $('btn-immersive');
+        if (btn) btn.classList.remove('im-active');
+        if (geoCtx) geoCtx.clearRect(0, 0, geoW, geoH);
+    }
+
+    window.toggleImmersiveMode = function () {
+        if (on) {
+            stop();
+            try { localStorage.setItem(STORE_KEY, '0'); } catch (e) { }
+        } else {
+            start();
+            try { localStorage.setItem(STORE_KEY, '1'); } catch (e) { }
+        }
+    };
+
+    // 详情页打开时，若用户上次停在沉浸模式，自动恢复
+    window.addEventListener('lx:player-detail-opened', function () {
+        let pref = '0';
+        try { pref = localStorage.getItem(STORE_KEY) || '0'; } catch (e) { }
+        if (pref === '1' && !on) setTimeout(start, 60);
+    });
+
+    window.addEventListener('resize', function () { if (on) resizeGeo(); });
+
+    // 移动端歌词区点按：显示微调控件几秒再隐藏（桌面靠 :hover 已够）
+    window.showLyricOffsetCtl = function (ev) {
+        if (ev) ev.stopPropagation();
+        const coarse = window.matchMedia && window.matchMedia('(hover: none)').matches;
+        if (!coarse) return; // 桌面交给 :hover
+        const ctl = $('lyric-offset-ctl');
+        if (!ctl) return;
+        ctl.classList.add('show-touch');
+        clearTimeout(ctl._hideTimer);
+        ctl._hideTimer = setTimeout(() => ctl.classList.remove('show-touch'), 3500);
+    };
+
+    // 暴露给排障用
+    window.__immersiveLyric = {
+        start, stop, isOn: () => on,
+        rebuild: () => { lastLinesRef = null; buildStage(); },
+    };
+})();

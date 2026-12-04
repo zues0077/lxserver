@@ -11204,6 +11204,9 @@ function toggleLyrics(fromPopState = false) {
         if (settings.autoCompactPlaybar !== false && window.innerWidth < 1025) {
             window.setCompactPlaybar(true);
         }
+
+        // 通知沉浸歌词层：详情页已打开，可按用户偏好恢复沉浸模式
+        window.dispatchEvent(new CustomEvent('lx:player-detail-opened'));
     } else {
         view.classList.add('translate-y-[100%]', 'opacity-0');
         setTimeout(() => {

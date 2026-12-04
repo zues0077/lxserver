@@ -4413,10 +4413,30 @@
             </button>
             <div class="flex-col items-center flex">
                 <h2 class="text-xs md:text-sm font-bold text-gray-400 tracking-widest uppercase">Now Playing</h2>
+                <button onclick="toggleImmersiveMode()" id="btn-immersive" title="沉浸歌词模式（海报式全屏歌词）"
+                    class="pointer-events-auto mt-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold t-text-muted hover:text-emerald-600 t-bg-panel/70 backdrop-blur border border-white/20 cursor-pointer transition-all active:scale-95">
+                    <i class="fas fa-layer-group mr-1"></i><span>沉浸</span>
+                </button>
             </div>
             <button onclick="toggleLyrics()" id="btn-close-lyrics" title="关闭歌词 / 返回"
                 class="pointer-events-auto t-text-muted hover:text-emerald-600 t-bg-panel/80 hover:t-bg-panel rounded-full w-10 h-10 flex items-center justify-center transition-all shadow-md backdrop-blur-md border border-white/20 active:scale-95 cursor-pointer">
                 <i class="fas fa-times text-base"></i>
+            </button>
+        </div>
+
+        <!-- 沉浸海报歌词层：默认隐藏，开启后覆盖详情页，歌词成为视觉主体。
+             与下方常规滚动列表完全独立，可随时切回。由 immersive_lyric.js 驱动。 -->
+        <div id="immersive-lyric-layer"
+            class="absolute inset-0 z-40 hidden overflow-hidden"
+            onclick="event.stopPropagation()">
+            <!-- 几何漂浮背景层 -->
+            <canvas id="immersive-geo-canvas" class="absolute inset-0 w-full h-full pointer-events-none"></canvas>
+            <!-- 歌词舞台：近处大、远处半透明作纹理 -->
+            <div id="immersive-stage" class="absolute inset-0 flex flex-col items-center justify-center px-6 pointer-events-none"></div>
+            <!-- 沉浸模式返回/提示：放右上角，避开底部固定播放条 -->
+            <button onclick="toggleImmersiveMode()" title="退出沉浸模式"
+                class="absolute top-20 right-5 z-[60] px-3 py-1.5 rounded-full text-xs t-text-muted t-bg-panel/70 backdrop-blur border border-white/20 hover:text-emerald-600 cursor-pointer">
+                <i class="fas fa-compress-arrows-alt mr-1"></i>退出沉浸
             </button>
         </div>
 
@@ -4469,7 +4489,7 @@
                 </div>
 
                 <!-- Scrollable Lyrics Area -->
-                <div id="lyric-container" onclick="event.stopPropagation()"
+                <div id="lyric-container" onclick="showLyricOffsetCtl(event)"
                     class="flex-1 w-full overflow-y-auto relative no-scrollbar mask-image-gradient"
                     onwheel="handleLyricScroll()">
 
@@ -4484,7 +4504,7 @@
                 <!-- 歌词时间轴微调：跨平台歌词（尤其 B站视频/翻唱）常整体偏移几秒，
                      自动对齐没有可靠通用解，给「大范围 ±1s / 细调 ±0.5s / 滚轮 ±0.1s」并按歌曲记忆 -->
                 <div id="lyric-offset-ctl"
-                    class="absolute bottom-3 right-3 z-30 flex items-center gap-0.5 rounded-full t-bg-panel/85 backdrop-blur px-1.5 py-0.5 border t-border-main opacity-70 hover:opacity-100 transition-opacity"
+                    class="lyric-offset-ctl absolute bottom-3 right-3 z-30 flex items-center gap-0.5 rounded-full t-bg-panel/85 backdrop-blur px-1.5 py-0.5 border t-border-main opacity-0 hover:opacity-100 transition-opacity duration-200"
                     title="歌词对不上人声时在这里调：±1s 大步、±0.5s 小步、滚轮 0.1s 精调（每首歌单独记忆）"
                     onclick="event.stopPropagation()" onwheel="handleLyricOffsetWheel(event)">
                     <button type="button" onclick="adjustLyricOffset(-1)" title="歌词提前 1 秒"
@@ -6829,6 +6849,8 @@
     <script src="js/sync_download.js"></script>
     <script src="app.js"></script>
     <script src="js/presence.js"></script>
+    <!-- 沉浸海报歌词模式（依赖 app.js 的 window.currentLyricLines 与播放器 DOM，须在其后） -->
+    <script src="js/immersive_lyric.js"></script>
     <!-- 小爱音箱投播（依赖 app.js 里的播放器函数，必须在其后加载） -->
     <script src="js/xiaoai_watchdog.js"></script>
     <script src="js/xiaoai.js"></script>
