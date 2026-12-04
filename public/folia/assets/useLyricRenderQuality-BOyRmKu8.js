@@ -1,0 +1,1 @@
+import{_ as e}from"./preload-helper-D4tv3KNg.js";import{vl as t}from"./lucide-icons-B2fNB-rk.js";import{do as n}from"./noLyricLines-CjHzl6J6.js";import{i as r,r as i}from"./lyricRenderQualityPin-Cg2uhfp6.js";var a=e(t(),1),o=e=>{let t=r(),o=i(),s=t?void 0:e?.scale,c=t?void 0:e?.antialias;return(0,a.useMemo)(()=>n(o,s&&c?{scale:s,antialias:c}:null),[o,s,c])};export{o as t};

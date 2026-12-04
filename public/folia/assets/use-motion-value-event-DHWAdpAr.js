@@ -1,0 +1,1 @@
+import{_ as e}from"./preload-helper-D4tv3KNg.js";import{vl as t}from"./lucide-icons-B2fNB-rk.js";var n=e(t(),1);function r(e,t,r){(0,n.useInsertionEffect)(()=>e.on(t,r),[e,t,r])}export{r as t};

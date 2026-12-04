@@ -11662,6 +11662,8 @@ function applyLyricUpdate() {
 
     // 优先使用逐字歌词 (klyric/lxlyric)，如果不存在则使用普通歌词
     const mainLyric = currentRawKlrc || currentRawLrc;
+    // 暴露原文给 Folia 嵌入桥（Folia 的 awlrc 解析器直接吃这个格式）
+    window.__lxRawLyrics = { lrc: currentRawLrc, tlyric: currentRawTlrc, rlyric: currentRawRlrc, klyric: currentRawKlrc, lxlyric: currentRawKlrc };
     lyricPlayer.setLyric(mainLyric, extendedLyrics);
 
     // [Fix] 仅在音频真正播放时才启动歌词滚动
