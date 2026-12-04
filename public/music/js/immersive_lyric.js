@@ -361,6 +361,10 @@
     function start() {
         const l = layer();
         if (!l) return;
+        // 视觉模式三选一：开沉浸时先关掉 Folia（Folia 侧已单向关沉浸，这里补上反向互斥）
+        if (window.__foliaBridge && window.__foliaBridge.isOn && window.__foliaBridge.isOn()) {
+            window.__foliaBridge.stop();
+        }
         readAccent();
         lastLinesRef = null; lastSongKey = '';
         buildStage();

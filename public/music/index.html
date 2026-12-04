@@ -4426,9 +4426,9 @@
                 class="absolute bottom-24 left-0 w-full h-[calc(100vh-6rem)] pointer-events-none opacity-30"></canvas>
         </div>
 
-        <!-- Navbar / Controls -->
+        <!-- Navbar / Controls：z-[70] 高于模式层 z-40，保证切换条在沉浸/Folia 画面上仍可点 -->
         <div onclick="event.stopPropagation()"
-            class="absolute top-0 inset-x-0 z-30 flex items-center justify-between px-4 md:px-6 h-16 md:h-20 pt-[env(safe-area-inset-top,0px)] pointer-events-none transition-all duration-300">
+            class="absolute top-0 inset-x-0 z-[70] flex items-center justify-between px-4 md:px-6 h-16 md:h-20 pt-[env(safe-area-inset-top,0px)] pointer-events-none transition-all duration-300">
             <button onclick="toggleLyrics()" id="btn-toggle-lyrics" title="收起歌词 / 返回"
                 class="pointer-events-auto t-text-muted hover:text-emerald-600 t-bg-panel/80 hover:t-bg-panel rounded-full px-3.5 py-1.5 h-10 flex items-center justify-center gap-1.5 transition-all shadow-md backdrop-blur-md border border-white/20 active:scale-95 cursor-pointer">
                 <i class="fas fa-chevron-down text-base"></i>
@@ -4436,14 +4436,17 @@
             </button>
             <div class="flex-col items-center flex">
                 <h2 class="text-xs md:text-sm font-bold text-gray-400 tracking-widest uppercase">Now Playing</h2>
+            <!-- 视觉模式横排切换条：普通歌词 / 沉浸 / Folia 三选一，浮在画面之上常驻可点 -->
+            <div class="pointer-events-auto relative z-[70] mt-1 flex items-center gap-1.5 rounded-full t-bg-panel/80 backdrop-blur-md border border-white/20 px-1 py-0.5 shadow-md" onclick="event.stopPropagation()">
                 <button onclick="toggleImmersiveMode()" id="btn-immersive" title="沉浸歌词模式（海报式全屏歌词）"
-                    class="pointer-events-auto mt-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold t-text-muted hover:text-emerald-600 t-bg-panel/70 backdrop-blur border border-white/20 cursor-pointer transition-all active:scale-95">
+                    class="visual-mode-btn px-2.5 py-0.5 rounded-full text-[11px] font-semibold t-text-muted hover:text-emerald-600 border border-transparent cursor-pointer transition-all active:scale-95">
                     <i class="fas fa-layer-group mr-1"></i><span>沉浸</span>
                 </button>
                 <button onclick="toggleFoliaVisual()" id="btn-folia" title="Folia 可视化（实验性·fork 嵌入）"
-                    class="pointer-events-auto mt-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold t-text-muted hover:text-emerald-600 t-bg-panel/70 backdrop-blur border border-white/20 cursor-pointer transition-all active:scale-95">
+                    class="visual-mode-btn px-2.5 py-0.5 rounded-full text-[11px] font-semibold t-text-muted hover:text-emerald-600 border border-transparent cursor-pointer transition-all active:scale-95">
                     <i class="fas fa-wand-magic-sparkles mr-1"></i><span>Folia</span>
                 </button>
+            </div>
             </div>
             <button onclick="toggleLyrics()" id="btn-close-lyrics" title="关闭歌词 / 返回"
                 class="pointer-events-auto t-text-muted hover:text-emerald-600 t-bg-panel/80 hover:t-bg-panel rounded-full w-10 h-10 flex items-center justify-center transition-all shadow-md backdrop-blur-md border border-white/20 active:scale-95 cursor-pointer">
@@ -4460,21 +4463,14 @@
             <canvas id="immersive-geo-canvas" class="absolute inset-0 w-full h-full pointer-events-none"></canvas>
             <!-- 歌词舞台：近处大、远处半透明作纹理 -->
             <div id="immersive-stage" class="immersive-stage absolute inset-0 flex flex-col items-center justify-center px-6 pointer-events-none"></div>
-            <!-- 沉浸模式返回/提示：放右上角，避开底部固定播放条 -->
-            <button onclick="toggleImmersiveMode()" title="退出沉浸模式"
-                class="absolute top-20 right-5 z-[60] px-3 py-1.5 rounded-full text-xs t-text-muted t-bg-panel/70 backdrop-blur border border-white/20 hover:text-emerald-600 cursor-pointer">
-                <i class="fas fa-compress-arrows-alt mr-1"></i>退出沉浸
-            </button>
+            <!-- 退出用顶部切换条（再点一次「沉浸」），不在此重复放置按钮 -->
         </div>
 
         <!-- Folia 可视化嵌入层（实验性，fork 的 ?embed=1 页面）：由 folia-bridge.js 驱动，与自研沉浸层互斥 -->
         <div id="folia-embed-layer"
             class="absolute inset-0 z-40 hidden overflow-hidden"
             onclick="event.stopPropagation()">
-            <button onclick="toggleFoliaVisual()" title="退出 Folia 可视化"
-                class="absolute top-20 right-5 z-[60] px-3 py-1.5 rounded-full text-xs t-text-muted t-bg-panel/70 backdrop-blur border border-white/20 hover:text-emerald-600 cursor-pointer">
-                <i class="fas fa-compress-arrows-alt mr-1"></i>退出 Folia
-            </button>
+            <!-- 退出用顶部切换条（再点一次「Folia」），不在此重复放置按钮 -->
         </div>
 
         <!-- Main Content -->

@@ -1632,8 +1632,8 @@ aside {
 }
 
 
-/* 沉浸模式开关：开启时高亮 */
-#btn-immersive.im-active {
+/* 视觉模式切换条：沉浸 / Folia 开启时高亮（三选一，再点一次退出） */
+.visual-mode-btn.im-active {
     color: #05070f !important;
     background: var(--c-400, #34d399) !important;
     border-color: var(--c-300, #6ee7b7) !important;
