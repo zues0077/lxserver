@@ -3384,6 +3384,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
       const normalizedPrefix = (activePrefix === '/' || activePrefix === '') ? '' : activePrefix.replace(/\/+$/, '')
       // 白名单：登录页、静态资源无需认证
       const isLoginPage = pathname === `${normalizedPrefix}/login` || pathname === `${normalizedPrefix}/login.html`
+      const isFoliaAsset = pathname === '/folia' || pathname.startsWith('/folia/')
       const isPublicAsset = pathname.startsWith(`${normalizedPrefix}/assets/`) ||
         pathname.startsWith(`${normalizedPrefix}/css/`) ||
         pathname.startsWith(`${normalizedPrefix}/js/`) ||
@@ -3391,6 +3392,8 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         pathname.startsWith(`${normalizedPrefix}/img/`) ||
         pathname === `${normalizedPrefix}/manifest.json` ||
         pathname === `${normalizedPrefix}/sw.js` ||
+        // Folia embed 静态站：免鉴权，独立目录，与播放器 UI 无关
+        isFoliaAsset ||
         // 版本更新通知配置：前端 notification-engine 的本地优先源，需匿名可读
         pathname === '/notice/notification.json' ||
         isLegacyPlayerAsset
@@ -3448,6 +3451,11 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         // [优化] 如果根路径是播放器，且请求已经包含 /music/ 前缀，则不再重复叠加
         if ((activePrefix === '/' || activePrefix === '') && subPath.startsWith('/music/')) {
           targetPath = subPath.slice(1)
+        } else if (isFoliaAsset) {
+          // Folia embed 静态站直接映射到 public/folia/，不叠加 music 前缀。
+          // '/folia' 与 '/folia/' 指向 index.html，其余 '/folia/x' -> 'folia/x'。
+          const rest = subPath.slice('/folia'.length).replace(/^\//, '')
+          targetPath = path.posix.join('folia', rest || 'index.html')
         } else {
           targetPath = path.posix.join('music', subPath.startsWith('/') ? subPath.slice(1) : subPath)
         }
