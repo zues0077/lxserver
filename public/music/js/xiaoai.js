@@ -180,6 +180,94 @@
         return data;
     };
 
+    // ===== 流转可视化：一次投播「下发→取流→在播/失败」的实时时间线 =====
+    const flowState = { source: null, events: [], lastId: 0, connected: false };
+    const flowStageText = { pushed: '已下发', pulled: '音箱已取流', playing: '已确认在播', failed: '失败' };
+    const flowStageColor = { pushed: '#2563eb', pulled: '#d97706', playing: '#059669', failed: '#dc2626' };
+
+    const renderFlow = () => {
+        const box = $('xiaoai-flow-list');
+        if (!box) return;
+        if (!flowState.events.length) {
+            box.innerHTML = '<div class="t-text-muted">暂无投送记录</div>';
+            return;
+        }
+        box.innerHTML = flowState.events.slice().reverse().map(e => {
+            const t = new Date(e.at);
+            const hh = String(t.getHours()).padStart(2, '0');
+            const mm = String(t.getMinutes()).padStart(2, '0');
+            const ss = String(t.getSeconds()).padStart(2, '0');
+            const label = flowStageText[e.stage] || e.stage;
+            const color = flowStageColor[e.stage] || '#6b7280';
+            const detail = e.detail ? `<span class="t-text-muted"> · ${String(e.detail).replace(/</g, '&lt;')}</span>` : '';
+            return `<div><span style="color:${color}">●</span> ${hh}:${mm}:${ss} ${label} ${String(e.song || '').replace(/</g, '&lt;')}${detail}</div>`;
+        }).join('');
+    };
+
+    const receiveFlowEvents = (events) => {
+        if (!Array.isArray(events) || !events.length) return;
+        for (const e of events) {
+            if (Number(e.id) > flowState.lastId) flowState.lastId = Number(e.id);
+            flowState.events.push(e);
+        }
+        if (flowState.events.length > 100) flowState.events.splice(0, flowState.events.length - 100);
+        renderFlow();
+    };
+
+    const connectFlow = () => {
+        if (flowState.connected || typeof EventSource === 'undefined') return;
+        // 先拉一次全量（含断线期间的事件），再订阅实时流
+        request('/flow').then(data => {
+            if (!data?.success) return;
+            flowState.events = [];
+            flowState.lastId = 0;
+            receiveFlowEvents(data.events);
+        }).catch(() => {});
+        try {
+            flowState.source = new EventSource(`${API}/flow/stream`);
+            flowState.source.onmessage = (ev) => {
+                try { receiveFlowEvents([JSON.parse(ev.data)]); } catch (e) { /* 忽略坏事件 */ }
+            };
+            flowState.connected = true;
+        } catch (e) {
+            flowState.connected = false;
+        }
+    };
+
+    // ===== 缺歌清单：全音源都拿不到可播版本的点播记录 =====
+    const renderMissing = (list) => {
+        const box = $('xiaoai-missing-list');
+        if (!box) return;
+        if (!Array.isArray(list) || !list.length) {
+            box.innerHTML = '<div class="t-text-muted">暂无缺歌记录</div>';
+            return;
+        }
+        box.innerHTML = list.map(e => {
+            const title = `${String(e.name || '').replace(/</g, '&lt;')}${e.singer ? ' - ' + String(e.singer).replace(/</g, '&lt;') : ''}`;
+            const key = String(e.key || '').replace(/"/g, '&quot;');
+            return `<div class="flex items-center justify-between gap-2">
+                <span class="truncate">${title} <span class="t-text-muted">×${e.count}</span></span>
+                <button type="button" class="shrink-0 t-text-muted hover:text-red-500" data-missing-key="${key}" title="忽略这条">忽略</button>
+            </div>`;
+        }).join('');
+        box.querySelectorAll('button[data-missing-key]').forEach(btn => {
+            btn.addEventListener('click', async () => {
+                const key = btn.getAttribute('data-missing-key');
+                try {
+                    await request('/missing-tracks/remove', { key });
+                    await loadMissing();
+                } catch (e) { /* 忽略失败不打扰 */ }
+            });
+        });
+    };
+
+    const loadMissing = async () => {
+        try {
+            const data = await request('/missing-tracks');
+            if (data?.success) renderMissing(data.list);
+        } catch (e) { /* 清单加载失败静默 */ }
+    };
+
     const setMessage = (text, isError) => {
         const el = $('xiaoai-login-message');
         if (!el) return;
@@ -1687,6 +1775,8 @@
             queueIndex: context.queueIndex,
             playMode: context.playMode,
             caller: (meta && meta.caller) || 'manual',
+            // 换版本重投：跳过服务端投送去重（歌名歌手没变但音源变了）
+            force: !!(meta && meta.force),
         });
         if (!data.success) throw new Error(data.message || '投送失败');
         // 所有源都只有不完整版本：歌照常播，只如实说明原因，别让用户以为播放器坏了
@@ -1740,7 +1830,7 @@
      * 播放器把播放交给小爱时调用。
      * 先用 noPlay 模式跑一遍原 playSong，让标题/封面/队列索引保持一致，再推送到音箱。
      */
-    const playSongViaXiaoAi = async (song, index, quality, origPlaySong, explicitCaller) => {
+    const playSongViaXiaoAi = async (song, index, quality, origPlaySong, explicitCaller, force) => {
         // 自动续播由 advanceToNext 提前打好标记，这里取走后清空，避免影响下一次手动点播
         const caller = explicitCaller || state.nextCaller || 'manual';
         state.nextCaller = '';
@@ -1783,7 +1873,7 @@
         try {
             // 服务端可能要先校验音源、必要时把整首缓存下来，先给个提示免得看起来像卡住
             if (typeof setPlayerStatus === 'function') setPlayerStatus(`正在准备音频：${song.name || ''}`, false);
-            const pushed = await pushSong(song, quality, { index, caller });
+            const pushed = await pushSong(song, quality, { index, caller, force: force === true });
             markRemotePaused(false);
             state.remoteStopped = false;
             updatePlayButtonSafe(true);
@@ -1915,6 +2005,10 @@
         const autoNextToggle = $('xiaoai-auto-next-toggle');
         if (autoNextToggle) autoNextToggle.checked = !!state.autoNext;
         setWatchHint(state.autoNext ? '自动续播待命（播放时生效）' : '自动续播已关闭');
+        // 流转可视化：连上事件流（设置面板存在时才连，避免后台无谓长连接）
+        connectFlow();
+        // 缺歌清单：首次加载
+        void loadMissing();
         // 定时关机：读取服务端状态并开始本地倒计时刷新（页面关掉服务端也照常到点停）
         void loadSleepTimer();
         startSleepTick();
@@ -1955,8 +2049,19 @@
         stop,
         toggleTarget,
         toggleAutoNext,
-        /** 投送模式下拖动进度条：跳到指定秒数（服务端重投一条以该秒开头的流） */
-        seek,
+        /** 手动重新拉取并渲染流转时间线 */
+        openFlowTrace: () => {
+            connectFlow();
+            request('/flow').then(data => {
+                if (data?.success) {
+                    flowState.events = [];
+                    flowState.lastId = 0;
+                    receiveFlowEvents(data.events);
+                }
+            }).catch(() => {});
+        },
+        /** 手动刷新缺歌清单 */
+        reloadMissing: loadMissing,
         resetTimeline,
         /**
          * 是否「正在投送小爱音箱且非用户暂停」。

@@ -157,6 +157,7 @@ const DEFAULT_SETTINGS = {
     enablePersistentToken: false, // 启用持久化 Token 验证
     playerBackground: 'blur', // 播放页背景: 'blur', 'solid', 'dark'
     playerBackgroundEffect: 'none', // 动态背景特效: 'none', 'snow', 'sakura', 'particles', 'bubbles'
+    immersiveVisual: 'flow', // 沉浸歌词可视化效果: 'flow','cloud','tilt','fume','still'
     saveAccountSettingsToFile: true, // 同步账号设置到文件 (默认开启)
     autoUpdateNetworkList: false, // 自动更新网络歌单 (默认关闭)
     networkListAutoCheckInterval: '6h', // 网络歌单自动检测间隔
@@ -8839,6 +8840,7 @@ function updatePlayerInfo(song, actualQuality) {
     setImg('player-cover', imgUrl);
     setImg('sidebar-cover', imgUrl);
     setImg('detail-cover', imgUrl);
+    if (typeof window.applyCoverTheme === 'function') window.applyCoverTheme(imgUrl);
 
     // Sidebar Mini Info
     document.getElementById('sidebar-song-info').classList.remove('hidden');
@@ -10267,6 +10269,11 @@ const SETTINGS_UI_MAP = {
         type: 'value',
         action: (v) => { if (window.DynamicBackground) window.DynamicBackground.setEffect(v); }
     },
+    immersiveVisual: {
+        id: 'setting-immersive-visual',
+        type: 'value',
+        action: (v) => { if (window.__immersiveLyric) window.__immersiveLyric.applyVisual(v); }
+    },
     lyricFontSize: {
         id: 'lyric-font-size-slider',
         type: 'value',
@@ -11203,6 +11210,9 @@ function toggleLyrics(fromPopState = false) {
         if (settings.autoCompactPlaybar !== false && window.innerWidth < 1025) {
             window.setCompactPlaybar(true);
         }
+
+        // 通知沉浸歌词层：详情页已打开，可按用户偏好恢复沉浸模式
+        window.dispatchEvent(new CustomEvent('lx:player-detail-opened'));
     } else {
         view.classList.add('translate-y-[100%]', 'opacity-0');
         setTimeout(() => {
@@ -11245,6 +11255,7 @@ function updateDetailInfo(song) {
     // Use high res image if possible or same URL
     setImg('detail-cover', imgUrl);
     setImg('detail-bg-cover', imgUrl);
+    if (typeof window.applyCoverTheme === 'function') window.applyCoverTheme(imgUrl);
 }
 
 
@@ -12121,6 +12132,9 @@ function renderLyric(lines, emptyMsg = '暂无歌词') {
                 wordSpan.textContent = word.text;
                 wordSpan.dataset.start = word.startTime;
                 wordSpan.dataset.duration = word.duration;
+                // 拍点脉冲周期 = 当前字的演唱时长，下限 120ms 避免极短字闪烁
+                const beatMs = Math.max(120, Number(word.duration) || 400);
+                wordSpan.style.setProperty('--word-beat-ms', `${beatMs}ms`);
                 span.appendChild(wordSpan);
             });
         } else {
@@ -18940,18 +18954,24 @@ const RecoveryToast = {
         if (this.currentSong?.name !== songName) {
             this.currentSong = song;
             this.triedHistory = [];
+            this._triedSeq = 0;
         }
 
         if (details.triedPlatform) {
             const platformName = typeof getSourceName === 'function' ? getSourceName(details.triedPlatform) : details.triedPlatform.toUpperCase();
             const qualityName = details.quality && window.QualityManager ? window.QualityManager.getQualityDisplayName(details.quality) : '';
-            const key = `${details.triedPlatform}_${details.quality || ''}`;
+            // 去重键带自增序号：同一源被多次尝试（服务端逐源轮换/二次换源）时保留每次节点与真实顺序，
+            // 不再被合并成一个导致轨迹失真。防 SSE 刷屏交给 show() 开头的「同文案相邻去重」。
+            const seq = typeof this._triedSeq === 'number' ? this._triedSeq + 1 : 1;
+            this._triedSeq = seq;
+            const key = `${seq}_${details.triedPlatform}_${details.quality || ''}`;
             const existing = this.triedHistory.find(item => item.key === key);
             if (!existing) {
                 this.triedHistory.push({
                     key,
                     platform: details.triedPlatform,
                     platformName,
+                    quality: details.quality || '',
                     qualityName,
                     status: details.status || 'trying'
                 });
@@ -19019,8 +19039,9 @@ const RecoveryToast = {
 
     markStepFailed(platform, quality) {
         if (!platform) return;
-        const key = `${platform}_${quality || ''}`;
-        let item = this.triedHistory.find(i => i.key === key);
+        // 轨迹键已带序号，按旧 key 找不到时退化为「最后一个同平台节点」——
+        // 失败的总是最近尝试的那个源，标记它即可，不会误伤更早的成功节点。
+        let item = [...this.triedHistory].reverse().find(i => i.platform === platform && (!quality || !i.quality || i.quality === quality));
         if (!item) {
             item = this.triedHistory.find(i => i.platform === platform);
         }
@@ -19125,6 +19146,7 @@ const RecoveryToast = {
             this.el = null;
             this.currentSong = null;
             this.triedHistory = [];
+            this._triedSeq = 0;
             this.currentStatus = 'loading';
             this._lastMessage = '';
         }, 300);

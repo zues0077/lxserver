@@ -37,6 +37,8 @@
     <link rel="stylesheet" href="css/theme_variables.css">
     <script src="assets/tailwindcss.js"></script>
     <script src="js/tailwind_setup.js"></script>
+    <!-- 封面主色动态主题：在 theme/tailwind 脚本之后、app.js 之前加载 -->
+    <script src="js/cover_color.js"></script>
     <link rel="stylesheet" href="assets/fontawesome/css/all.min.css">
     <script src="js/crypto-js.min.js"></script>
     <script src="js/marked.min.js"></script>
@@ -3112,6 +3114,29 @@
                                         </select>
                                     </div>
 
+                                    <!-- 沉浸模式可视化效果 -->
+                                    <div
+                                        class="t-bg-panel rounded-xl border t-border-main p-4 hover:shadow-sm transition-shadow flex flex-col gap-3">
+                                        <div class="flex items-center justify-between">
+                                            <h4 class="text-sm font-bold t-text-main flex items-center">
+                                                <i class="fas fa-layer-group mr-2 text-emerald-500"></i> 沉浸模式效果
+                                                <span class="setting-tooltip-trigger ml-1">
+                                                    <i class="fas fa-question-circle"></i>
+                                                    <span class="setting-tooltip-content">沉浸歌词的可视化排版效果。手机端为保护后台播放，动效为模拟律动（不与实际音乐严格同步）</span>
+                                                </span>
+                                            </h4>
+                                        </div>
+                                        <select id="setting-immersive-visual"
+                                            onchange="updateSetting('immersiveVisual', this.value)"
+                                            class="lm-select !w-full !py-2">
+                                            <option value="flow">流光 · 逐字点亮</option>
+                                            <option value="cloud">云阶 · 阶梯错落</option>
+                                            <option value="tilt">倾诉 · 双行倾斜</option>
+                                            <option value="fume">浮名 · 大字超界</option>
+                                            <option value="still">静止 · 省电低占用</option>
+                                        </select>
+                                    </div>
+
                                     <!-- Subsonic Service -->
                                     <div id="subsonic-card" class="hidden t-bg-panel rounded-xl border t-border-main p-4 hover:shadow-sm transition-shadow flex flex-col gap-3">
                                         <div class="flex items-center justify-between">
@@ -4250,6 +4275,18 @@
                                             <p id="xiaoai-watch-status" class="text-xs t-text-muted">自动续播待命（播放时生效）</p>
                                             <p id="xiaoai-vip-warning" class="text-xs mt-1 hidden" style="color:#dc2626"></p>
 
+                                            <!-- 流转可视化：一次投播「下发→取流→在播/失败」的实时时间线 -->
+                                            <details id="xiaoai-flow-details" class="pt-2 border-t t-border-main">
+                                                <summary class="text-xs t-text-muted cursor-pointer select-none">流转记录（排查"点了没声音"）</summary>
+                                                <div id="xiaoai-flow-list" class="mt-2 space-y-1 max-h-48 overflow-y-auto text-xs"></div>
+                                            </details>
+
+                                            <!-- 缺歌清单：全音源都拿不到可播版本的点播记录 -->
+                                            <details id="xiaoai-missing-details" class="pt-2 border-t t-border-main">
+                                                <summary class="text-xs t-text-muted cursor-pointer select-none">缺歌清单（点播了但全源找不到）</summary>
+                                                <div id="xiaoai-missing-list" class="mt-2 space-y-1 max-h-48 overflow-y-auto text-xs"></div>
+                                            </details>
+
                                             <!-- 切歌过渡 -->
                                             <div class="pt-2 grid grid-cols-2 gap-3">
                                                 <label class="block">
@@ -4399,10 +4436,30 @@
             </button>
             <div class="flex-col items-center flex">
                 <h2 class="text-xs md:text-sm font-bold text-gray-400 tracking-widest uppercase">Now Playing</h2>
+                <button onclick="toggleImmersiveMode()" id="btn-immersive" title="沉浸歌词模式（海报式全屏歌词）"
+                    class="pointer-events-auto mt-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold t-text-muted hover:text-emerald-600 t-bg-panel/70 backdrop-blur border border-white/20 cursor-pointer transition-all active:scale-95">
+                    <i class="fas fa-layer-group mr-1"></i><span>沉浸</span>
+                </button>
             </div>
             <button onclick="toggleLyrics()" id="btn-close-lyrics" title="关闭歌词 / 返回"
                 class="pointer-events-auto t-text-muted hover:text-emerald-600 t-bg-panel/80 hover:t-bg-panel rounded-full w-10 h-10 flex items-center justify-center transition-all shadow-md backdrop-blur-md border border-white/20 active:scale-95 cursor-pointer">
                 <i class="fas fa-times text-base"></i>
+            </button>
+        </div>
+
+        <!-- 沉浸海报歌词层：默认隐藏，开启后覆盖详情页，歌词成为视觉主体。
+             与下方常规滚动列表完全独立，可随时切回。由 immersive_lyric.js 驱动。 -->
+        <div id="immersive-lyric-layer"
+            class="absolute inset-0 z-40 hidden overflow-hidden"
+            onclick="event.stopPropagation()">
+            <!-- 几何漂浮背景层 -->
+            <canvas id="immersive-geo-canvas" class="absolute inset-0 w-full h-full pointer-events-none"></canvas>
+            <!-- 歌词舞台：近处大、远处半透明作纹理 -->
+            <div id="immersive-stage" class="immersive-stage absolute inset-0 flex flex-col items-center justify-center px-6 pointer-events-none"></div>
+            <!-- 沉浸模式返回/提示：放右上角，避开底部固定播放条 -->
+            <button onclick="toggleImmersiveMode()" title="退出沉浸模式"
+                class="absolute top-20 right-5 z-[60] px-3 py-1.5 rounded-full text-xs t-text-muted t-bg-panel/70 backdrop-blur border border-white/20 hover:text-emerald-600 cursor-pointer">
+                <i class="fas fa-compress-arrows-alt mr-1"></i>退出沉浸
             </button>
         </div>
 
@@ -4455,7 +4512,7 @@
                 </div>
 
                 <!-- Scrollable Lyrics Area -->
-                <div id="lyric-container" onclick="event.stopPropagation()"
+                <div id="lyric-container" onclick="showLyricOffsetCtl(event)"
                     class="flex-1 w-full overflow-y-auto relative no-scrollbar mask-image-gradient"
                     onwheel="handleLyricScroll()">
 
@@ -4470,7 +4527,7 @@
                 <!-- 歌词时间轴微调：跨平台歌词（尤其 B站视频/翻唱）常整体偏移几秒，
                      自动对齐没有可靠通用解，给「大范围 ±1s / 细调 ±0.5s / 滚轮 ±0.1s」并按歌曲记忆 -->
                 <div id="lyric-offset-ctl"
-                    class="absolute bottom-3 right-3 z-30 flex items-center gap-0.5 rounded-full t-bg-panel/85 backdrop-blur px-1.5 py-0.5 border t-border-main opacity-70 hover:opacity-100 transition-opacity"
+                    class="lyric-offset-ctl absolute bottom-3 right-3 z-30 flex items-center gap-0.5 rounded-full t-bg-panel/85 backdrop-blur px-1.5 py-0.5 border t-border-main opacity-0 hover:opacity-100 transition-opacity duration-200"
                     title="歌词对不上人声时在这里调：±1s 大步、±0.5s 小步、滚轮 0.1s 精调（每首歌单独记忆）"
                     onclick="event.stopPropagation()" onwheel="handleLyricOffsetWheel(event)">
                     <button type="button" onclick="adjustLyricOffset(-1)" title="歌词提前 1 秒"
@@ -6815,6 +6872,9 @@
     <script src="js/sync_download.js"></script>
     <script src="app.js"></script>
     <script src="js/presence.js"></script>
+    <!-- 沉浸海报歌词模式（依赖 app.js 的 window.currentLyricLines 与播放器 DOM，须在其后） -->
+    <script src="js/immersive_modes.js"></script>
+    <script src="js/immersive_lyric.js"></script>
     <!-- 小爱音箱投播（依赖 app.js 里的播放器函数，必须在其后加载） -->
     <script src="js/xiaoai_watchdog.js"></script>
     <script src="js/xiaoai.js"></script>

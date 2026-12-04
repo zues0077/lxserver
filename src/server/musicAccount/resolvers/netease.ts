@@ -13,6 +13,13 @@ import { weapi, eapi } from '@/modules/utils/musicSdk/wy/utils/crypto.js'
 import { request, withTimeout, extFromUrl } from '../http'
 import type { AccountResolveResult, AccountInfo } from '../types'
 
+/**
+ * 网易校验结果：在公共 AccountInfo 基础上补一个「网络异常」标记。
+ * 超时 / 网络错误 / 5xx 时压根没拿到平台判定，不能当成 Cookie 过期。
+ * 只在 resolver 局部扩展，避免改动公共类型定义。
+ */
+type NeteaseAccountInfo = Omit<AccountInfo, 'verified'> & { verified?: AccountInfo['verified'] | 'network_error' }
+
 const REFERER = 'https://music.163.com/'
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
 const DOWNLOAD_API = 'https://music.163.com/weapi/song/enhance/player/url'
@@ -43,7 +50,7 @@ function formOf(params: Record<string, string>): string {
 }
 
 /** 探测登录态与 VIP 状态（VIP 判定用于决定是否走 eapi 高音质通道） */
-export async function getAccountInfo(cookie: string): Promise<AccountInfo> {
+export async function getAccountInfo(cookie: string): Promise<NeteaseAccountInfo> {
   const { params, encSecKey } = weapi({ csrf_token: '' })
   try {
     const resp = await withTimeout(request(USER_ACCOUNT_API, {
@@ -72,7 +79,7 @@ export async function getAccountInfo(cookie: string): Promise<AccountInfo> {
       nickname: profile.nickname || undefined,
     }
   } catch (e: any) {
-    return { ok: false, message: `账号校验失败：${e.message}` }
+    return { ok: false, verified: 'network_error', message: `账号校验失败：${e.message}` }
   }
 }
 

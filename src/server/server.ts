@@ -120,6 +120,9 @@ import {
   pruneSeekSlices,
 } from './xiaoai'
 import { runPullGuard } from './xiaoai/pullGuard'
+import { startConfirm } from './xiaoai/confirmGuard'
+import { noteMissing, clearMissing, listMissing, removeMissing } from './xiaoai/missingTrackLedger'
+import { emitFlow, listFlow, subscribeFlow, rememberSid, getSidContext, emitPlayingOnce } from './xiaoai/flowTrace'
 import { isStaleSeekPosition } from './xiaoai/seekGuard'
 import { resolveSeekKnownMs } from './xiaoai/seekDuration'
 import { noteBadTrack, peekBadTrack, clearBadTrack } from './xiaoai/badTrackLedger'
@@ -449,6 +452,8 @@ const PREFETCH_MIN_INTERVAL_MS = 3000
  * 窗口给足 35s（守门本身 ~10s + URL 直链模式音箱缓冲余量）。
  */
 let xiaoAiGuardBusyUntil = 0
+/** 服务端自主确认闭环的止损函数：新投送/停止时先中止上一次的后台确认。 */
+let confirmStop: (() => void) | null = null
 /**
  * 最近一次 /play 解析好的音源与时长（拖动进度条时复用）。
  *
@@ -663,6 +668,8 @@ const resolvePlayableAudio = async (
      */
     skipDirect?: boolean
   } = {},
+  /** 逐源尝试进度回调：有 SSE 推送通道的调用方传入（小爱投送链路当前无 reqId，传不了） */
+  onProgress?: (attempt: any) => Promise<void> | void,
 ): Promise<ResolvedPlayableAudio> => {
   const failures: string[] = []
   const tried = new Set<string>()
@@ -793,7 +800,7 @@ const resolvePlayableAudio = async (
       try {
         // 第 8 个参数是整体 deadline：让每个自定义源按剩余预算收缩超时，
         // 别让一个 20 秒超时的聚合源把 25 秒预算一次吃光（2026-11-03 实测 mg《平凡之路》）
-        result = await callUserApiGetMusicUrl(source, candidate, quality, username, undefined, true, exclude, deadline)
+        result = await callUserApiGetMusicUrl(source, candidate, quality, username, onProgress, true, exclude, deadline)
       } catch (error: any) {
         failures.push(`${source}: ${error?.message || error}`)
         return null
@@ -2889,7 +2896,13 @@ const isPlatformUsableForSwitch = (source: string, username: string, caps?: any)
  * 换源候选取链：常规平台走自定义源 / 账号通道，额外平台（汽水/B站）先走脚本、再落服务端通道。
  * 汽水的 CENC 加密流在这里直接判失败 —— 没有密钥就解不了，别把 DRM 流当可播地址返回。
  */
-const resolveSwitchCandidate = async (candidate: any, quality: string, username: string) => {
+const resolveSwitchCandidate = async (
+  candidate: any,
+  quality: string,
+  username: string,
+  /** 逐源尝试进度回调：有 SSE 推送通道的调用方传入（下载/缓存/小爱链路无需进度，不传） */
+  onProgress?: (attempt: any) => Promise<void> | void,
+) => {
   const source = candidate?.source
   if (extraSources.isExtraSource(source)) {
     let extra: any = null
@@ -2897,7 +2910,7 @@ const resolveSwitchCandidate = async (candidate: any, quality: string, username:
     // 这条通道不受「启用账号取链」影响，账号总开关关着也应当能用。
     if (hasScriptChannel(source, username)) {
       try {
-        const viaScript = await callUserApiGetMusicUrl(source, candidate, quality, username, undefined, true)
+        const viaScript = await callUserApiGetMusicUrl(source, candidate, quality, username, onProgress, true)
         if (viaScript?.url) {
           extra = {
             url: viaScript.url,
@@ -2918,7 +2931,7 @@ const resolveSwitchCandidate = async (candidate: any, quality: string, username:
     if (await isEncryptedRemoteStream(extra.url)) throw new Error('返回的是加密流，需先解密')
     return { url: extra.url, quality: extra.type, sourceName: extra.sourceName }
   }
-  const result = await callUserApiGetMusicUrl(source, candidate, quality, username, undefined, true)
+  const result = await callUserApiGetMusicUrl(source, candidate, quality, username, onProgress, true)
   if (!result?.url) throw new Error('音源未返回地址')
   return { url: result.url, quality: result.type, sourceName: result.sourceName }
 }
@@ -2939,6 +2952,7 @@ const switchToOtherSource = async (
   requestedQuality: string,
   username: string,
   precomputedMatches?: any[],
+  onProgress?: (attempt: any) => Promise<void> | void,
 ): Promise<ServerSongResolveResult | null> => {
   const matches = precomputedMatches && precomputedMatches.length
     ? precomputedMatches
@@ -2963,7 +2977,7 @@ const switchToOtherSource = async (
       // 只在外层 for 循环上看 deadline 掐不住（单次调用就能超预算好几倍）
       const candidateBudget = Math.min(remain, MUSIC_SWITCH_CANDIDATE_MS)
       const result = await withHardBudget(
-        resolveSwitchCandidate(candidate, requestedQuality, username),
+        resolveSwitchCandidate(candidate, requestedQuality, username, onProgress),
         candidateBudget,
         `换源 ${source} 取链`,
       )
@@ -9267,7 +9281,14 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           if (!streamPayload.cast && streamPayload.sid && streamPayload.sid === lastXiaoAiStreamSid) {
             // 投放流的重连是设备正常行为，不能算进米家云投送的「同一路流连接次数」
             lastXiaoAiStreamConns += 1
-            if (!lastXiaoAiStreamAt) lastXiaoAiStreamAt = Date.now()
+            if (!lastXiaoAiStreamAt) {
+              lastXiaoAiStreamAt = Date.now()
+              // 流转可视化：音箱第一次来拉这一路流 = 「已取流」证据
+              const ctx = getSidContext(streamPayload.sid)
+              if (ctx) {
+                emitFlow(ctx.username, { sid: streamPayload.sid, stage: 'pulled', song: ctx.song, deviceId: ctx.deviceId })
+              }
+            }
           }
           void serveXiaoAiStream(req, res, streamPayload)
         } catch (error: any) {
@@ -9581,6 +9602,8 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                 streamUrl,
                 deviceIds,
                 song: { name: songName, singer },
+                // 换版本重投：跳过投送去重，确保新音源真的下发（普通点播不带此参数）
+                force: payload.force === true,
               })
               // 记住本次投送的流标识：/status 会把「这一路被拉了几遍」带下去，
               // 前端据此判断音箱是否已经把这首放完（它播完会自己重拉同一个 URL）
@@ -9594,6 +9617,17 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                 lastXiaoAiPushAt = Date.now()
                 lastXiaoAiStreamAt = 0
                 lastXiaoAiStreamConns = 0
+                // 流转可视化：登记 sid 归属，并记一条「已下发」事件
+                rememberSid(lastXiaoAiStreamSid, { username: verifiedUsername, song: songName, deviceId: deviceIds?.[0] })
+                emitFlow(verifiedUsername, {
+                  sid: lastXiaoAiStreamSid,
+                  stage: 'pushed',
+                  song: songName,
+                  deviceId: deviceIds?.[0],
+                  detail: `${target.via}｜${caller}`,
+                })
+                // 投播成功：这首歌若之前记进缺歌清单，现在视为「已补上」，清账
+                clearMissing(verifiedUsername, songInfo)
                 // 记下这次投送的音源，供后续拖动进度条复用（不重新取链）
                 lastXiaoAiSeekSec = 0
                 // 新的一次投送：之前那首歌的拖动记录作废，残留位置守卫重新生效
@@ -9615,6 +9649,12 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                   /* 定时器异常不能影响投送结果 */
                 }
 
+                // 新的一次投送：先中止上一次的后台确认，避免旧 sid 的确认污染新歌
+                if (confirmStop) {
+                  confirmStop()
+                  confirmStop = null
+                }
+
                 // ---- 拉流守门 ----
                 // 带曲库 audioID 投送时，部分触屏固件会**改播小米曲库那一版**：曲库版是 VIP
                 // 就只放一段试听、压根不来拉我们的流，放完还播报「当前歌单没有歌曲」。
@@ -9629,6 +9669,33 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                   // 拉流守门进行中：给前端一个「正在 fallback 重发」的明确信号，
                   // 否则 watchdog 会在此期间判 finished-without-progress 误跳歌（手册 P-1110 续）。
                   xiaoAiGuardBusyUntil = Date.now() + 35000
+                // 服务端自主确认闭环：守门结束后启动，确认「音箱真的在播」。
+                // 关掉浏览器页面后前端不再轮询 /status，这条后台确认是唯一还在跑的确认源。
+                // 只读观测：不重投、不静音、不动音量；确认结果写进流转事件。
+                const startServerConfirm = (guardNote: string) => {
+                  if (confirmStop) confirmStop()
+                  const sid = lastXiaoAiStreamSid
+                  confirmStop = startConfirm({
+                    sid,
+                    deviceId: guardDeviceId,
+                    getStatus: () => xiaoAiService.getStatus(guardDeviceId),
+                    isPulled: () => lastXiaoAiStreamAt > pushAt,
+                    isFailed: () => lastXiaoAiStreamFailedAt > pushAt,
+                    isStale: () => lastXiaoAiPushAt !== pushAt,
+                    markPlaying: (detail) => emitPlayingOnce(sid, detail),
+                    markFailed: (detail) => emitFlow(verifiedUsername, {
+                      sid, stage: 'failed', song: songName, deviceId: guardDeviceId, detail,
+                    }),
+                  }, (result) => {
+                    if (confirmStop) {
+                      confirmStop = null
+                    }
+                    if (result !== 'confirmed' && result !== 'stale') {
+                      syncLog.warn(`[XiaoAi] 服务端确认未落地（${result}）：${songName}${guardNote}`)
+                    }
+                  })
+                }
+
                   void runPullGuard({
                     isPulled: () => lastXiaoAiStreamAt > pushAt,
                     // 期间切歌 / 拖动进度都会改写 lastXiaoAiPushAt，那就别插手新的一次投送
@@ -9699,10 +9766,14 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                             syncLog.warn(`[XiaoAi] 守门失败后停止设备也失败：${error?.message || error}`),
                           )
                       }
+                      // 守门收尾后启动服务端自主确认（sid 此时已稳定）
+                      if (lastXiaoAiPushAt === pushAt) startServerConfirm(action === 'failed' ? '（守门判失败）' : '')
                     })
                     .catch(error => {
                       syncLog.warn(`[XiaoAi] 拉流守门异常：${error?.message || error}`)
                       xiaoAiGuardBusyUntil = 0
+                      // 守门异常也要确认一次（可能其实在播，只是守门采样出错）
+                      if (lastXiaoAiPushAt === pushAt) startServerConfirm('（守门异常）')
                     })
                 }
               }
@@ -9713,6 +9784,14 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                   .map((item: any) => `${item?.deviceId || '?'}: ${item?.error || item?.message || '失败'}`)
                   .join('；')
                 syncLog.error(`[XiaoAi] 投送失败（${songName}${singer ? ' - ' + singer : ''}）：${detail || '所有设备均未成功'}｜目标设备 ${(Array.isArray(deviceIds) ? deviceIds : []).join(',') || '-'}`)
+                // 流转可视化：设备侧投送失败
+                emitFlow(verifiedUsername, {
+                  sid: lastXiaoAiStreamSid,
+                  stage: 'failed',
+                  song: songName,
+                  deviceId: deviceIds?.[0],
+                  detail: detail || '所有设备均未成功',
+                })
               }
               sendJson({
                 success: result.success,
@@ -9727,6 +9806,21 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                 message: result.success ? '' : '所有设备投送失败，请检查设备在线状态与登录态',
               })
             } catch (error: any) {
+              // 取链/投送抛异常：也算一次流转失败（取链阶段，还没有 sid）
+              try {
+                const errUser = resolveXiaoAiUser(req) || '_open'
+                const errMsg = String(error?.message || error || '投送小爱失败')
+                emitFlow(errUser, {
+                  sid: '',
+                  stage: 'failed',
+                  song: String(payload?.songInfo?.name || payload?.song?.name || 'track'),
+                  detail: errMsg,
+                })
+                // 只有「全音源都拿不到可播版本」才记缺歌；设备侧失败/参数错误不记
+                if (errMsg.includes('没有可用音源')) {
+                  noteMissing(errUser, payload?.songInfo || payload?.song || {}, errMsg)
+                }
+              } catch { /* 流转/缺歌记录异常不影响主流程 */ }
               failed(error, '投送小爱失败')
             }
           })
@@ -10068,6 +10162,10 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               // 音箱播完会自己重拉同一个 URL，所以 >=2 就等于「已经放完一遍」，
               // 走 player_play_music 的机型不报进度，这个信号比猜时长可靠。
               const rounds = getStreamRounds(lastXiaoAiStreamSid)
+              // 流转可视化：设备确认在播（且这次确实拉了我们的流）→ 记一条 playing，每 sid 一次
+              if ((result as any)?.playing === true && lastXiaoAiStreamAt > lastXiaoAiPushAt && lastXiaoAiStreamSid) {
+                emitPlayingOnce(lastXiaoAiStreamSid, `进度 ${Math.round(Number((result as any)?.positionMs || 0) / 1000)}s`)
+              }
               // 设备上报的曲目时长：本地探测失败时给 seek 兜底，避免「拖到哪都从头播」
               const reportedDuration = Number(
                 (result as any)?.raw?.play_song_detail?.duration || (result as any)?.durationMs || 0,
@@ -10128,6 +10226,66 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               })
             })
             .catch((error: any) => failed(error, '查询小爱状态失败'))
+          return
+        }
+
+        // --- 流转可视化：事件拉取 + SSE 实时流 ---
+        // 只观测，不参与播放决策。按 username 隔离，与缺歌清单一样是用户私有数据。
+        if (pathname === '/api/music/xiaoai/flow' && req.method === 'GET') {
+          const username = resolveXiaoAiUser(req) || '_open'
+          const since = Number(urlObj.searchParams.get('since') || 0)
+          sendJson({ success: true, events: listFlow(username, Number.isFinite(since) ? since : 0) })
+          return
+        }
+        if (pathname === '/api/music/xiaoai/flow/stream' && req.method === 'GET') {
+          const username = resolveXiaoAiUser(req) || '_open'
+          res.writeHead(200, {
+            'Content-Type': 'text/event-stream',
+            'Cache-Control': 'no-cache, no-transform',
+            'Connection': 'keep-alive',
+            'X-Accel-Buffering': 'no',
+          })
+          res.write('retry: 3000\n\n')
+          const unsubscribe = subscribeFlow(username, (event) => {
+            if (res.writableEnded) return
+            try {
+              res.write(`data: ${JSON.stringify(event)}\n\n`)
+            } catch { /* 客户端已断开 */ }
+          })
+          const heartbeat = setInterval(() => {
+            if (res.writableEnded) return
+            try {
+              res.write(': heartbeat\n\n')
+            } catch { /* 客户端已断开 */ }
+          }, 15000)
+          req.on('close', () => {
+            clearInterval(heartbeat)
+            unsubscribe()
+          })
+          return
+        }
+
+        // --- 缺歌清单：只记「全音源拿不到」的真失败，用户私有数据 ---
+        if (pathname === '/api/music/xiaoai/missing-tracks' && req.method === 'GET') {
+          const username = resolveXiaoAiUser(req) || '_open'
+          sendJson({ success: true, list: listMissing(username) })
+          return
+        }
+        if (pathname === '/api/music/xiaoai/missing-tracks/remove' && req.method === 'POST') {
+          const username = resolveXiaoAiUser(req)
+          if (username === null) {
+            sendJson({ success: false, message: 'Unauthorized' }, 401)
+            return
+          }
+          void readJsonBody().then(body => {
+            const key = String(body?.key || '')
+            if (!key) {
+              sendJson({ success: false, message: '缺少 key' }, 400)
+              return
+            }
+            removeMissing(username, key)
+            sendJson({ success: true })
+          }).catch(error => failed(error, '移除缺歌失败'))
           return
         }
 
@@ -10493,7 +10651,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             if (!result && (source === 'soda' || source === 'bili')) {
               const switchReason = customSourceError || '汽水/B站所有取链通道均失败'
               try {
-                const switched = await switchToOtherSource(songInfo, quality || '128k', verifiedUsername)
+                const switched = await switchToOtherSource(songInfo, quality || '128k', verifiedUsername, undefined, (attempt) => { void pushProgress(attempt) })
                 if (switched?.url) {
                   // [R75-1] 换源结果同样过「可播性门禁」：换源目标若也是汽水系（如 lx-animemusic
                   // 脚本直连抖音 CDN），拿到的直链同样可能是乱序流/试听片段，不检就等于把
@@ -10719,7 +10877,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                   let switchedOk = false
                   if (enableAutoSwitchApiSource !== false) {
                     try {
-                      const switched = await switchToOtherSource(songInfo, quality || '128k', verifiedUsername)
+                      const switched = await switchToOtherSource(songInfo, quality || '128k', verifiedUsername, undefined, (attempt) => { void pushProgress(attempt) })
                       if (switched?.url) {
                         const verify = await probePlayableUrl(switched.url, MUSIC_URL_PROBE_TIMEOUT_MS)
                         if (verify.ok) {
