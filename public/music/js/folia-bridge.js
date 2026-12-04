@@ -79,9 +79,22 @@
     }
 
     var bandsBuf = null;
+    var beatDetector = (window.FoliaBeat && window.FoliaBeat.createBeatDetector)
+        ? window.FoliaBeat.createBeatDetector() : null;
     function pushAudio() {
         var an = analyser();
-        if (!an || !an.getByteFrequencyData) return; // 手机/未建图：不推，Folia 走静态分支
+        if (!an || !an.getByteFrequencyData) {
+            // 手机/未建图：显式推一帧降级信号，fork 走静态/低能量分支，首帧行为可预期。
+            // 不建 AudioContext、不碰音频元素，原生后台播放完全不受影响。
+            if (beatDetector) beatDetector.reset();
+            post({
+                type: 'folia:audio',
+                bass: 0, lowMid: 0, mid: 0, vocal: 0, treble: 0,
+                power: 0, beat: 0, degraded: true,
+                spectrum: new Uint8Array(0),
+            });
+            return;
+        }
         try {
             if (!bandsBuf || bandsBuf.length !== an.frequencyBinCount) {
                 bandsBuf = new Uint8Array(an.frequencyBinCount);
@@ -96,11 +109,18 @@
             var bass = avg(1, 5), lowMid = avg(6, 10), mid = avg(11, 40),
                 vocal = avg(41, 85), treble = avg(86, Math.min(160, n));
             var power = avg(1, n);
+            // 轻量节拍：能量（bass+lowMid）超过近期均值且处于上升沿，去抖后给一个衰减脉冲。
+            // 不新建 AudioContext，完全复用上面这份频谱。
+            var beat = 0;
+            if (beatDetector) {
+                beatDetector.detect((bass + lowMid) / 2, Date.now());
+                beat = beatDetector.getPulse();
+            }
             // 保留一份给 iframe（结构化克隆会复制 Uint8Array）
             post({
                 type: 'folia:audio',
                 bass: bass, lowMid: lowMid, mid: mid, vocal: vocal, treble: treble,
-                power: power, beat: 0,
+                power: power, beat: beat, degraded: false,
                 spectrum: bandsBuf,
             });
         } catch (e) { /* 读频谱失败不影响播放 */ }
