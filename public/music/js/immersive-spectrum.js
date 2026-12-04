@@ -54,9 +54,22 @@
     }
 
     function band(data, from, to) {
+        if (to <= from) to = from + 1;
         let sum = 0;
-        for (let i = from; i < to; i++) sum += data[i];
+        for (let i = from; i < to && i < data.length; i++) sum += data[i];
         return sum / (to - from);
+    }
+
+    /** 按 Hz 取频段起止 bin：不同 analyser 的 fftSize / 采样率可能不同（实测桌面为
+     *  fftSize=1024 @48kHz→512 bins，并非计划里的 512→256），硬编码 bin 会错频，
+     *  故用 binHz = sampleRate / fftSize 把 Hz 换算成 bin，保证各频段物理含义一致。 */
+    function hzRange(analyser, lo, hi) {
+        let rate = 44100;
+        try { if (analyser.context && analyser.context.sampleRate) rate = analyser.context.sampleRate; } catch (e) { }
+        const binHz = rate / (analyser.fftSize || 512);
+        const loBin = Math.max(1, Math.floor(lo / binHz));
+        const hiBin = Math.max(loBin + 1, Math.ceil(hi / binHz));
+        return [loBin, hiBin];
     }
 
     /**
@@ -75,13 +88,16 @@
             if (!bins || bins.length !== analyser.frequencyBinCount) bins = new Uint8Array(analyser.frequencyBinCount);
             analyser.getByteFrequencyData(bins);
 
-            // fftSize=512 → 256 bins，采样率 44100/48000 → 每 bin 约 86/94Hz。
-            // 人声集中在 300~3000Hz（bin 3~32），低频鼓点在 bin 1~6。
-            const bass   = band(bins, 1, 6);
-            const lowMid = band(bins, 6, 14);
-            const mid    = band(bins, 14, 32);
-            const vocal  = band(bins, 32, 64);
-            const treble = band(bins, 64, 160);
+            // 频段按 Hz 划分（人声 300~3000Hz，低频鼓点 40~250Hz），经 hzRange 换算成 bin，
+            // 兼容 fftSize=512/1024 与 44.1k/48k 采样率，不依赖固定的 256 bins 假设。
+            const R = (lo, hi) => hzRange(analyser, lo, hi);
+            const bassR = R(40, 250), lowMidR = R(250, 500), midR = R(500, 2000),
+                vocalR = R(2000, 4000), trebleR = R(4000, 10000);
+            const bass   = band(bins, bassR[0], bassR[1]);
+            const lowMid = band(bins, lowMidR[0], lowMidR[1]);
+            const mid    = band(bins, midR[0], midR[1]);
+            const vocal  = band(bins, vocalR[0], vocalR[1]);
+            const treble = band(bins, trebleR[0], trebleR[1]);
 
             // beat：低频能量超过滑动均值 1.32 倍算一次「击打」，用上升沿 + 250ms 去抖，
             // 避免一次鼓点在相邻采样里连出好几个 pulse。
