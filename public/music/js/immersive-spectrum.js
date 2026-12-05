@@ -14,11 +14,13 @@
     const SAMPLE_MS = 40;     // ~25Hz 采样，足够驱动背景呼吸，不压主线程
     const FFT = 512;          // 频率桶数 = 256（fftSize/2）
     const BEAT_DEBOUNCE = 250; // beat 上升沿去抖：两次击打至少隔 250ms
-    const BEAT_THRESHOLD = 1.32; // 低频能量相对滑动均值的触发倍率
+    const BEAT_THRESHOLD = 1.08; // 低频能量相对滑动均值的触发倍率（smoothing=0.85 下真歌波动仅±8%，故取低倍率）
+    const BEAT_MIN_RISE = 6; // 相邻采样低频绝对增量下限：鼓点陡升(增量10~19)过阈，缓慢包络(增量1~3)不过
 
     let bins = null;          // 复用的 Uint8Array(256)，避免每帧分配
     let lastSample = 0;
     let bassAvg = 0;          // 低频能量滑动均值（自适应，适配不同响度）
+    let prevBass = 0;         // 上一采样的低频能量，用于算陡升比例
     let beatOn = false;       // 上一次采样是否处于「击打」态，用于检测上升沿
     let lastBeatAt = 0;
     let beat = 0;             // 当前 beat 强度（0~1，采样间自然衰减）
@@ -99,10 +101,12 @@
             const vocal  = band(bins, vocalR[0], vocalR[1]);
             const treble = band(bins, trebleR[0], trebleR[1]);
 
-            // beat：低频能量超过滑动均值 1.32 倍算一次「击打」，用上升沿 + 250ms 去抖，
-            // 避免一次鼓点在相邻采样里连出好几个 pulse。
+            // beat：用「陡峭度 + 相对能量」双判据，而非固定 1.32× 均值——
+            // 共享 analyser 的 smoothingTimeConstant=0.85 把低频能量压到 ±8%，固定倍率对真歌几乎永不触发。
+            // 改为：能量明显高于滑动均值（相对离散）+ 相对上一采样的陡升比例 + 上升沿 + 去抖。
             bassAvg = bassAvg === 0 ? bass : bassAvg * 0.92 + bass * 0.08;
-            const hot = bass > 18 && bass > bassAvg * BEAT_THRESHOLD;
+            const rise = bass - prevBass;                            // 相对上一采样的绝对增量
+            const hot = bass > 18 && bass > bassAvg * BEAT_THRESHOLD && rise >= BEAT_MIN_RISE;
             const rising = hot && !beatOn;
             if (rising && now - lastBeatAt >= BEAT_DEBOUNCE) {
                 beat = 1;
@@ -112,6 +116,7 @@
                 if (beat < 0.01) beat = 0;
             }
             beatOn = hot;
+            prevBass = bass;
 
             cached = {
                 bass, lowMid, mid, vocal, treble, beat,
