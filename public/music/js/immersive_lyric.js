@@ -190,7 +190,22 @@
         const a = audio();
         const curMs = a ? a.currentTime * 1000 : 0;
 
-        let start = idx - CENTER;
+        // 前奏/间奏/尾奏时主播放器给的是 -1（还没有「正在唱的那句」）。
+        // 若照搬 -1，7 行全都没有 is-current，整屏只剩灰暗小字，观感像「没歌词」。
+        // 这里把 -1 视为「停在第一句之前」，用 0 当视觉锚点，让第一句按当前行呈现。
+        // 但若已播过第一句（如间奏/尾奏），点第一句会造成「跳回开头」的错觉，
+        // 此时改点最后一句，保持画面停在已唱到的位置。
+        let visIdx;
+        if (idx >= 0) {
+            visIdx = idx;
+        } else if (lines.length) {
+            const firstTime = lines[0].time || 0;
+            visIdx = curMs < firstTime ? 0 : lines.length - 1;
+        } else {
+            visIdx = -1;
+        }
+
+        let start = visIdx - CENTER;
         if (start < 0) start = 0;
         if (lines.length && start > lines.length - WINDOW) start = Math.max(0, lines.length - WINDOW);
 
@@ -202,8 +217,10 @@
             fillSlot(slot, line, li < 0 || li >= lines.length ? -2 - s : li);
 
             const el = slot.el;
-            const d = Math.abs(li - idx);
-            const isCur = li === idx && idx >= 0;
+            const d = Math.abs(li - visIdx);
+            // 视觉高亮用 visIdx（前奏时把第一句点亮），逐字动画仍只认真实 idx，
+            // 否则前奏里第一句会提前发光，像是已经唱到了。
+            const isCur = li === visIdx && visIdx >= 0;
             el.classList.toggle('is-current', isCur);
             el.classList.toggle('is-near', d === 1 && !isCur);
             el.classList.toggle('is-far', d >= 3);
@@ -212,7 +229,7 @@
             // 只有当前行做逐词三态动画；其他行整行淡出即可（省性能）。
             // word.startTime 是相对本行起始的毫秒偏移（与常规列表 dataset.start 一致），
             // 所以先算 relativeTime = 当前播放毫秒 - 本行起始毫秒。
-            if (isCur && slot.words) {
+            if (isCur && slot.words && idx >= 0) {
                 const lineTime = (line && line.time) || 0;
                 slot.words.forEach((w, wi) => {
                     const we = slot.wordEls[wi];
