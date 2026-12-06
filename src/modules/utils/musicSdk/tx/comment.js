@@ -74,19 +74,34 @@ const emojis = {
 const songIdMap = new Map()
 const promises = new Map()
 
+// 与 tx/lyric.js 同口径的 songId/songmid 归一化（纯函数，便于回归测试）
+export const normalizeTxSongId = ({ songId, songmid }) => {
+  let numericId = null
+  if (songId !== undefined && songId !== null && songId !== '') {
+    const n = Number(songId)
+    if (Number.isSafeInteger(n) && n > 0) numericId = n
+  }
+  const effectiveMid = songmid || (typeof songId === 'string' && !/^\d+$/.test(songId) ? songId : '')
+  return { numericId, effectiveMid }
+}
+
 export default {
   _requestObj: null,
   _requestObj2: null,
   async getSongId({ songId, songmid }) {
-    if (songId) return songId
-    if (songIdMap.has(songmid)) return songIdMap.get(songmid)
-    if (promises.has(songmid)) return (await promises.get(songmid)).songId
-    const promise = getMusicInfo(songmid)
-    promises.set(promise)
-    const info = await promise
-    songIdMap.set(songmid, info.songId)
-    promises.delete(songmid)
-    return info.songId
+    const { numericId, effectiveMid } = normalizeTxSongId({ songId, songmid })
+    if (numericId !== null) return numericId
+    if (songIdMap.has(effectiveMid)) return songIdMap.get(effectiveMid)
+    if (promises.has(effectiveMid)) return (await promises.get(effectiveMid)).songId
+    const promise = getMusicInfo(effectiveMid)
+    promises.set(effectiveMid, promise)
+    try {
+      const info = await promise
+      songIdMap.set(effectiveMid, info.songId)
+      return info.songId
+    } finally {
+      promises.delete(effectiveMid)
+    }
   },
   async getComment(mInfo, page = 1, limit = 20) {
     if (this._requestObj) this._requestObj.cancelHttp()

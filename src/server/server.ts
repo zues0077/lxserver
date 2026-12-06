@@ -2143,7 +2143,9 @@ const normalizeSongInfo = (songInfo: any) => {
 
   // 3. 处理通用 ID 转换 (id -> songmid)
   if (!songInfo.songmid) {
-    if (meta.songId) {
+    if (meta.songmid) {
+      songInfo.songmid = meta.songmid
+    } else if (meta.songId) {
       songInfo.songmid = meta.songId
     } else if (songInfo.id) {
       const sourcePrefix = `${songInfo.source}_`
@@ -2170,10 +2172,10 @@ const normalizeSongInfo = (songInfo: any) => {
     case 'tx': // 腾讯
       if (!songInfo.strMediaMid && meta.strMediaMid) songInfo.strMediaMid = meta.strMediaMid
       if (!songInfo.albumMid && meta.albumMid) songInfo.albumMid = meta.albumMid
-      // 只有当 meta 中的 songId 是纯数字时才回填至 root.songId，否则保持 undefined 触发 SDK 自动获取
+      // 只有当 meta 中的 songId 是纯数字时才回填至 root.songId（保持数字类型），否则保持 undefined 触发 SDK 自动获取
       const metaSongId = String(meta.songId || '')
       if (/^\d+$/.test(metaSongId)) {
-        songInfo.songId = metaSongId
+        songInfo.songId = Number(metaSongId)
       }
       break
 
