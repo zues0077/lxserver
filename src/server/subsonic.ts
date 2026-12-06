@@ -5841,7 +5841,7 @@ class SubsonicHandler {
             musicInfo = { source: src, songmid: mid, id: mediaId, meta: { songId: mid } }
         }
         const source = musicInfo.source || ''
-        const songmid = String(musicInfo.songmid || musicInfo.meta?.songId || '')
+        const songmid = String(musicInfo.songmid || musicInfo.meta?.songmid || musicInfo.meta?.songId || '')
         if (!source || !songmid) return this.sendError(res, 0, 'Could not resolve media', format)
 
         let result: { url: string, quality: string } | null = null
@@ -6401,7 +6401,7 @@ class SubsonicHandler {
                         name: music.name,
                         singer: music.singer,
                         source,
-                        songmid: meta.songId || rawSongId,
+                        songmid: meta.songmid || rawSongId || meta.songId,
                     }
                     const picUrl = await Promise.race([
                         sdk.getPic(songInfo),

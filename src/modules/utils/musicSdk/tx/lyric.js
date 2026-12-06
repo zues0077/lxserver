@@ -4,6 +4,20 @@ import { decodeQrc } from './qrcDecode'
 
 const songIdMap = new Map()
 const promises = new Map()
+
+// 腾讯 songId/songmid 归一化（纯函数，便于回归测试）：
+// - 纯数字 songId 才是真正的数字 ID（返回 number）
+// - 字母数字 mid 可能被塞进 songId 字段，此时它才是有效 mid
+// - 优先用显式 songmid，其次用非纯数字的 songId 字符串当 mid
+export const normalizeTxSongId = ({ songId, songmid }) => {
+  let numericId = null
+  if (songId !== undefined && songId !== null && songId !== '') {
+    const n = Number(songId)
+    if (Number.isSafeInteger(n) && n > 0) numericId = n
+  }
+  const effectiveMid = songmid || (typeof songId === 'string' && !/^\d+$/.test(songId) ? songId : '')
+  return { numericId, effectiveMid }
+}
 export const decodeLyric = async(lrc, tlrc, rlrc) => ({
   lyric: await decodeQrc(lrc),
   tlyric: await decodeQrc(tlrc),
@@ -202,19 +216,20 @@ const parseTools = {
 export default {
   successCode: 0,
   async getSongId({ songId, songmid }) {
-    if (songId) return songId
-    if (songIdMap.has(songmid)) return songIdMap.get(songmid)
-    if (!songmid) throw new Error('QQ song MID unavailable')
-    if (promises.has(songmid)) return promises.get(songmid)
-    const promise = getMusicInfo(songmid).then(info => {
+    const { numericId, effectiveMid } = normalizeTxSongId({ songId, songmid })
+    if (numericId !== null) return numericId
+    if (songIdMap.has(effectiveMid)) return songIdMap.get(effectiveMid)
+    if (!effectiveMid) throw new Error('QQ song MID unavailable')
+    if (promises.has(effectiveMid)) return promises.get(effectiveMid)
+    const promise = getMusicInfo(effectiveMid).then(info => {
       if (!info?.songId) throw new Error('QQ song ID unavailable')
-      songIdMap.set(songmid, info.songId)
+      songIdMap.set(effectiveMid, info.songId)
       return info.songId
     })
-    promises.set(songmid, promise)
+    promises.set(effectiveMid, promise)
     try {
       return await promise
-    } finally { promises.delete(songmid) }
+    } finally { promises.delete(effectiveMid) }
   },
   async parseLyric(lrc, tlrc, rlrc) {
     const { lyric, tlyric, rlyric } = await decodeLyric(lrc, tlrc, rlrc)
