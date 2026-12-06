@@ -3555,6 +3555,39 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
 
 
     if (pathname.startsWith('/api/')) {
+      // Folia 桥接控制端点（AGPL 隔离线，仅 explore/folia-embed 分支）：给本机 Folia mod 轮询用。
+      // 目标模式来自数据目录下的 folia-control.json：{ "mode": "<内置模式id>", "seq": <递增整数> }。
+      // 文件不存在/不合法时回退 classic + seq 0。仅允许本机回环访问，免前端鉴权但绝不暴露到局域网。
+      if (pathname === '/api/folia/control' && req.method === 'GET') {
+        const remote = String(req.socket.remoteAddress || '')
+        const isLoopback = remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1'
+        if (!isLoopback) {
+          res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' })
+          res.end(JSON.stringify({ error: 'loopback only' }))
+          return
+        }
+        const BUILTIN_FOLIA_MODES = new Set([
+          'sonnet', 'tempera', 'lumiere', 'hanabi', 'machi', 'nebbia', 'metaphor',
+          'classic', 'cadenza', 'partita', 'fume', 'claddagh', 'monet', 'pendolo',
+          'cappella', 'diorama', 'still', 'tilt',
+        ])
+        let mode = 'classic'
+        let seq = 0
+        try {
+          const controlPath = path.join(global.lx.dataPath, 'folia-control.json')
+          if (fs.existsSync(controlPath)) {
+            const raw = JSON.parse(fs.readFileSync(controlPath, 'utf8'))
+            if (typeof raw?.mode === 'string' && BUILTIN_FOLIA_MODES.has(raw.mode)) mode = raw.mode
+            if (Number.isFinite(raw?.seq) && raw.seq >= 0) seq = Math.floor(raw.seq)
+          }
+        } catch (error) {
+          // 控制文件坏掉不影响端点：回退默认值，记一行日志便于排查。
+          accessLog.warn(`[folia-control] read failed: ${String(error)}`)
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
+        res.end(JSON.stringify({ mode, seq }))
+        return
+      }
 
 
       if (pathname === '/api/login' && req.method === 'POST') {
