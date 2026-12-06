@@ -2450,12 +2450,12 @@ window.performSearch = performSearch;
 
 /**
  * 搜索维度能力表：和后端实际实现保持一致。
- * singer/album：wy/tx/kg/kw/mg/kglite/soda 有实体；bili 语义不同（歌手=UP主、专辑=关键词视频合集）
+ * singer：wy/tx/kg/kw/mg/kglite/soda/bili/au 有实体（au 走 Audius /users/search）；album 维度 au 无专辑实体，不支持
  * playlist：只有网易云实现了 searchPlaylist，其余源一律 400 → 只留 wy 与聚合
  */
 const SEARCH_CAPABLE_SOURCES = {
-    song: ['all', 'wy', 'tx', 'kw', 'kg', 'mg', 'kglite', 'bili', 'soda'],
-    singer: ['wy', 'tx', 'kg', 'kw', 'mg', 'kglite', 'soda', 'bili', 'all'],
+    song: ['all', 'wy', 'tx', 'kw', 'kg', 'mg', 'kglite', 'bili', 'soda', 'au'],
+    singer: ['wy', 'tx', 'kg', 'kw', 'mg', 'kglite', 'soda', 'bili', 'au', 'all'],
     album: ['wy', 'tx', 'kg', 'kw', 'mg', 'kglite', 'soda', 'bili', 'all'],
     playlist: ['wy', 'all'],
 };
@@ -2489,7 +2489,7 @@ function handleSearchTypeChange() {
 window.handleSearchTypeChange = handleSearchTypeChange;
 
 // 聚合搜索的源列表：歌曲全支持；歌手/专辑维度 B站为空结果（无此实体）、其余各源按 type 分派
-const SOURCES = ['kw', 'kg', 'tx', 'wy', 'mg', 'kglite', 'soda', 'bili'];
+const SOURCES = ['kw', 'kg', 'tx', 'wy', 'mg', 'kglite', 'soda', 'bili', 'au'];
 
 /** 搜索「本地优先」开关：已下载/已缓存的歌排最前（纯前端偏好，存 localStorage） */
 function syncLocalFirstButton() {
@@ -3176,9 +3176,10 @@ function getSourceTag(source) {
         mg: 't-badge-pink border-pink-200 dark:border-pink-500/30',
         bili: 't-badge-pink border-pink-200 dark:border-pink-500/30',
         soda: 't-badge-green border-green-200 dark:border-emerald-500/30',
-        kglite: 't-badge-blue border-blue-200 dark:border-blue-500/30'
+        kglite: 't-badge-blue border-blue-200 dark:border-blue-500/30',
+        au: 't-badge-purple border-purple-200 dark:border-purple-500/30'
     };
-    const names = { kw: '酷我', kg: '酷狗', tx: 'QQ', wy: '网易', mg: '咪咕', bili: 'B站', soda: '汽水', kglite: '概念版' };
+    const names = { kw: '酷我', kg: '酷狗', tx: 'QQ', wy: '网易', mg: '咪咕', bili: 'B站', soda: '汽水', kglite: '概念版', au: 'Audius' };
     const color = colors[source] || 't-bg-main t-text-muted t-border-main';
     const name = names[source] || (source ? source.toUpperCase() : '未知');
     return `<span class="song-tag ${color}">${name}</span>`;
@@ -3274,7 +3275,7 @@ function renderAlbumResults(list) {
 
     container.innerHTML = '<div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3.5 md:gap-5 p-3 md:p-6"></div>';
     const grid = container.querySelector('div');
-    const sourceNames = { kw: '酷我', kg: '酷狗', tx: 'QQ', wy: '网易', mg: '咪咕', bili: 'B站', soda: '汽水', kglite: '概念版' };
+    const sourceNames = { kw: '酷我', kg: '酷狗', tx: 'QQ', wy: '网易', mg: '咪咕', bili: 'B站', soda: '汽水', kglite: '概念版', au: 'Audius' };
 
     list.forEach((item) => {
         const div = document.createElement('div');
@@ -3358,7 +3359,7 @@ window.searchBySinger = searchBySinger;
 //   ① 永远进不了歌手主页；② 还会沿用上一次的搜索类型（上一次搜专辑就变成「搜专辑」）。
 // 现在统一走这里：歌自带 artistId（B站的 meta.mid 就是 UP 主 mid）就直接进歌手页；
 // 没有 ID 就用该平台的歌手搜索按名字反查一次；还查不到才退化成「歌手」类型的搜索。
-const ARTIST_DETAIL_SOURCES = ['wy', 'tx', 'kw', 'kg', 'mg', 'kglite', 'soda', 'bili'];
+const ARTIST_DETAIL_SOURCES = ['wy', 'tx', 'kw', 'kg', 'mg', 'kglite', 'soda', 'bili', 'au'];
 const artistIdResolveCache = new Map();
 
 function normalizeArtistKey(name) {
@@ -4651,7 +4652,7 @@ function renderAlbumMiniBar(info) {
     const miniBar = document.getElementById('album-mini-bar');
     if (!miniBar || !info) return;
 
-    const sourceNames = { kw: '酷我音乐', kg: '酷狗音乐', tx: 'QQ音乐', wy: '网易云音乐', mg: '咪咕音乐', bili: 'Bilibili', soda: '汽水音乐' };
+    const sourceNames = { kw: '酷我音乐', kg: '酷狗音乐', tx: 'QQ音乐', wy: '网易云音乐', mg: '咪咕音乐', bili: 'Bilibili', soda: '汽水音乐', au: 'Audius' };
     const sourceLabel = sourceNames[info.source] || (info.source ? info.source.toUpperCase() : '网易云');
     const favorited = isAlbumFavorited(info.id, info.source);
     const searchResults = document.getElementById('search-results');
@@ -4739,7 +4740,7 @@ function renderAlbumDetailHeader(info) {
 
     window.currentAlbumInfo = info;
 
-    const sourceNames = { kw: '酷我音乐', kg: '酷狗音乐', tx: 'QQ音乐', wy: '网易云音乐', mg: '咪咕音乐', bili: 'Bilibili', soda: '汽水音乐' };
+    const sourceNames = { kw: '酷我音乐', kg: '酷狗音乐', tx: 'QQ音乐', wy: '网易云音乐', mg: '咪咕音乐', bili: 'Bilibili', soda: '汽水音乐', au: 'Audius' };
     const sourceLabel = sourceNames[info.source] || (info.source ? info.source.toUpperCase() : '网易云');
     const favorited = isAlbumFavorited(info.id, info.source);
 
@@ -6089,7 +6090,7 @@ function isSingerMatch(sourceSinger, targetSinger) {
  *   soda  ：汽水，有匿名明文通道，可按后台配置参与换源（版权曲只给 60 秒，所以排在常规平台之后）；
  *   kglite：酷狗概念版，纯账号源（没账号必然取不到链），只在账号可用时参与。
  */
-const EXTRA_SOURCE_PLATFORMS = new Set(['bili', 'soda', 'kglite']);
+const EXTRA_SOURCE_PLATFORMS = new Set(['bili', 'soda', 'kglite', 'au']);
 
 /** 常规轮换：五个公共平台互相换（真正意义上的「跨平台换源」） */
 const PRIMARY_SOURCE_ORDER = ['wy', 'tx', 'kw', 'kg', 'mg'];
@@ -6099,7 +6100,7 @@ const PRIMARY_SOURCE_ORDER = ['wy', 'tx', 'kw', 'kg', 'mg'];
  * 必须显式写死 —— 以前靠 Promise.all 的返回顺序 + Array.sort 的稳定性「碰巧」得到，
  * 换个并发或排序实现顺序就变了。
  */
-const SOURCE_RANK = { wy: 1, tx: 2, kw: 3, kg: 4, mg: 5, soda: 6, kglite: 7, bili: 8 };
+const SOURCE_RANK = { wy: 1, tx: 2, kw: 3, kg: 4, mg: 5, soda: 6, kglite: 7, bili: 8, au: 9 };
 
 /**
  * 会员平台加权分。取 4 是刻意的：
@@ -6763,7 +6764,7 @@ function timeToSeconds(timeStr) {
  * 辅助：获取源名称
  */
 function getSourceName(source) {
-    const names = { kw: '酷我', kg: '酷狗', tx: 'QQ', wy: '网易', mg: '咪咕', bili: 'B站', soda: '汽水', kglite: '酷狗概念版' };
+    const names = { kw: '酷我', kg: '酷狗', tx: 'QQ', wy: '网易', mg: '咪咕', bili: 'B站', soda: '汽水', kglite: '酷狗概念版', au: 'Audius' };
     return names[source] || source.toUpperCase();
 }
 
@@ -15873,8 +15874,8 @@ function resolveSourceOwner(sourceId) {
 }
 
 // 自定义源在 lxserver 里只负责「取链」：搜索、歌词、封面都由服务端内置实现提供。
-// 服务端会真正调用取链的平台：五大平台（wy/tx/kw/kg/mg）+ 汽水/B站
-// （脚本声明的 qs/qishui/soda…、bili/bilibili… 都算，服务端按别名归一后走脚本通道，
+// 服务端会真正调用取链的平台：五大平台（wy/tx/kw/kg/mg）+ 汽水/B站/Audius
+// （脚本声明的 qs/qishui/soda…、bili/bilibili…、au/audius… 都算，服务端按别名归一后走脚本通道，
 // 脚本不可用时由服务端通道兜底）——这些平台在脚本里渲染成与五大平台完全一致的开关。
 // 其余 key（kuaishou/youtube/xmly…）服务端没有入口，永远不会被调用，
 // 统一标成「未接入」，免得用户把「脚本声明」当成「能用」。
@@ -15882,6 +15883,7 @@ const CUSTOM_SOURCE_NATIVE_PLATFORMS = new Set([
     'wy', 'tx', 'kw', 'kg', 'mg',
     'soda', 'qs', 'qishui', 'qsmusic',
     'bili', 'bilibili', 'bilivideo',
+    'au', 'audius',
 ]);
 
 function describeCustomSourcePlatform(key) {
@@ -16390,7 +16392,9 @@ async function renderCustomSources() {
                     'qsmusic': { name: '汽水', color: 't-badge-cyan' },
                     'bili': { name: 'B站', color: 't-badge-pink' },
                     'bilibili': { name: 'B站', color: 't-badge-pink' },
-                    'bilivideo': { name: 'B站', color: 't-badge-pink' }
+                    'bilivideo': { name: 'B站', color: 't-badge-pink' },
+                    'au': { name: 'Audius', color: 't-badge-purple' },
+                    'audius': { name: 'Audius', color: 't-badge-purple' }
                 };
 
                 supportedBadges = `<div class="flex flex-wrap gap-1 md:gap-1.5 mt-1.5 md:mt-2">
@@ -17775,7 +17779,9 @@ function openEditSourceModal(sourceId) {
         'qsmusic': { name: '汽水音乐', icon: 'fas fa-tint', color: 'text-cyan-500 bg-cyan-50 dark:bg-cyan-900/30' },
         'bili': { name: 'Bilibili', icon: 'fas fa-tv', color: 'text-pink-500 bg-pink-50 dark:bg-pink-900/30' },
         'bilibili': { name: 'Bilibili', icon: 'fas fa-tv', color: 'text-pink-500 bg-pink-50 dark:bg-pink-900/30' },
-        'bilivideo': { name: 'Bilibili', icon: 'fas fa-tv', color: 'text-pink-500 bg-pink-50 dark:bg-pink-900/30' }
+        'bilivideo': { name: 'Bilibili', icon: 'fas fa-tv', color: 'text-pink-500 bg-pink-50 dark:bg-pink-900/30' },
+        'au': { name: 'Audius', icon: 'fas fa-compact-disc', color: 'text-purple-500 bg-purple-50 dark:bg-purple-900/30' },
+        'audius': { name: 'Audius', icon: 'fas fa-compact-disc', color: 'text-purple-500 bg-purple-50 dark:bg-purple-900/30' }
     };
 
     const supportedSources = Array.isArray(source.supportedSources) ? source.supportedSources : [];

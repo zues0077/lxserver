@@ -759,10 +759,10 @@ window.LocalMusicManager = {
         }
         const LABEL = {
             wy: '网易', tx: '腾讯', kg: '酷狗', kw: '酷我', mg: '咪咕',
-            kglite: '酷狗概念版', bili: 'B站', soda: '汽水', qsvip: '汽水',
+            kglite: '酷狗概念版', bili: 'B站', soda: '汽水', qsvip: '汽水', au: 'Audius',
             local: '本地', unknown: '未知',
         };
-        const preferred = ['wy', 'tx', 'kg', 'kw', 'mg', 'kglite', 'bili', 'soda', 'qsvip'];
+        const preferred = ['wy', 'tx', 'kg', 'kw', 'mg', 'kglite', 'bili', 'soda', 'qsvip', 'au'];
         const known = preferred.filter(s => sources.has(s));
         const rest = [...sources].filter(s => !preferred.includes(s)).sort();
         const list = [...known, ...rest];

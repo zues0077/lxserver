@@ -6,10 +6,10 @@
  * （wy/tx/kw/kg/mg），bilibili / 汽水 / 概念版（kglite）虽有现成的
  * `searchSongs`，却没接进聚合循环——`source=all` 实际只搜到 5 源。
  *
- * 这里把「非 musicSdk 的三家」抽成一个统一入口：
- *   1. `EXTRA_SEARCH_SOURCES` / `ALL_AGGREGATE_SOURCES` —— 8 源清单；
+ * 这里把「非 musicSdk 的四家」抽成一个统一入口：
+ *   1. `EXTRA_SEARCH_SOURCES` / `ALL_AGGREGATE_SOURCES` —— 9 源清单；
  *   2. `searchExtraSource(source, kw, page, pageSize)` —— 路由到对应 searchSongs；
- *   3. `adaptExtraSearchItem(raw, source)` —— 把三家返回结构补齐 / 统一成
+ *   3. `adaptExtraSearchItem(raw, source)` —— 把四家返回结构补齐 / 统一成
  *      `LX.Music.MusicInfo` 期望的字段，避免改动五行 musicSdk 的既有映射。
  *
  * 设计要点：
@@ -29,14 +29,15 @@
 import { searchSongs as biliSearchSongs } from '@/server/extraSources/bilibili'
 import { searchSongs as sodaSearchSongs } from '@/server/extraSources/soda'
 import { searchSongs as kgliteSearchSongs } from '@/server/musicAccount/resolvers/kglite'
+import { searchSongs as auSearchSongs } from '@/server/extraSources/audius'
 
 /** musicSdk 的五个官方源（取链走官方 SDK）。 */
 export const MUSIC_SDK_SOURCES = ['wy', 'tx', 'kw', 'kg', 'mg'] as const
 
-/** 走各自 searchSongs 的三家服务端源。 */
-export const EXTRA_SEARCH_SOURCES = ['bili', 'soda', 'kglite'] as const
+/** 走各自 searchSongs 的四家服务端源。 */
+export const EXTRA_SEARCH_SOURCES = ['bili', 'soda', 'kglite', 'au'] as const
 
-/** 八平台聚合的完整清单（source=all / all: 前缀展开用）。 */
+/** 九平台聚合的完整清单（source=all / all: 前缀展开用）。 */
 export const ALL_AGGREGATE_SOURCES = [...MUSIC_SDK_SOURCES, ...EXTRA_SEARCH_SOURCES] as const
 
 /** 概念版/汽水/bili 都能给的「可用音质」占位（搜索阶段没有真 URL，播放时再解析）。 */
@@ -74,6 +75,7 @@ export async function searchExtraSource(
   if (source === 'bili') return biliSearchSongs(keyword, page, pageSize)
   if (source === 'soda') return sodaSearchSongs(keyword, page, pageSize)
   if (source === 'kglite') return kgliteSearchSongs(keyword, page, pageSize) // 匿名也能搜
+  if (source === 'au') return auSearchSongs(keyword, page, pageSize) // Audius 公开搜索
   return { list: [] }
 }
 

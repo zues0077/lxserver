@@ -2566,7 +2566,7 @@ const AUTO_SOURCE_ORDER = ['wy', 'tx', 'kw', 'kg', 'mg']
  * 换源候选排序的兜底平台序（与前端 SOURCE_RANK 保持一致）。
  * 分数/会员加权都相同时按它走，保证结果可复现，不依赖 Array.sort 的稳定性。
  */
-const SOURCE_RANK: Record<string, number> = { wy: 1, tx: 2, kw: 3, kg: 4, mg: 5, soda: 6, kglite: 7, bili: 8 }
+const SOURCE_RANK: Record<string, number> = { wy: 1, tx: 2, kw: 3, kg: 4, mg: 5, soda: 6, kglite: 7, bili: 8, au: 9 }
 /** 会员平台加权：压得过「时长差 3 秒」，压不过「完全同名 vs 仅包含」的 10 分差 */
 const MEMBER_BONUS = 4
 /** 版本词：normalizeSongMatchText 会删括号，Live/伴奏会被当成「完全同名」，这里单独降级 */
@@ -9134,7 +9134,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         if (typeof musicSdk[source]?.extendDetail?.getArtistSongs !== 'function') {
           // 额外音源（汽水真实艺人 / B站 UP 主）；kglite 与酷狗同 ID 体系，转调 kg 的实现
           const detailSource = source === 'kglite' ? 'kg' : source
-          const useExtra = extraSources.isExtraSource(source) && (source === 'soda' || source === 'bili')
+          const useExtra = extraSources.isExtraSource(source) && (source === 'soda' || source === 'bili' || source === 'au')
           if (!useExtra && typeof musicSdk[detailSource]?.extendDetail?.getArtistSongs !== 'function') {
             res.writeHead(400, { 'Content-Type': 'application/json' })
             res.end(JSON.stringify({ success: false, error: `音源 ${source} 暂不支持歌手歌曲列表` }))

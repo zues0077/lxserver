@@ -58,18 +58,33 @@ const sodaRaw = {
   meta: { trackId: '1234567890' },
 }
 
-test('八源清单 = 五行 SDK 源 + 三家服务端源，共 8 个', () => {
-  assert.equal(ALL_AGGREGATE_SOURCES.length, 8)
+const auRaw = {
+  source: 'au',
+  id: 'QJpGKw',
+  songmid: 'QJpGKw',
+  name: 'YAN MI - HELLO',
+  singer: 'YAN MI',
+  albumName: '',
+  albumId: '',
+  interval: '03:12',
+  img: 'http://x/au.jpg',
+  types: [{ type: '128k' }, { type: '320k' }],
+  _types: {},
+  meta: { trackId: 'QJpGKw', handle: 'yanmi' },
+}
+
+test('九源清单 = 五行 SDK 源 + 四家服务端源，共 9 个', () => {
+  assert.equal(ALL_AGGREGATE_SOURCES.length, 9)
   assert.deepEqual(
     [...ALL_AGGREGATE_SOURCES].sort(),
     [...MUSIC_SDK_SOURCES, ...EXTRA_SEARCH_SOURCES].sort(),
   )
-  for (const s of ['wy', 'tx', 'kw', 'kg', 'mg', 'bili', 'soda', 'kglite']) {
+  for (const s of ['wy', 'tx', 'kw', 'kg', 'mg', 'bili', 'soda', 'kglite', 'au']) {
     assert.ok(ALL_AGGREGATE_SOURCES.includes(s as any), `应包含 ${s}`)
   }
 })
 
-test('isExtraSearchSource 只对 bili/soda/kglite 为真', () => {
+test('isExtraSearchSource 只对 bili/soda/kglite/au 为真', () => {
   for (const s of EXTRA_SEARCH_SOURCES) assert.ok(isExtraSearchSource(s))
   for (const s of MUSIC_SDK_SOURCES) assert.ok(!isExtraSearchSource(s))
 })
@@ -111,6 +126,15 @@ test('soda 归一化：保留 types / albumName / meta.trackId', () => {
   assert.equal(item.meta.trackId, '1234567890', 'meta.trackId 必须保留')
 })
 
+test('au 归一化：保留 types / albumName / meta.trackId + handle', () => {
+  const item = adaptExtraSearchItem(auRaw, 'au')
+  assert.equal(item.interval, '03:12')
+  assert.equal(item.albumName, '')
+  assert.deepEqual(item.types, [{ type: '128k' }, { type: '320k' }])
+  assert.equal(item.meta.trackId, 'QJpGKw', 'meta.trackId 必须保留')
+  assert.equal(item.meta.handle, 'yanmi')
+})
+
 test('musicSdk 五源不进 adapt（返回原对象，零变更）', () => {
   const wyRaw = {
     songmid: 'wymid',
@@ -126,15 +150,16 @@ test('musicSdk 五源不进 adapt（返回原对象，零变更）', () => {
   assert.equal(item, wyRaw, '非 extra 源应原样返回同一引用')
 })
 
-test('makeAggregateSongId 对八源各生成稳定且唯一的聚合 id', () => {
+test('makeAggregateSongId 对九源各生成稳定且唯一的聚合 id', () => {
   const songmid = 'sameMid'
   const ids = ALL_AGGREGATE_SOURCES.map((s) => makeAggregateSongId(s, songmid))
-  // 唯一：八源同 songmid 不得撞 id
-  assert.equal(new Set(ids).size, 8, '八源同 songmid 必须各不相同的 id')
+  // 唯一：九源同 songmid 不得撞 id
+  assert.equal(new Set(ids).size, 9, '九源同 songmid 必须各不相同的 id')
   // kglite 的聚合 id 必须和搜索返回项自带的 id 形态一致
   assert.equal(makeAggregateSongId('kglite', 'abc123'), 'kglite_abc123')
   assert.equal(makeAggregateSongId('bili', 'BV1xx'), 'bili_BV1xx')
   assert.equal(makeAggregateSongId('soda', '1234567890'), 'soda_1234567890')
+  assert.equal(makeAggregateSongId('au', 'QJpGKw'), 'au_QJpGKw')
 })
 
 test('searchExtraSource 对未知源返回空 list 且不抛（不触发网络）', async () => {

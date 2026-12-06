@@ -1,0 +1,220 @@
+/**
+ * Audius 音频源（LX source id：au）
+ *
+ * 第 9 个内置音源平台，定位与 bili 同级（匿名可用的公开平台）。
+ * 与 doujs 脚本里的 audius provider 分工：
+ *   - doujs 的 au provider 只有取链（getMusicUrl），没有搜索；
+ *   - 这里自建搜索/取链/封面/歌手，走 Audius 公开 REST API，匿名带 app_name 即可。
+ *
+ * 实测结论（2026-12-06，api.audius.co 200）：
+ *   - 搜索：/v1/tracks/search?query=&app_name= 匿名可用；
+ *   - 取链：/v1/tracks/{id} 校验 is_streamable，通过后返回 /v1/tracks/{id}/stream，
+ *     播放器跟随 302 到 creatornode CDN 得 206 audio/mpeg（见 doujs audiusGetUrl）。
+ *   - 封面：artwork 自带 150x150 / 480x480 / 1000x1000；
+ *   - 歌手：/v1/users/search、/v1/users/{id}、/v1/users/{id}/tracks。
+ *   - 无歌词接口：getLyric 交回 null，上层照常跳过（同 bili 部分场景）。
+ *
+ * 用户注册的 Audius 账号仅备用：本实现不接登录态（无个人歌单/收藏/上传）。
+ * 平台特性：曲库偏欧美独立/电子音乐，中文曲多为翻唱/remix，能播但正版覆盖有限。
+ */
+
+import { request } from '../musicAccount/http'
+
+const API_BASE = 'https://api.audius.co/v1'
+const APP_NAME = 'LxSource'
+const SEARCH_TIMEOUT = 15000
+const URL_TIMEOUT = 12000
+
+/** 曲目 id 形态：Audius 是短串（如 QJpGKw），带 au_ 聚合前缀时先剥掉 */
+export function normalizeTrackId(input: any): string {
+  const raw =
+    input?.songmid ?? input?.id ?? input?.meta?.trackId ??
+    (typeof input === 'string' ? input : '')
+  return String(raw || '').replace(/^au_/, '').trim()
+}
+
+function secToInterval(sec: number): string {
+  const s = Math.max(0, Math.round(Number(sec) || 0))
+  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`
+}
+
+function pickCover(artwork: any): string {
+  if (!artwork || typeof artwork !== 'object') return ''
+  return String(artwork['480x480'] || artwork['150x150'] || artwork['1000x1000'] || '')
+}
+
+/**
+ * 搜索曲目。匿名，返回结构对齐 extraSources 约定。
+ */
+export async function searchSongs(keyword: string, page = 1, pageSize = 20): Promise<{
+  list: any[]
+  total: number
+  allPage: number
+}> {
+  const params = new URLSearchParams({
+    query: String(keyword || ''),
+    app_name: APP_NAME,
+    limit: String(Math.max(1, Math.min(100, pageSize))),
+    offset: String(Math.max(0, (page - 1) * pageSize)),
+  })
+  const resp = await request<any>(`${API_BASE}/tracks/search?${params.toString()}`, {
+    timeout: SEARCH_TIMEOUT,
+  })
+  if (resp.statusCode !== 200) {
+    throw new Error(`Audius 搜索失败（HTTP ${resp.statusCode}）`)
+  }
+  const rawList: any[] = Array.isArray(resp.body?.data) ? resp.body.data : []
+  const list = rawList
+    .filter(t => t && t.id && t.is_streamable !== false)
+    .map(t => {
+      const id = String(t.id)
+      const user = t.user || {}
+      const artistName = String(user.name || '').trim()
+      const artistId = String(user.id || '').trim()
+      return {
+        source: 'au',
+        id,
+        songmid: id,
+        name: String(t.title || id),
+        singer: artistName,
+        albumName: '',
+        albumId: '',
+        interval: secToInterval(Number(t.duration) || 0),
+        img: pickCover(t.artwork),
+        types: [{ type: '128k' }, { type: '320k' }],
+        _types: {},
+        typeUrl: {},
+        artistId: artistId || undefined,
+        artistName: artistName || undefined,
+        singerId: artistId || undefined,
+        meta: {
+          trackId: id,
+          handle: String(user.handle || ''),
+        },
+      }
+    })
+  // Audius 搜索不返回总数/页数；用「本页条数 + 是否满页」给一个够用的近似值，
+  // 让上层分页逻辑（searchAll 翻页）能正常工作。
+  return {
+    list,
+    total: rawList.length,
+    allPage: rawList.length >= pageSize ? page + 1 : page,
+  }
+}
+
+export interface AudiusStream {
+  url: string
+  quality: string
+  via: string
+  ext?: string
+}
+
+/**
+ * 取音频直链。
+ * 校验 is_streamable 后返回 /stream 链（播放器跟随 302 到 CDN）；
+ * 请求头带 range 时 CDN 返回 206，实测整曲可下载。
+ */
+export async function getAudioUrl(songInfo: any, quality = '128k', _cookie = ''): Promise<AudiusStream> {
+  const id = normalizeTrackId(songInfo)
+  if (!id) throw new Error('Audius 缺少曲目 id，无法取链')
+
+  const meta = await request<any>(`${API_BASE}/tracks/${encodeURIComponent(id)}?app_name=${APP_NAME}`, {
+    timeout: URL_TIMEOUT,
+  })
+  if (meta.statusCode !== 200 || !meta.body?.data) {
+    throw new Error(`Audius 曲目不存在（HTTP ${meta.statusCode}，${id}）`)
+  }
+  const track = meta.body.data
+  if (track.id !== id) throw new Error(`Audius 曲目 id 不匹配（${id}）`)
+  if (track.is_streamable !== true) {
+    throw new Error(`Audius 曲目不可流式（${id}）`)
+  }
+  const q = quality === '320k' ? '320k' : '128k'
+  return {
+    url: `${API_BASE}/tracks/${encodeURIComponent(id)}/stream?app_name=${APP_NAME}`,
+    quality: q,
+    via: 'audius-public',
+    ext: 'mp3',
+  }
+}
+
+/** 搜索歌手（Audius 有真实艺人实体） */
+export async function searchUsers(keyword: string, page = 1, pageSize = 20): Promise<{
+  list: any[]
+  total: number
+  allPage: number
+}> {
+  const params = new URLSearchParams({
+    query: String(keyword || ''),
+    app_name: APP_NAME,
+    limit: String(Math.max(1, Math.min(100, pageSize))),
+    offset: String(Math.max(0, (page - 1) * pageSize)),
+  })
+  const resp = await request<any>(`${API_BASE}/users/search?${params.toString()}`, { timeout: SEARCH_TIMEOUT })
+  if (resp.statusCode !== 200) throw new Error(`Audius 歌手搜索失败（HTTP ${resp.statusCode}）`)
+  const raw: any[] = Array.isArray(resp.body?.data) ? resp.body.data : []
+  const list = raw.filter(u => u && u.id).map(u => ({
+    source: 'au',
+    id: String(u.id),
+    name: String(u.name || u.handle || u.id),
+    avatar: String(u.profile_picture?.['150x150'] || u.profile_picture?.['480x480'] || ''),
+    desc: String(u.bio || ''),
+    meta: { handle: String(u.handle || ''), userId: String(u.id) },
+  }))
+  return { list, total: raw.length, allPage: raw.length >= pageSize ? page + 1 : page }
+}
+
+/** 歌手详情 */
+export async function getUserCard(userId: string): Promise<any> {
+  const id = String(userId || '').replace(/^au_/, '').trim()
+  if (!id) throw new Error('Audius 歌手 id 为空')
+  const resp = await request<any>(`${API_BASE}/users/${encodeURIComponent(id)}?app_name=${APP_NAME}`, {
+    timeout: URL_TIMEOUT,
+  })
+  if (resp.statusCode !== 200 || !resp.body?.data) throw new Error(`Audius 歌手不存在（${id}）`)
+  const u = resp.body.data
+  return {
+    source: 'au',
+    id: String(u.id),
+    name: String(u.name || u.handle || u.id),
+    avatar: String(u.profile_picture?.['480x480'] || u.profile_picture?.['150x150'] || ''),
+    desc: String(u.bio || ''),
+    meta: { handle: String(u.handle || ''), userId: String(u.id) },
+  }
+}
+
+/** 歌手热门歌曲（Audius /users/{id}/tracks） */
+export async function getUserTracks(userId: string, page = 1, pageSize = 50): Promise<{ list: any[]; total: number }> {
+  const id = String(userId || '').replace(/^au_/, '').trim()
+  if (!id) return { list: [], total: 0 }
+  const params = new URLSearchParams({
+    app_name: APP_NAME,
+    limit: String(Math.max(1, Math.min(100, pageSize))),
+    offset: String(Math.max(0, (page - 1) * pageSize)),
+  })
+  const resp = await request<any>(`${API_BASE}/users/${encodeURIComponent(id)}/tracks?${params.toString()}`, {
+    timeout: SEARCH_TIMEOUT,
+  })
+  if (resp.statusCode !== 200) return { list: [], total: 0 }
+  const raw: any[] = Array.isArray(resp.body?.data) ? resp.body.data : []
+  const list = raw.filter(t => t && t.id && t.is_streamable !== false).map(t => ({
+    source: 'au',
+    id: String(t.id),
+    songmid: String(t.id),
+    name: String(t.title || t.id),
+    singer: String(t.user?.name || ''),
+    albumName: '',
+    albumId: '',
+    interval: secToInterval(Number(t.duration) || 0),
+    img: pickCover(t.artwork),
+    types: [{ type: '128k' }, { type: '320k' }],
+    _types: {},
+    meta: { trackId: String(t.id), handle: String(t.user?.handle || '') },
+  }))
+  return { list, total: raw.length }
+}
+
+/** 曲目 id 合法性（Audius 短串，6~12 位字母数字） */
+export function isAudiusId(id: string): boolean {
+  return /^[0-9A-Za-z]{4,16}$/.test(String(id || '').trim())
+}

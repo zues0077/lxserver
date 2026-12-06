@@ -18,11 +18,12 @@
 
 import * as bilibili from './bilibili'
 import * as soda from './soda'
+import * as audius from './audius'
 import * as store from '../musicAccount/store'
 import { isUserAllowed } from '../musicAccount/permission'
 import { isEnabled as accountEnabled } from '../musicAccount'
 
-export type ExtraSourceId = 'bili' | 'soda'
+export type ExtraSourceId = 'bili' | 'soda' | 'au'
 
 /**
  * 脚本生态里的平台 key 别名归一。
@@ -33,6 +34,7 @@ export type ExtraSourceId = 'bili' | 'soda'
 const SOURCE_ALIASES: Record<string, ExtraSourceId> = {
   soda: 'soda', qs: 'soda', qishui: 'soda', qsmusic: 'soda',
   bili: 'bili', bilibili: 'bili', bilivideo: 'bili',
+  au: 'au', audius: 'au',
 }
 
 export function normalizeExtraSourceId(source: string): ExtraSourceId | null {
@@ -58,6 +60,8 @@ const SEARCHERS: Record<string, (keyword: string, page: number, pageSize: number
   // 汽水 2026-11-22 起 Android 搜索被判空；2026-11-23 起改走 PC Web（匿名可用）。
   // 搜索不再依赖账号 Cookie，匿名兜底这一档传空也没有行为差异。
   soda: (keyword, page, pageSize, cookie) => soda.searchSongs(keyword, page, pageSize, cookie),
+  // Audius 公开搜索，匿名带 app_name 即可（第 9 平台）
+  au: (keyword, page, pageSize) => audius.searchSongs(keyword, page, pageSize),
 }
 
 /**
@@ -120,6 +124,7 @@ export function clearSearchCache(): void {
 const RESOLVERS: Record<string, (songInfo: any, quality: string, cookie: string, username?: string) => Promise<{ url: string; quality: string; via: string; ext?: string }>> = {
   bili: bilibili.getAudioUrl,
   soda: soda.getAudioUrl,
+  au: audius.getAudioUrl,
 }
 
 /** 评论：目前只有 B站有可用的公开接口（musicSdk 里没有 bili，所以走这里分发） */
@@ -145,6 +150,7 @@ export async function getComments(
 const DISPLAY_NAME: Record<string, string> = {
   bili: 'Bilibili',
   soda: '汽水音乐',
+  au: 'Audius',
 }
 
 /** 该 source 是否由本模块接管（接受脚本生态的别名写法：qs / qishui / bilibili…） */
@@ -198,6 +204,10 @@ export async function searchSingers(source: string, keyword: string, page = 1, p
     return cachedSearch(searchCacheKey('bili', 'singer', keyword, page, pageSize, ''), () =>
       bilibili.searchUsers(keyword, page, pageSize))
   }
+  if (id === 'au') {
+    return cachedSearch(searchCacheKey('au', 'singer', keyword, page, pageSize, ''), () =>
+      audius.searchUsers(keyword, page, pageSize))
+  }
   return unsupported(source, '歌手搜索')
 }
 
@@ -217,6 +227,7 @@ export async function searchAlbums(source: string, keyword: string, page = 1, pa
 export async function getArtistDetail(source: string, artistId: string) {
   if (source === 'soda') return soda.getArtistDetail(artistId, readCookie('soda'))
   if (source === 'bili') return bilibili.getUserCard(artistId)
+  if (source === 'au') return audius.getUserCard(artistId)
   return unsupported(source, '歌手详情')
 }
 
@@ -227,6 +238,7 @@ export async function getArtistDetail(source: string, artistId: string) {
 export async function getArtistSongs(source: string, artistId: string, page = 1, pageSize = 50, name = '') {
   if (source === 'soda') return soda.getArtistSongs(artistId, page, pageSize, readCookie('soda'))
   if (source === 'bili') return bilibili.getUserVideos(artistId, name, page, pageSize)
+  if (source === 'au') return audius.getUserTracks(artistId, page, pageSize)
   return unsupported(source, '歌手歌曲列表')
 }
 
