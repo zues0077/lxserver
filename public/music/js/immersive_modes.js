@@ -35,7 +35,11 @@
 
     function getModeId() {
         const v = window.settings && window.settings.immersiveVisual;
-        return MODES[v] ? v : DEFAULT;
+        if (MODES[v]) return v;
+        // 旧模式下线后的迁移：商籁/绘光/心象已合并为 minimal，选中过的老用户落到 minimal
+        // 而不是静默退回 flow，免得设置像「被清空」。
+        if (v === 'sonnet' || v === 'lumiere' || v === 'cadenza') return 'minimal';
+        return DEFAULT;
     }
     function getMode() { return MODES[getModeId()] || MODES[DEFAULT]; }
     function rows(narrow) {
