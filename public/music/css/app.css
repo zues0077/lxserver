@@ -1433,7 +1433,7 @@ aside {
     animation: im-line-breathe 7s ease-in-out infinite;
     /* 真频谱联动：低频+beat 让当前行轻微呼吸（独立 scale 属性，与 transform/呼吸动画叠加不冲突）。
        var 带 0 默认值：无频谱/手机假律动/beat=false 时退化为 scale(1)，观感与改动前一致。 */
-    scale: calc(1 + var(--im-bass, 0) * 0.03 + var(--im-beat, 0) * 0.02);
+    scale: calc(1 + var(--im-bass, 0) * 0.03 + var(--im-beat, 0) * 0.02 + var(--im-chorus, 0) * 0.04);
 }
 
 .im-line.is-far { opacity: calc(0.26 - (var(--im-level) - 3) * 0.07); }
@@ -1506,11 +1506,13 @@ aside {
     scale: calc(var(--ws) * 1.55);
     opacity: 1;
 }
-/* 真频谱联动：人声频段叠进光晕强度（var 默认 0，无频谱时仍为 0.85+0.15*pulse）。 */
-.im-word[data-state="active"] .im-word-glow { opacity: calc(0.75 + 0.2 * var(--im-pulse, 0) + 0.15 * var(--im-vocal, 0)); }
+/* 真频谱联动 + 副歌增强：人声频段、光晕脉冲、副歌开关共同决定光晕强度 */
+.im-word[data-state="active"] .im-word-glow { opacity: calc(0.75 + 0.2 * var(--im-pulse, 0) + 0.15 * var(--im-vocal, 0) + 0.12 * var(--im-chorus, 0)); }
 .im-word[data-state="active"] .im-word-body {
     filter: blur(0);
-    color: color-mix(in srgb, var(--im-accent, #fbbf24) 45%, #fff);
+    color: color-mix(in srgb, var(--im-accent, #fbbf24) calc(45% + var(--im-chorus, 0) * 25%), #fff);
+    /* 副歌额外辉光（只进 text-shadow，不碰位移） */
+    text-shadow: 0 0 calc(var(--im-chorus, 0) * 18px) color-mix(in srgb, var(--im-accent, #fbbf24) 60%, transparent);
 }
 
 /* 逐字扫光：仅对逐字歌词(im-char)生效，按 --word-progress 在字内从左到右填充高亮色。
@@ -1660,6 +1662,9 @@ aside {
     .im-mode-fume .im-line.is-current { scale: 1 !important; opacity: 1 !important; }
     /* 逐字扫光压制：减少动画偏好下取消渐变扫光，退回纯色 */
     .im-word.im-char .im-word-body { background: none !important; -webkit-text-fill-color: currentColor !important; }
+    /* 副歌压制：取消副歌辉光/额外光晕（scale 已由上面的 scale:1 覆盖） */
+    .im-word[data-state="active"] .im-word-body { text-shadow: none !important; }
+    .im-word[data-state="active"] .im-word-glow { opacity: 0.85 !important; }
 }
 
 

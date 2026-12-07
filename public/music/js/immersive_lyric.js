@@ -40,6 +40,7 @@
     let raf = null;
     let lastLinesRef = null;
     let lastSongKey = '';
+    let chorusSet = new Set(); // 当前歌曲的副歌行索引集合（换歌时重算）
     let lineEls = [];
     let accent = '#fbbf24';
     let lastBeatWrite = 0;   // CSS 变量写入节流（~33ms）
@@ -187,6 +188,10 @@
         if (lines !== lastLinesRef || sk !== lastSongKey) {
             lastLinesRef = lines;
             lastSongKey = sk;
+            // 副歌检测：纯文本连续重复块，换歌时重算一次（切歌天然重置）
+            const chorus = window.__immersiveChorus;
+            chorusSet = (chorus && typeof chorus.detectChorusLines === 'function')
+                ? chorus.detectChorusLines(lines) : new Set();
             readAccent();
             buildStage();
         }
@@ -229,6 +234,10 @@
             el.classList.toggle('is-current', isCur);
             el.classList.toggle('is-near', d === 1 && !isCur);
             el.classList.toggle('is-far', d >= 3);
+            // 副歌行标记：只加 class + 行级开关，视觉增强全在 CSS（守逐字零位移铁律）
+            const isChorus = li >= 0 && chorusSet.has(li);
+            el.classList.toggle('is-chorus', isChorus);
+            el.style.setProperty('--im-chorus', isChorus ? '1' : '0');
             el.style.setProperty('--im-level', String(Math.min(d, 4)));
 
             // 只有当前行做逐词三态动画；其他行整行淡出即可（省性能）。
