@@ -1431,6 +1431,9 @@ aside {
     font-weight: 900;
     z-index: 2;
     animation: im-line-breathe 7s ease-in-out infinite;
+    /* 真频谱联动：低频+beat 让当前行轻微呼吸（独立 scale 属性，与 transform/呼吸动画叠加不冲突）。
+       var 带 0 默认值：无频谱/手机假律动/beat=false 时退化为 scale(1)，观感与改动前一致。 */
+    scale: calc(1 + var(--im-bass, 0) * 0.03 + var(--im-beat, 0) * 0.02 + var(--im-chorus, 0) * 0.04);
 }
 
 .im-line.is-far { opacity: calc(0.26 - (var(--im-level) - 3) * 0.07); }
@@ -1503,10 +1506,27 @@ aside {
     scale: calc(var(--ws) * 1.55);
     opacity: 1;
 }
-.im-word[data-state="active"] .im-word-glow { opacity: calc(0.85 + 0.15 * var(--im-pulse, 0)); }
+/* 真频谱联动 + 副歌增强：人声频段、光晕脉冲、副歌开关共同决定光晕强度 */
+.im-word[data-state="active"] .im-word-glow { opacity: calc(0.75 + 0.2 * var(--im-pulse, 0) + 0.15 * var(--im-vocal, 0) + 0.12 * var(--im-chorus, 0)); }
 .im-word[data-state="active"] .im-word-body {
     filter: blur(0);
-    color: color-mix(in srgb, var(--im-accent, #fbbf24) 45%, #fff);
+    color: color-mix(in srgb, var(--im-accent, #fbbf24) calc(45% + var(--im-chorus, 0) * 25%), #fff);
+    /* 副歌额外辉光（只进 text-shadow，不碰位移） */
+    text-shadow: 0 0 calc(var(--im-chorus, 0) * 18px) color-mix(in srgb, var(--im-accent, #fbbf24) 60%, transparent);
+}
+
+/* 逐字扫光：仅对逐字歌词(im-char)生效，按 --word-progress 在字内从左到右填充高亮色。
+   只改 background/color（background-clip:text），绝不进 translate/rotate/scale——逐字零位移铁律不变。
+   var 默认 0%：无进度数据时整字为已唱高亮色，观感与改动前一致。 */
+.im-word.im-char .im-word-body {
+    background: linear-gradient(90deg,
+        color-mix(in srgb, var(--im-accent, #fbbf24) 45%, #fff) 0%,
+        color-mix(in srgb, var(--im-accent, #fbbf24) 45%, #fff) var(--word-progress, 0%),
+        #9aa0b0 var(--word-progress, 0%),
+        #9aa0b0 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
 }
 
 /* passed：缩回、淡出、5s linear 缓慢旋转余辉（缩放 0.5s 收，旋转单独慢转） */
@@ -1516,6 +1536,11 @@ aside {
     scale: var(--ws);
     opacity: 0.82;
     transition: translate 0.5s ease, scale 0.5s ease, opacity 0.5s ease, rotate 5s linear;
+}
+.im-word.im-char[data-state="passed"] .im-word-body {
+    background: none;
+    -webkit-text-fill-color: #c9cedd;
+    color: #c9cedd;
 }
 .im-word[data-state="passed"] .im-word-body { filter: blur(0); color: #c9cedd; }
 
@@ -1572,7 +1597,7 @@ aside {
     justify-content: flex-start;
     transform: translateX(calc(var(--im-x, 0%) * 0.35 + var(--im-level) * 3vw)) scale(calc(1 - var(--im-level) * 0.05));
 }
-.im-mode-cloud .im-line.is-current { transform: translateX(calc(var(--im-x, 0%) * 0.35 + var(--im-level) * 3vw)) scale(1.04); }
+.im-mode-cloud .im-line.is-current { transform: translateX(calc(var(--im-x, 0%) * 0.35 + var(--im-level) * 3vw)) scale(calc(1.04 + var(--im-bass, 0) * 0.03)); }
 
 /* 倾诉：主行水平、副行倾斜；两行上下叠置，副行轻微倾斜 + 缩小 */
 .im-mode-tilt { gap: 0.2em; }
@@ -1583,6 +1608,8 @@ aside {
 .im-mode-tilt .im-line.is-current {
     transform: translateX(var(--im-x, 0%)) skewX(0deg) scale(1.06);
     animation: none;
+    /* tilt 为 beat=false 模式：不参与频谱联动，抵消全局的 --im-bass/beat 缩放，观感与改动前一致 */
+    scale: 1;
 }
 .im-mode-tilt .im-line.is-near { transform: translateX(var(--im-x, 0%)) skewX(10deg) scale(0.82); opacity: 0.42; }
 
@@ -1598,19 +1625,20 @@ aside {
 .im-mode-fume .im-line.is-current {
     position: relative;
     font-size: clamp(1.8rem, calc(8.4vw - 8px), 5.4rem);
-    opacity: 1;
+    /* 真频谱联动：中低频让当前行透明度轻微起伏（0.96~1），几乎不可察但增加"厚度" */
+    opacity: calc(1 - var(--im-lowmid, 0) * 0.04);
     filter: none;
     transform: none;
     z-index: 3;
-    /* 伪律动：随合成低频轻微起伏 */
-    scale: calc(1 + var(--im-bass, 0) * 0.02);
+    /* 伪律动/真频谱：随低频轻微起伏，beat 加一记短促弹动（var 默认 0，退化为原 1）。 */
+    scale: calc(1 + var(--im-bass, 0) * 0.025 + var(--im-beat, 0) * 0.03);
     animation: none;
 }
 .im-mode-fume .im-line.is-near { opacity: 0.2; filter: blur(1.2px); }
 
 /* 静止：三行静态，去掉呼吸/弹入/慢转，低占用省电 */
 .im-mode-still { gap: 0.35em; }
-.im-mode-still .im-line.is-current { animation: none; }
+.im-mode-still .im-line.is-current { animation: none; scale: 1; }
 .im-mode-still .im-line { transition: none; }
 .im-mode-still .im-word,
 .im-mode-still .im-word-glow,
@@ -1618,17 +1646,74 @@ aside {
 .im-mode-still .im-word[data-state="waiting"] { opacity: 0.55; translate: var(--wx) var(--wy); rotate: var(--wr); scale: var(--ws); }
 .im-mode-still .im-word[data-state="waiting"] .im-word-body { filter: none; color: #c9cedd; }
 
-/* 移动端微调：云阶/浮名的留白与字号收窄，避免溢出 */
+/* ═══════════════════════════════════════════════════════════════
+   极简模式 · minimal —— 对齐 lx-music-desktop 官方播放详情歌词
+   官方（src/renderer/components/layout/PlayDetail/LyricPlayer.vue）做法：
+   整行滚动、上下渐隐遮罩(-webkit-mask-image)、当前行仅放大 ~1.1em 并换主题色、
+   其余行统一淡化；没有旋转/弹跳/模糊/光柱，整体非常克制。
+   本模式复刻这套观感，逐字扫光(--word-progress)沿用我们自己的内核。
+   铁律：只进 font-size/opacity/color/text-shadow/background，
+   绝不动 translate/rotate——逐字零位移不变。
+   ═══════════════════════════════════════════════════════════════ */
+
+/* 去掉横向错落(--im-x)、逐行近大远小、呼吸动画、频谱缩放 */
+.im-mode-minimal .im-line {
+    transform: none;
+    font-size: clamp(1.15rem, 4.6vw, 3.1rem);
+    opacity: calc(0.72 - var(--im-level) * 0.16);
+}
+.im-mode-minimal .im-line.is-current {
+    animation: none;   /* 官方没有呼吸动画 */
+    scale: 1.08;       /* 对应官方 line-mode.active 的 ~1.1em 克制放大 */
+    opacity: 1;
+    font-weight: 900;
+}
+
+/* active 字不做 1.55× 鼓包：官方风靠「变色+行级微放大」表达演唱中。
+   逐字歌词下每字 1.55× 会溢出自身布局盒、与邻字相压（inline-block 布局盒不随 scale 增长），
+   观感糊成一片；这里收到 1.06 只留一点呼吸感。 */
+.im-mode-minimal .im-word[data-state="active"] {
+    scale: calc(var(--ws) * 1.06);
+}
+/* 过渡放缓，避免弹跳感（官方是柔和渐变，不是 spring） */
+.im-mode-minimal .im-word {
+    transition: scale 0.35s ease-out, opacity 0.3s ease-out, color 0.3s ease-out;
+}
+/* waiting 字不做位移/旋转/模糊，只是暗一点（官方其余行就是静态淡色） */
+.im-mode-minimal .im-word[data-state="waiting"] {
+    translate: 0 0;
+    rotate: 0deg;
+    scale: 1;
+    opacity: 0.62;
+}
+.im-mode-minimal .im-word[data-state="waiting"] .im-word-body {
+    filter: none;
+}
+
+/* 移动端微调：云阶/浮名/倾诉 + 新模式字号收窄，避免溢出 */
 @media (max-width: 768px) {
     .im-mode-cloud { padding-left: 6vw !important; }
     .im-mode-fume .im-line.is-current { font-size: clamp(1.6rem, calc(9vw - 4px), 3.2rem); }
     .im-mode-tilt .im-line { font-size: clamp(1.1rem, calc(7vw - var(--im-level) * 1vw), 2.6rem); }
+    .im-mode-minimal .im-line.is-current { scale: 1.05; }
+    .im-mode-minimal .im-line { font-size: clamp(0.95rem, 4.2vw, 1.9rem); }
+    /* 极简模式移动端字号收窄，避免折行溢出 */
 }
 
 /* 尊重减少动画偏好 */
 @media (prefers-reduced-motion: reduce) {
     .im-line.is-current { animation: none !important; }
     .im-word, .im-word-glow, .im-word-body { transition-duration: 0.01ms !important; }
+    /* 真频谱联动压制：减少动画偏好下取消频段驱动的缩放/透明度起伏 */
+    .im-line.is-current,
+    .im-mode-fume .im-line.is-current { scale: 1 !important; opacity: 1 !important; }
+    /* 逐字扫光压制：减少动画偏好下取消渐变扫光，退回纯色 */
+    .im-word.im-char .im-word-body { background: none !important; -webkit-text-fill-color: currentColor !important; }
+    /* 副歌压制：取消副歌辉光/额外光晕（scale 已由上面的 scale:1 覆盖） */
+    .im-word[data-state="active"] .im-word-body { text-shadow: none !important; }
+    .im-word[data-state="active"] .im-word-glow { opacity: 0.85 !important; }
+    /* 极简模式压制：取消当前行放大与文字柔光 */
+    .im-mode-minimal .im-line.is-current { text-shadow: none !important; scale: 1 !important; }
 }
 
 

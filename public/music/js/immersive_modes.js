@@ -12,19 +12,34 @@
 (function () {
     'use strict';
 
-    // 5 种模式：rows 决定舞台同时可见行数；bg=是否画几何背景；beat=是否跑伪律动
+    // ── 模式注册表 ────────────────────────────────────────────────
+    // 新增模式只需在这里加一条 + 配套 CSS .im-mode-<id> + index.html 下拉选项，
+    // 无需改渲染内核（详见 docs/archive/immersive-mode-extension-guide.md）。
+    // 每个模式字段：
+    //   id     模式唯一键，决定 CSS 类 .im-mode-<id>，必须与 index.html 的 option value 一致
+    //   label  中文名（设置下拉/排障用），保持简短
+    //   rows   舞台同时可见行数 { desktop, mobile }；决定槽位数，跨断点会重建
+    //   bg     是否显示几何漂浮背景 canvas（纯排版模式设 false 更省电）
+    //   beat   是否驱动频段律动（false 时 CSS 变量停在默认值，静止类模式设 false）
+    //   desc   设置里的模式说明，意象简化版请在文案里标注
+    // 各模式元数据见下方 MODES（当前 6 种：5 种基础 + 1 种官方风极简）
     const MODES = {
         flow:  { id: 'flow',  label: '流光', rows: { desktop: 7, mobile: 5 }, bg: true,  beat: true,  desc: '逐字点亮，经典沉浸' },
         cloud: { id: 'cloud', label: '云阶', rows: { desktop: 7, mobile: 5 }, bg: true,  beat: true,  desc: '逐行向右下错落阶梯' },
         tilt:  { id: 'tilt',  label: '倾诉', rows: { desktop: 2, mobile: 2 }, bg: true,  beat: false, desc: '主行水平、副行倾斜' },
         fume:  { id: 'fume',  label: '浮名', rows: { desktop: 5, mobile: 3 }, bg: true,  beat: true,  desc: '大字超界，文章式排版' },
         still: { id: 'still', label: '静止', rows: { desktop: 3, mobile: 3 }, bg: false, beat: false, desc: '三行静态，省电低占用' },
+        minimal:{id: 'minimal',label:'极简', rows: { desktop: 7, mobile: 5 }, bg: false, beat: false, desc: '对齐 lx-music 官方播放详情歌词：整行滚动、上下渐隐、当前行克制放大' },
     };
     const DEFAULT = 'flow';
 
     function getModeId() {
         const v = window.settings && window.settings.immersiveVisual;
-        return MODES[v] ? v : DEFAULT;
+        if (MODES[v]) return v;
+        // 旧模式下线后的迁移：商籁/绘光/心象已合并为 minimal，选中过的老用户落到 minimal
+        // 而不是静默退回 flow，免得设置像「被清空」。
+        if (v === 'sonnet' || v === 'lumiere' || v === 'cadenza') return 'minimal';
+        return DEFAULT;
     }
     function getMode() { return MODES[getModeId()] || MODES[DEFAULT]; }
     function rows(narrow) {

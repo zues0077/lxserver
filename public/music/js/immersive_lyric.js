@@ -40,6 +40,7 @@
     let raf = null;
     let lastLinesRef = null;
     let lastSongKey = '';
+    let chorusSet = new Set(); // 当前歌曲的副歌行索引集合（换歌时重算）
     let lineEls = [];
     let accent = '#fbbf24';
     let lastBeatWrite = 0;   // CSS 变量写入节流（~33ms）
@@ -139,6 +140,11 @@
             const word = document.createElement('span');
             word.className = 'im-word' + (perChar ? ' im-char' : '');
             word.dataset.state = 'waiting';
+            // 缓存字级时间（对齐常规列表 dataset.start/duration 的读法），供 updateStage 每帧算连续进度
+            word.dataset.start = String(w.startTime || 0);
+            word.dataset.duration = String(Math.max(1, w.duration || 200));
+            // 逐字扫光进度初值：0%（0~100 连续，只驱动颜色/发光，绝不进 transform）
+            word.style.setProperty('--word-progress', '0%');
             // 固定随机姿态：同一句不重新洗牌
             const dx = (seeded(seed, i, 1) - 0.5) * spread * 2 * wordScale;
             const dy = (seeded(seed, i, 2) - 0.5) * spread * 1.2 * wordScale;
@@ -182,6 +188,10 @@
         if (lines !== lastLinesRef || sk !== lastSongKey) {
             lastLinesRef = lines;
             lastSongKey = sk;
+            // 副歌检测：纯文本连续重复块，换歌时重算一次（切歌天然重置）
+            const chorus = window.__immersiveChorus;
+            chorusSet = (chorus && typeof chorus.detectChorusLines === 'function')
+                ? chorus.detectChorusLines(lines) : new Set();
             readAccent();
             buildStage();
         }
@@ -224,6 +234,10 @@
             el.classList.toggle('is-current', isCur);
             el.classList.toggle('is-near', d === 1 && !isCur);
             el.classList.toggle('is-far', d >= 3);
+            // 副歌行标记：只加 class + 行级开关，视觉增强全在 CSS（守逐字零位移铁律）
+            const isChorus = li >= 0 && chorusSet.has(li);
+            el.classList.toggle('is-chorus', isChorus);
+            el.style.setProperty('--im-chorus', isChorus ? '1' : '0');
             el.style.setProperty('--im-level', String(Math.min(d, 4)));
 
             // 只有当前行做逐词三态动画；其他行整行淡出即可（省性能）。
@@ -243,14 +257,30 @@
                     if (rel >= ws - lookahead && rel <= ws + dur + tail) state = 'active';
                     else if (rel > ws + dur + tail) state = 'passed';
                     if (we.dataset.state !== state) we.dataset.state = state;
-                    // 光晕强度：唱到该字时前 20% 快速点亮，之后驻留在峰值（Folia「快速点亮后驻留」）
-                    const p = clamp((rel - ws) / dur, 0, 1);
-                    const pulse = p <= 0.2 ? p / 0.2 : 1;
+                    // 逐字扫光：连续进度 0~100%，对齐常规列表 startWordProgressUpdate 的算法。
+                    // 规则：未到 start=0%，唱完=100%，中间线性填充。只驱动颜色/发光，不碰位移。
+                    const progress = clamp((rel - ws) / dur, 0, 1);
+                    const wp = (progress * 100).toFixed(1) + '%';
+                    if (we.dataset.wp !== wp) { // 脏检查：0.1% 精度内不变就不写 style
+                        we.dataset.wp = wp;
+                        we.style.setProperty('--word-progress', wp);
+                    }
+                    // --im-pulse 保留给真频谱联动（光晕强度叠加），前 20% 快速点亮后驻留。
+                    const pulse = progress <= 0.2 ? progress / 0.2 : 1;
                     we.style.setProperty('--im-pulse', state === 'active' ? pulse.toFixed(3) : '0');
                 });
             } else if (slot.wordEls.length) {
-                // 非当前行：清掉 active 态，避免残留发光
-                for (const we of slot.wordEls) if (we.dataset.state === 'active') we.dataset.state = 'passed';
+                // 非当前行：清掉 active 态，避免残留发光；扫光进度归位——
+                // 位于当前行之前=已唱完(100%)，之后=未唱(0%)；快进跳过时也靠这里清掉中间值残留。
+                const done = li < visIdx;
+                const wp = done ? '100.0%' : '0.0%';
+                for (const we of slot.wordEls) {
+                    if (we.dataset.state === 'active') we.dataset.state = 'passed';
+                    if (we.dataset.wp !== wp) {
+                        we.dataset.wp = wp;
+                        we.style.setProperty('--word-progress', wp);
+                    }
+                }
             }
         }
     }
@@ -269,6 +299,11 @@
 
     function frameLoop(now) {
         if (!on) return;
+        // [批次5] 页面切后台时真正停掉 rAF（不再调度下一帧），省电省 CPU。
+        // 歌词时钟取 audio.currentTime（连续量），隐藏期间音频照常推进；
+        // 回来时 visibilitychange 直接重启循环，读到的 currentTime 已自然前进，
+        // 扫光/当前行/副歌（chorusSet 未清）天然恢复，无需补时或重置。
+        if (document.hidden) { raf = null; return; }
         const l = layer();
         const detail = $('view-player-detail');
         // 详情页被关闭（隐藏）时暂停渲染，但不销毁状态，重开可恢复
@@ -283,8 +318,11 @@
                 const st = stage();
                 if (st) {
                     st.style.setProperty('--im-bass', (curBands.bass / 255).toFixed(3));
+                    st.style.setProperty('--im-lowmid', (curBands.lowMid / 255).toFixed(3));
                     st.style.setProperty('--im-mid', (curBands.mid / 255).toFixed(3));
                     st.style.setProperty('--im-vocal', (curBands.vocal / 255).toFixed(3));
+                    st.style.setProperty('--im-treble', (curBands.treble / 255).toFixed(3));
+                    st.style.setProperty('--im-power', ((curBands.power || 0) / 255).toFixed(3));
                     st.style.setProperty('--im-beat', curBands.beat.toFixed(3));
                 }
             }
@@ -426,6 +464,17 @@
         let pref = '0';
         try { pref = localStorage.getItem(STORE_KEY) || '0'; } catch (e) { }
         if (pref === '1' && !on) setTimeout(start, 60);
+    });
+
+    // [批次5] 页面切后台停绘省电；回到前台恢复。歌词时钟取 audio.currentTime，
+    // 隐藏期间自然推进，回来无需补时；副歌/槽位状态都保留，直接续上。
+    document.addEventListener('visibilitychange', function () {
+        if (!on) return;
+        if (document.hidden) {
+            if (raf !== null) { cancelAnimationFrame(raf); raf = null; }
+        } else if (raf === null) {
+            raf = requestAnimationFrame(frameLoop);
+        }
     });
 
     window.addEventListener('resize', function () {
