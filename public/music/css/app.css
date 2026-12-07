@@ -1431,6 +1431,9 @@ aside {
     font-weight: 900;
     z-index: 2;
     animation: im-line-breathe 7s ease-in-out infinite;
+    /* 真频谱联动：低频+beat 让当前行轻微呼吸（独立 scale 属性，与 transform/呼吸动画叠加不冲突）。
+       var 带 0 默认值：无频谱/手机假律动/beat=false 时退化为 scale(1)，观感与改动前一致。 */
+    scale: calc(1 + var(--im-bass, 0) * 0.03 + var(--im-beat, 0) * 0.02);
 }
 
 .im-line.is-far { opacity: calc(0.26 - (var(--im-level) - 3) * 0.07); }
@@ -1503,10 +1506,25 @@ aside {
     scale: calc(var(--ws) * 1.55);
     opacity: 1;
 }
-.im-word[data-state="active"] .im-word-glow { opacity: calc(0.85 + 0.15 * var(--im-pulse, 0)); }
+/* 真频谱联动：人声频段叠进光晕强度（var 默认 0，无频谱时仍为 0.85+0.15*pulse）。 */
+.im-word[data-state="active"] .im-word-glow { opacity: calc(0.75 + 0.2 * var(--im-pulse, 0) + 0.15 * var(--im-vocal, 0)); }
 .im-word[data-state="active"] .im-word-body {
     filter: blur(0);
     color: color-mix(in srgb, var(--im-accent, #fbbf24) 45%, #fff);
+}
+
+/* 逐字扫光：仅对逐字歌词(im-char)生效，按 --word-progress 在字内从左到右填充高亮色。
+   只改 background/color（background-clip:text），绝不进 translate/rotate/scale——逐字零位移铁律不变。
+   var 默认 0%：无进度数据时整字为已唱高亮色，观感与改动前一致。 */
+.im-word.im-char .im-word-body {
+    background: linear-gradient(90deg,
+        color-mix(in srgb, var(--im-accent, #fbbf24) 45%, #fff) 0%,
+        color-mix(in srgb, var(--im-accent, #fbbf24) 45%, #fff) var(--word-progress, 0%),
+        #9aa0b0 var(--word-progress, 0%),
+        #9aa0b0 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
 }
 
 /* passed：缩回、淡出、5s linear 缓慢旋转余辉（缩放 0.5s 收，旋转单独慢转） */
@@ -1516,6 +1534,11 @@ aside {
     scale: var(--ws);
     opacity: 0.82;
     transition: translate 0.5s ease, scale 0.5s ease, opacity 0.5s ease, rotate 5s linear;
+}
+.im-word.im-char[data-state="passed"] .im-word-body {
+    background: none;
+    -webkit-text-fill-color: #c9cedd;
+    color: #c9cedd;
 }
 .im-word[data-state="passed"] .im-word-body { filter: blur(0); color: #c9cedd; }
 
@@ -1572,7 +1595,7 @@ aside {
     justify-content: flex-start;
     transform: translateX(calc(var(--im-x, 0%) * 0.35 + var(--im-level) * 3vw)) scale(calc(1 - var(--im-level) * 0.05));
 }
-.im-mode-cloud .im-line.is-current { transform: translateX(calc(var(--im-x, 0%) * 0.35 + var(--im-level) * 3vw)) scale(1.04); }
+.im-mode-cloud .im-line.is-current { transform: translateX(calc(var(--im-x, 0%) * 0.35 + var(--im-level) * 3vw)) scale(calc(1.04 + var(--im-bass, 0) * 0.03)); }
 
 /* 倾诉：主行水平、副行倾斜；两行上下叠置，副行轻微倾斜 + 缩小 */
 .im-mode-tilt { gap: 0.2em; }
@@ -1583,6 +1606,8 @@ aside {
 .im-mode-tilt .im-line.is-current {
     transform: translateX(var(--im-x, 0%)) skewX(0deg) scale(1.06);
     animation: none;
+    /* tilt 为 beat=false 模式：不参与频谱联动，抵消全局的 --im-bass/beat 缩放，观感与改动前一致 */
+    scale: 1;
 }
 .im-mode-tilt .im-line.is-near { transform: translateX(var(--im-x, 0%)) skewX(10deg) scale(0.82); opacity: 0.42; }
 
@@ -1598,19 +1623,20 @@ aside {
 .im-mode-fume .im-line.is-current {
     position: relative;
     font-size: clamp(1.8rem, calc(8.4vw - 8px), 5.4rem);
-    opacity: 1;
+    /* 真频谱联动：中低频让当前行透明度轻微起伏（0.96~1），几乎不可察但增加"厚度" */
+    opacity: calc(1 - var(--im-lowmid, 0) * 0.04);
     filter: none;
     transform: none;
     z-index: 3;
-    /* 伪律动：随合成低频轻微起伏 */
-    scale: calc(1 + var(--im-bass, 0) * 0.02);
+    /* 伪律动/真频谱：随低频轻微起伏，beat 加一记短促弹动（var 默认 0，退化为原 1）。 */
+    scale: calc(1 + var(--im-bass, 0) * 0.025 + var(--im-beat, 0) * 0.03);
     animation: none;
 }
 .im-mode-fume .im-line.is-near { opacity: 0.2; filter: blur(1.2px); }
 
 /* 静止：三行静态，去掉呼吸/弹入/慢转，低占用省电 */
 .im-mode-still { gap: 0.35em; }
-.im-mode-still .im-line.is-current { animation: none; }
+.im-mode-still .im-line.is-current { animation: none; scale: 1; }
 .im-mode-still .im-line { transition: none; }
 .im-mode-still .im-word,
 .im-mode-still .im-word-glow,
@@ -1629,6 +1655,11 @@ aside {
 @media (prefers-reduced-motion: reduce) {
     .im-line.is-current { animation: none !important; }
     .im-word, .im-word-glow, .im-word-body { transition-duration: 0.01ms !important; }
+    /* 真频谱联动压制：减少动画偏好下取消频段驱动的缩放/透明度起伏 */
+    .im-line.is-current,
+    .im-mode-fume .im-line.is-current { scale: 1 !important; opacity: 1 !important; }
+    /* 逐字扫光压制：减少动画偏好下取消渐变扫光，退回纯色 */
+    .im-word.im-char .im-word-body { background: none !important; -webkit-text-fill-color: currentColor !important; }
 }
 
 

@@ -139,6 +139,11 @@
             const word = document.createElement('span');
             word.className = 'im-word' + (perChar ? ' im-char' : '');
             word.dataset.state = 'waiting';
+            // 缓存字级时间（对齐常规列表 dataset.start/duration 的读法），供 updateStage 每帧算连续进度
+            word.dataset.start = String(w.startTime || 0);
+            word.dataset.duration = String(Math.max(1, w.duration || 200));
+            // 逐字扫光进度初值：0%（0~100 连续，只驱动颜色/发光，绝不进 transform）
+            word.style.setProperty('--word-progress', '0%');
             // 固定随机姿态：同一句不重新洗牌
             const dx = (seeded(seed, i, 1) - 0.5) * spread * 2 * wordScale;
             const dy = (seeded(seed, i, 2) - 0.5) * spread * 1.2 * wordScale;
@@ -243,14 +248,30 @@
                     if (rel >= ws - lookahead && rel <= ws + dur + tail) state = 'active';
                     else if (rel > ws + dur + tail) state = 'passed';
                     if (we.dataset.state !== state) we.dataset.state = state;
-                    // 光晕强度：唱到该字时前 20% 快速点亮，之后驻留在峰值（Folia「快速点亮后驻留」）
-                    const p = clamp((rel - ws) / dur, 0, 1);
-                    const pulse = p <= 0.2 ? p / 0.2 : 1;
+                    // 逐字扫光：连续进度 0~100%，对齐常规列表 startWordProgressUpdate 的算法。
+                    // 规则：未到 start=0%，唱完=100%，中间线性填充。只驱动颜色/发光，不碰位移。
+                    const progress = clamp((rel - ws) / dur, 0, 1);
+                    const wp = (progress * 100).toFixed(1) + '%';
+                    if (we.dataset.wp !== wp) { // 脏检查：0.1% 精度内不变就不写 style
+                        we.dataset.wp = wp;
+                        we.style.setProperty('--word-progress', wp);
+                    }
+                    // --im-pulse 保留给真频谱联动（光晕强度叠加），前 20% 快速点亮后驻留。
+                    const pulse = progress <= 0.2 ? progress / 0.2 : 1;
                     we.style.setProperty('--im-pulse', state === 'active' ? pulse.toFixed(3) : '0');
                 });
             } else if (slot.wordEls.length) {
-                // 非当前行：清掉 active 态，避免残留发光
-                for (const we of slot.wordEls) if (we.dataset.state === 'active') we.dataset.state = 'passed';
+                // 非当前行：清掉 active 态，避免残留发光；扫光进度归位——
+                // 位于当前行之前=已唱完(100%)，之后=未唱(0%)；快进跳过时也靠这里清掉中间值残留。
+                const done = li < visIdx;
+                const wp = done ? '100.0%' : '0.0%';
+                for (const we of slot.wordEls) {
+                    if (we.dataset.state === 'active') we.dataset.state = 'passed';
+                    if (we.dataset.wp !== wp) {
+                        we.dataset.wp = wp;
+                        we.style.setProperty('--word-progress', wp);
+                    }
+                }
             }
         }
     }
@@ -283,8 +304,11 @@
                 const st = stage();
                 if (st) {
                     st.style.setProperty('--im-bass', (curBands.bass / 255).toFixed(3));
+                    st.style.setProperty('--im-lowmid', (curBands.lowMid / 255).toFixed(3));
                     st.style.setProperty('--im-mid', (curBands.mid / 255).toFixed(3));
                     st.style.setProperty('--im-vocal', (curBands.vocal / 255).toFixed(3));
+                    st.style.setProperty('--im-treble', (curBands.treble / 255).toFixed(3));
+                    st.style.setProperty('--im-power', ((curBands.power || 0) / 255).toFixed(3));
                     st.style.setProperty('--im-beat', curBands.beat.toFixed(3));
                 }
             }
