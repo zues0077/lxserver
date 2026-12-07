@@ -19,6 +19,9 @@
         tilt:  { id: 'tilt',  label: '倾诉', rows: { desktop: 2, mobile: 2 }, bg: true,  beat: false, desc: '主行水平、副行倾斜' },
         fume:  { id: 'fume',  label: '浮名', rows: { desktop: 5, mobile: 3 }, bg: true,  beat: true,  desc: '大字超界，文章式排版' },
         still: { id: 'still', label: '静止', rows: { desktop: 3, mobile: 3 }, bg: false, beat: false, desc: '三行静态，省电低占用' },
+        sonnet:{ id: 'sonnet',label: '商籁', rows: { desktop: 1, mobile: 1 }, bg: false, beat: true,  desc: '单行海报，巨字聚焦（意象简化版）' },
+        lumiere:{id: 'lumiere',label:'绘光', rows: { desktop: 5, mobile: 3 }, bg: false, beat: true,  desc: '丁达尔光柱，随低频呼吸（意象简化版）' },
+        cadenza:{id: 'cadenza',label:'心象', rows: { desktop: 3, mobile: 3 }, bg: false, beat: true,  desc: '焦点字放大，柔光散景（意象简化版）' },
     };
     const DEFAULT = 'flow';
 

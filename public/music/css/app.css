@@ -1646,11 +1646,54 @@ aside {
 .im-mode-still .im-word[data-state="waiting"] { opacity: 0.55; translate: var(--wx) var(--wy); rotate: var(--wr); scale: var(--ws); }
 .im-mode-still .im-word[data-state="waiting"] .im-word-body { filter: none; color: #c9cedd; }
 
-/* 移动端微调：云阶/浮名的留白与字号收窄，避免溢出 */
+/* ═══════════════════════════════════════════════════════════════
+   精选扩展模式 · 商籁/绘光/心象（纯 CSS 注册型，共用上面的逐字三态内核）
+   均为意象简化版：只做排版/光效意象，不承诺与原版逐帧一致。
+   全部复用批次1频段变量(--im-bass/mid/vocal/beat)、批次2副歌(--im-chorus)、
+   扫光(--word-progress)；只进 scale/opacity/color/text-shadow/filter/background，
+   绝不动 translate/rotate——逐字零位移铁律不变。
+   ═══════════════════════════════════════════════════════════════ */
+
+/* 商籁 sonnet：单行巨字海报，聚焦当前句，字随低频/beat/副歌轻微呼吸 */
+.im-mode-sonnet { justify-content: center; align-items: center; }
+.im-mode-sonnet .im-line.is-current {
+    font-size: clamp(2.2rem, calc(13vw - 12px), 8rem);
+    font-weight: 900;
+    text-shadow: 0 0 60px color-mix(in srgb, var(--im-accent, #fbbf24) 45%, transparent);
+    scale: calc(1 + var(--im-bass, 0) * 0.02 + var(--im-beat, 0) * 0.03 + var(--im-chorus, 0) * 0.03);
+}
+.im-mode-sonnet .im-line:not(.is-current) { opacity: 0; }
+
+/* 绘光 lumiere：舞台背景叠 2~3 束斜向渐变光柱，透明度随低频呼吸；字保持整齐 */
+.im-mode-lumiere {
+    background:
+        linear-gradient(105deg, transparent 20%, color-mix(in srgb, var(--im-accent, #fbbf24) 16%, transparent) 38%, transparent 52%),
+        linear-gradient(75deg, transparent 48%, color-mix(in srgb, var(--im-accent, #fbbf24) 12%, transparent) 64%, transparent 80%);
+    opacity: calc(0.55 + var(--im-bass, 0) * 0.45 + var(--im-chorus, 0) * 0.1);
+    transition: opacity 0.12s linear;
+}
+.im-mode-lumiere .im-line.is-current {
+    scale: calc(1 + var(--im-bass, 0) * 0.02 + var(--im-chorus, 0) * 0.03);
+}
+
+/* 心象 cadenza：当前行焦点放大 + 柔光散景；中文逐字仍整齐排列（零位移） */
+.im-mode-cadenza { justify-content: center; }
+.im-mode-cadenza .im-line.is-current {
+    font-size: clamp(1.8rem, calc(9vw - 8px), 5.6rem);
+    scale: calc(1 + var(--im-mid, 0) * 0.03 + var(--im-vocal, 0) * 0.03 + var(--im-chorus, 0) * 0.03);
+}
+.im-mode-cadenza .im-line.is-current .im-word[data-state="active"] .im-word-body {
+    text-shadow: 0 0 calc(24px + var(--im-vocal, 0) * 20px) color-mix(in srgb, var(--im-accent, #fbbf24) 55%, transparent);
+}
+.im-mode-cadenza .im-line:not(.is-current) { opacity: 0.32; filter: blur(1.5px); }
+
+/* 移动端微调：云阶/浮名/倾诉 + 新模式字号收窄，避免溢出 */
 @media (max-width: 768px) {
     .im-mode-cloud { padding-left: 6vw !important; }
     .im-mode-fume .im-line.is-current { font-size: clamp(1.6rem, calc(9vw - 4px), 3.2rem); }
     .im-mode-tilt .im-line { font-size: clamp(1.1rem, calc(7vw - var(--im-level) * 1vw), 2.6rem); }
+    .im-mode-sonnet .im-line.is-current { font-size: clamp(2rem, calc(12vw - 6px), 4.5rem); }
+    .im-mode-cadenza .im-line.is-current { font-size: clamp(1.6rem, calc(8.5vw - 4px), 3.6rem); }
 }
 
 /* 尊重减少动画偏好 */
@@ -1665,6 +1708,11 @@ aside {
     /* 副歌压制：取消副歌辉光/额外光晕（scale 已由上面的 scale:1 覆盖） */
     .im-word[data-state="active"] .im-word-body { text-shadow: none !important; }
     .im-word[data-state="active"] .im-word-glow { opacity: 0.85 !important; }
+    /* 精选新模式压制：取消商籁/心象的文字辉光、绘光光柱呼吸 */
+    .im-mode-sonnet .im-line.is-current,
+    .im-mode-cadenza .im-line.is-current { text-shadow: none !important; }
+    .im-mode-cadenza .im-line.is-current .im-word[data-state="active"] .im-word-body { text-shadow: none !important; }
+    .im-mode-lumiere { opacity: 1 !important; transition: none !important; }
 }
 
 
