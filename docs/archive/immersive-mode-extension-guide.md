@@ -20,13 +20,13 @@
 `MODES` 每条字段（源码 `immersive_modes.js:16` 附近也有同样注释）：
 
 ```js
-sonnet: {
-  id: 'sonnet',                              // 唯一键 = CSS 类 .im-mode-sonnet = option value
-  label: '商籁',                              // 中文名，简短
-  rows: { desktop: 1, mobile: 1 },           // 舞台同时可见行数，跨手机/桌面断点会重建槽位
+minimal: {
+  id: 'minimal',                             // 唯一键 = CSS 类 .im-mode-minimal = option value
+  label: '极简',                              // 中文名，简短
+  rows: { desktop: 7, mobile: 5 },           // 舞台同时可见行数，跨手机/桌面断点会重建槽位
   bg: false,                                 // 是否显示几何漂浮背景 canvas；纯排版设 false 省电
-  beat: true,                                // 是否驱动频段律动；静止类设 false
-  desc: '单行海报，巨字聚焦（意象简化版）',     // 设置说明，意象简化版要标注
+  beat: false,                               // 是否驱动频段律动；静止类设 false
+  desc: '对齐 lx-music 官方播放详情歌词',       // 设置说明
 },
 ```
 
@@ -72,7 +72,7 @@ sonnet: {
 ## 4. 必守铁律（违反会破坏已有能力）
 
 1. **逐字零位移**：中文逐字（`.im-char`）只能改发光/颜色/透明度/scale，**绝不能进 `translate` / `rotate` / `transform` 的位移**，否则字会乱位。词组散点/旋转只准作用于非逐字歌词。
-2. **`prefers-reduced-motion` 压制**：新模式加的动画/辉光/呼吸，必须在 `app.css` 的 `@media (prefers-reduced-motion: reduce)` 段（约 `:1700`）里取消——参照现有 `.im-mode-sonnet/.im-mode-cadenza/.im-mode-lumiere` 的压制写法。
+2. **`prefers-reduced-motion` 压制**：新模式加的动画/辉光/呼吸，必须在 `app.css` 的 `@media (prefers-reduced-motion: reduce)` 段（约 `:1716`）里取消——参照现有 `.im-mode-minimal` 的压制写法。
 3. **不新增 Web Audio**：绝不为视觉效果调 `createMediaElementSource` / `createAnalyser` / `connect()` 或改 analyser 参数（P-1471 无声红线）。频段数据只读复用现有 `__immersiveSpectrum`。
 4. **手机降级**：手机无真频谱时 `__immersiveSpectrum.sample()` 返回 `null`，自动回退伪律动 `getBands()`——新模式不要假设一定有真频谱。
 5. **短歌词安全**：歌词行数少于 `rows` 时槽位为空，CSS 要能容忍空行，不报错。
@@ -86,4 +86,4 @@ sonnet: {
 
 ---
 
-> 当前已注册 8 种模式：`flow` 流光 / `cloud` 云阶 / `tilt` 倾诉 / `fume` 浮名 / `still` 静止 / `sonnet` 商籁 / `lumiere` 绘光 / `cadenza` 心象。归档里"明确不做"的 6 种（町景/雾笺/隐喻/群唱/凝彩/镜台）不要复活。
+> 当前已注册 6 种模式：`flow` 流光 / `cloud` 云阶 / `tilt` 倾诉 / `fume` 浮名 / `still` 静止 / `minimal` 极简（对齐 lx-music-desktop 官方播放详情歌词）。归档里"明确不做"的 6 种（町景/雾笺/隐喻/群唱/凝彩/镜台）不要复活；曾经的商籁/绘光/心象三模式因改为官方极简风后彼此几乎无差异，已合并为 `minimal`。

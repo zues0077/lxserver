@@ -22,16 +22,14 @@
     //   bg     是否显示几何漂浮背景 canvas（纯排版模式设 false 更省电）
     //   beat   是否驱动频段律动（false 时 CSS 变量停在默认值，静止类模式设 false）
     //   desc   设置里的模式说明，意象简化版请在文案里标注
-    // 各模式元数据见下方 MODES（当前 8 种：5 种基础 + 3 种精选扩展）
+    // 各模式元数据见下方 MODES（当前 6 种：5 种基础 + 1 种官方风极简）
     const MODES = {
         flow:  { id: 'flow',  label: '流光', rows: { desktop: 7, mobile: 5 }, bg: true,  beat: true,  desc: '逐字点亮，经典沉浸' },
         cloud: { id: 'cloud', label: '云阶', rows: { desktop: 7, mobile: 5 }, bg: true,  beat: true,  desc: '逐行向右下错落阶梯' },
         tilt:  { id: 'tilt',  label: '倾诉', rows: { desktop: 2, mobile: 2 }, bg: true,  beat: false, desc: '主行水平、副行倾斜' },
         fume:  { id: 'fume',  label: '浮名', rows: { desktop: 5, mobile: 3 }, bg: true,  beat: true,  desc: '大字超界，文章式排版' },
         still: { id: 'still', label: '静止', rows: { desktop: 3, mobile: 3 }, bg: false, beat: false, desc: '三行静态，省电低占用' },
-        sonnet:{ id: 'sonnet',label: '商籁', rows: { desktop: 1, mobile: 1 }, bg: false, beat: true,  desc: '单行海报，巨字聚焦（意象简化版）' },
-        lumiere:{id: 'lumiere',label:'绘光', rows: { desktop: 5, mobile: 3 }, bg: false, beat: true,  desc: '丁达尔光柱，随低频呼吸（意象简化版）' },
-        cadenza:{id: 'cadenza',label:'心象', rows: { desktop: 3, mobile: 3 }, bg: false, beat: true,  desc: '焦点字放大，柔光散景（意象简化版）' },
+        minimal:{id: 'minimal',label:'极简', rows: { desktop: 7, mobile: 5 }, bg: false, beat: false, desc: '对齐 lx-music 官方播放详情歌词：整行滚动、上下渐隐、当前行克制放大' },
     };
     const DEFAULT = 'flow';
 
