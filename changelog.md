@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.5.76
+
+- **沉浸模式对齐 lx-music 官方极简风**：经逐行比对 lx-music-desktop 官方播放详情歌词实现（`PlayDetail/LyricPlayer.vue`）确认官方并无多模式，只有一套极简沉浸——整行滚动、上下 `-webkit-mask-image` 渐隐、用 `background-clip:text` 扫光、当前行仅小幅放大换色。据此把此前自研的商籁/绘光/心象三个视觉模式**合并为单个 `minimal` 极简模式**，模式数由 8 个收敛为 6 个（flow/cloud/tilt/fume/still/minimal）。旧配置里的 `sonnet`/`lumiere`/`cadenza` 会自动迁移到 `minimal`，不会静默退回 `flow`。
+- **修复逐字放大导致邻字压叠**：`.im-word[data-state="active"]` 原有 `scale:1.55`，而 scale 不参与布局计算——逐字元素会溢出自身布局盒压到邻近字上，实测旧模式有 3~4 处字符重叠，这是「画面看着很一般」的主因。`minimal` 模式把当前行收到 `scale 1.08`、逐字收到 `scale 1.06` 且 `transform` 归零，改动后实测重叠 0 处。
+- **绘光光柱改由伪元素承载**：光柱原来挂在文字节点上，闪烁时文字跟着一起抖；改到 `::before` 后文字保持稳定。
+- 同步更新移动端 `@media (max-width:768px)` 与 `prefers-reduced-motion` 压制规则，确保手机端和「减少动态效果」下同样是极简表现。
+- 全量单测 1109/1109、`node --check` 无语法错误；测试容器 17954 端到端实测 6 模式切换、行数、扫光、暂停/快进/切歌、首尾边界均正常，console 0 报错。
+
 ## v1.5.75
 
 - **汽水歌单分类扩充**：分类标签从 6 个扩到 26 个（新增夜晚/治愈/助眠/R&B/摇滚/国风/粤语/DJ/K-pop 等 20 个），沿用匿名歌单搜索通道，新增分类前已低频预检 34 个候选词全部可搜到真实歌单。
