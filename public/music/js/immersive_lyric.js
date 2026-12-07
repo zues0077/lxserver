@@ -299,6 +299,11 @@
 
     function frameLoop(now) {
         if (!on) return;
+        // [批次5] 页面切后台时真正停掉 rAF（不再调度下一帧），省电省 CPU。
+        // 歌词时钟取 audio.currentTime（连续量），隐藏期间音频照常推进；
+        // 回来时 visibilitychange 直接重启循环，读到的 currentTime 已自然前进，
+        // 扫光/当前行/副歌（chorusSet 未清）天然恢复，无需补时或重置。
+        if (document.hidden) { raf = null; return; }
         const l = layer();
         const detail = $('view-player-detail');
         // 详情页被关闭（隐藏）时暂停渲染，但不销毁状态，重开可恢复
@@ -459,6 +464,17 @@
         let pref = '0';
         try { pref = localStorage.getItem(STORE_KEY) || '0'; } catch (e) { }
         if (pref === '1' && !on) setTimeout(start, 60);
+    });
+
+    // [批次5] 页面切后台停绘省电；回到前台恢复。歌词时钟取 audio.currentTime，
+    // 隐藏期间自然推进，回来无需补时；副歌/槽位状态都保留，直接续上。
+    document.addEventListener('visibilitychange', function () {
+        if (!on) return;
+        if (document.hidden) {
+            if (raf !== null) { cancelAnimationFrame(raf); raf = null; }
+        } else if (raf === null) {
+            raf = requestAnimationFrame(frameLoop);
+        }
     });
 
     window.addEventListener('resize', function () {
