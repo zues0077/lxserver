@@ -11281,6 +11281,34 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               res.end(JSON.stringify({ error: err?.message || 'B站歌单/榜单请求失败' }))
             }
             return
+          } else if (rawSource === 'au') {
+            try {
+              let result: any = null
+              if (pathname === '/api/music/songList/tags') {
+                result = await extraSources.getSongListTags('au')
+              } else if (pathname === '/api/music/songList/list') {
+                result = await extraSources.getSongListList('au', urlObj.searchParams.get('tagId') || '', parseInt(urlObj.searchParams.get('page') || '1'))
+              } else if (pathname === '/api/music/songList/detail') {
+                result = await extraSources.getSongListDetail('au', urlObj.searchParams.get('id') || '')
+              } else if (pathname === '/api/music/songList/search') {
+                result = await extraSources.searchSongList('au', urlObj.searchParams.get('text') || '', parseInt(urlObj.searchParams.get('page') || '1'))
+              } else if (pathname === '/api/music/leaderboard/boards') {
+                result = await extraSources.getLeaderboardBoards('au')
+              } else {
+                result = await extraSources.getLeaderboardList('au', urlObj.searchParams.get('bangid') || '')
+              }
+              if (result && Array.isArray(result.list)
+                && (pathname === '/api/music/songList/detail' || pathname === '/api/music/leaderboard/list')) {
+                result.list = result.list.map(normalizeSongInfo)
+              }
+              res.writeHead(200, { 'Content-Type': 'application/json' })
+              res.end(JSON.stringify(result))
+            } catch (err: any) {
+              console.error(`[Audius歌单/榜单] 请求失败 (${pathname}):`, err)
+              res.writeHead(500, { 'Content-Type': 'application/json' })
+              res.end(JSON.stringify({ error: err?.message || 'Audius歌单/榜单请求失败' }))
+            }
+            return
           }
         }
       }

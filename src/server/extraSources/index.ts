@@ -261,24 +261,27 @@ export async function getAlbumSongs(source: string, albumId: string) {
 //   - bili ：走独立音频区 API（排行榜 all_period/music_list、歌单 menu/info+song/of-menu）。
 
 export function hasSongList(source: string): boolean {
-  return source === 'soda' || source === 'bili'
+  return source === 'soda' || source === 'bili' || source === 'au'
 }
 
 export async function getSongListTags(source: string) {
   if (source === 'soda') return soda.getPlaylistTags()
   if (source === 'bili') return bilibili.getSongListTags()
+  if (source === 'au') return audius.getSongListTags()
   throw new Error(`${displayName(source)} 暂不支持歌单分类`)
 }
 
 export async function getSongListList(source: string, tagId: string, page = 1) {
   if (source === 'soda') return soda.getPlaylistList(tagId, page, 20, readCookie('soda'))
   if (source === 'bili') return bilibili.getSongListList(tagId, page)
+  if (source === 'au') return audius.getSongListList(tagId, page)
   throw new Error(`${displayName(source)} 暂不支持歌单列表`)
 }
 
 export async function getSongListDetail(source: string, id: string) {
   if (source === 'soda') return soda.getPlaylistDetail(id, readCookie('soda'))
   if (source === 'bili') return bilibili.getSongListDetail(id)
+  if (source === 'au') return audius.getSongListDetail(id)
   throw new Error(`${displayName(source)} 暂不支持歌单详情`)
 }
 
@@ -292,18 +295,24 @@ export async function searchSongList(source: string, text: string, page = 1, pag
     return cachedSearch(searchCacheKey('bili', 'playlist', text, page, pageSize, ''), () =>
       bilibili.searchPlaylists(text, page))
   }
+  if (id === 'au') {
+    return cachedSearch(searchCacheKey('au', 'playlist', text, page, pageSize, ''), () =>
+      audius.searchSongList(text, page, pageSize))
+  }
   throw new Error(`${displayName(source)} 暂不支持歌单搜索`)
 }
 
 export async function getLeaderboardBoards(source: string) {
   if (source === 'soda') return soda.getBoards()
   if (source === 'bili') return bilibili.getLeaderboardBoards()
+  if (source === 'au') return audius.getLeaderboardBoards()
   throw new Error(`${displayName(source)} 暂不支持排行榜`)
 }
 
 export async function getLeaderboardList(source: string, bangid: string) {
   if (source === 'soda') return soda.getBoardSongs(bangid, readCookie('soda'))
   if (source === 'bili') return bilibili.getLeaderboardList(bangid)
+  if (source === 'au') return audius.getLeaderboardList(bangid)
   throw new Error(`${displayName(source)} 暂不支持排行榜歌曲`)
 }
 

@@ -44,6 +44,39 @@ function pickCover(artwork: any): string {
 }
 
 /**
+ * 把 Audius 曲目原始对象归一化成 LX 歌曲结构（纯函数）。
+ * 搜索 / 榜单 / 歌单详情都复用这一份，避免三处映射漂移。
+ */
+export function adaptTrack(t: any): any | null {
+  if (!t || !t.id || t.is_streamable === false) return null
+  const id = String(t.id)
+  const user = t.user || {}
+  const artistName = String(user.name || '').trim()
+  const artistId = String(user.id || '').trim()
+  return {
+    source: 'au',
+    id,
+    songmid: id,
+    name: String(t.title || id),
+    singer: artistName,
+    albumName: '',
+    albumId: '',
+    interval: secToInterval(Number(t.duration) || 0),
+    img: pickCover(t.artwork),
+    types: [{ type: '128k' }, { type: '320k' }],
+    _types: {},
+    typeUrl: {},
+    artistId: artistId || undefined,
+    artistName: artistName || undefined,
+    singerId: artistId || undefined,
+    meta: {
+      trackId: id,
+      handle: String(user.handle || ''),
+    },
+  }
+}
+
+/**
  * 搜索曲目。匿名，返回结构对齐 extraSources 约定。
  */
 export async function searchSongs(keyword: string, page = 1, pageSize = 20): Promise<{
@@ -64,35 +97,7 @@ export async function searchSongs(keyword: string, page = 1, pageSize = 20): Pro
     throw new Error(`Audius 搜索失败（HTTP ${resp.statusCode}）`)
   }
   const rawList: any[] = Array.isArray(resp.body?.data) ? resp.body.data : []
-  const list = rawList
-    .filter(t => t && t.id && t.is_streamable !== false)
-    .map(t => {
-      const id = String(t.id)
-      const user = t.user || {}
-      const artistName = String(user.name || '').trim()
-      const artistId = String(user.id || '').trim()
-      return {
-        source: 'au',
-        id,
-        songmid: id,
-        name: String(t.title || id),
-        singer: artistName,
-        albumName: '',
-        albumId: '',
-        interval: secToInterval(Number(t.duration) || 0),
-        img: pickCover(t.artwork),
-        types: [{ type: '128k' }, { type: '320k' }],
-        _types: {},
-        typeUrl: {},
-        artistId: artistId || undefined,
-        artistName: artistName || undefined,
-        singerId: artistId || undefined,
-        meta: {
-          trackId: id,
-          handle: String(user.handle || ''),
-        },
-      }
-    })
+  const list = rawList.map(adaptTrack).filter(Boolean)
   // Audius 搜索不返回总数/页数；用「本页条数 + 是否满页」给一个够用的近似值，
   // 让上层分页逻辑（searchAll 翻页）能正常工作。
   return {
@@ -217,4 +222,115 @@ export async function getUserTracks(userId: string, page = 1, pageSize = 50): Pr
 /** 曲目 id 合法性（Audius 短串，6~12 位字母数字） */
 export function isAudiusId(id: string): boolean {
   return /^[0-9A-Za-z]{4,16}$/.test(String(id || '').trim())
+}
+
+// ============================ 排行榜 ============================
+
+/**
+ * Audius 官方 trending 支持的周期（2026-12-06 实测：day/year 返回 400，仅这三个可用）。
+ * bangid 用 au_ 前缀，避免与其它平台的榜单 id 冲突。
+ */
+export const AU_BOARDS = [
+  { bangid: 'au_week', name: 'Audius 周榜', time: 'week' },
+  { bangid: 'au_month', name: 'Audius 月榜', time: 'month' },
+  { bangid: 'au_all', name: 'Audius 总榜', time: 'allTime' },
+] as const
+
+/** bangid → trending time 参数（纯函数，供单测） */
+export function boardTimeOf(bangid: string): string | null {
+  return AU_BOARDS.find(b => b.bangid === String(bangid || '').trim())?.time ?? null
+}
+
+export async function getLeaderboardBoards(): Promise<{ list: any[] }> {
+  return { list: AU_BOARDS.map(b => ({ bangid: b.bangid, name: b.name })) }
+}
+
+export async function getLeaderboardList(bangid: string): Promise<any> {
+  const time = boardTimeOf(bangid)
+  if (!time) throw new Error(`未知 Audius 榜单：${bangid}`)
+  const resp = await request<any>(`${API_BASE}/tracks/trending?app_name=${APP_NAME}&time=${time}&limit=50`, {
+    timeout: SEARCH_TIMEOUT,
+  })
+  if (resp.statusCode !== 200) throw new Error(`Audius 榜单获取失败（HTTP ${resp.statusCode}）`)
+  const rawList: any[] = Array.isArray(resp.body?.data) ? resp.body.data : []
+  const list = rawList.map(adaptTrack).filter(Boolean)
+  return {
+    list,
+    total: list.length,
+    boardName: AU_BOARDS.find(b => b.time === time)?.name || 'Audius',
+  }
+}
+
+// ============================ 歌单 ============================
+
+/** 把 Audius playlist 原始对象归一化成 LX 歌单卡片结构（纯函数） */
+export function adaptPlaylist(p: any): any | null {
+  if (!p || !p.id) return null
+  const user = p.user || {}
+  return {
+    source: 'au',
+    id: String(p.id),
+    name: String(p.playlist_name || p.title || p.id),
+    img: pickCover(p.artwork),
+    author: String(user.name || ''),
+    authorId: String(user.id || ''),
+    count: Array.isArray(p.tracks) ? p.tracks.length : Number(p.track_count || 0),
+    desc: String(p.description || ''),
+    meta: { playlistId: String(p.id), handle: String(user.handle || '') },
+  }
+}
+
+export async function getSongListTags(): Promise<any> {
+  // Audius 没有官方分类目录，用「推荐歌单」一个分类承载 playlists/trending
+  return {
+    tags: [{ name: '推荐歌单', list: [{ id: 'recommend', name: 'Audius 推荐歌单' }] }],
+    hotTag: { id: 'recommend', name: 'Audius 推荐歌单' },
+  }
+}
+
+export async function getSongListList(tagId: string, page = 1, pageSize = 20): Promise<any> {
+  // tagId 目前只有 recommend，忽略（ Audius trending 不分页，用 limit+offset 近似）
+  const params = new URLSearchParams({
+    app_name: APP_NAME,
+    limit: String(Math.max(1, Math.min(100, pageSize))),
+    offset: String(Math.max(0, (page - 1) * pageSize)),
+  })
+  const resp = await request<any>(`${API_BASE}/playlists/trending?${params.toString()}`, {
+    timeout: SEARCH_TIMEOUT,
+  })
+  if (resp.statusCode !== 200) throw new Error(`Audius 歌单列表获取失败（HTTP ${resp.statusCode}）`)
+  const raw: any[] = Array.isArray(resp.body?.data) ? resp.body.data : []
+  const list = raw.map(adaptPlaylist).filter(Boolean)
+  return { list, total: raw.length, allPage: raw.length >= pageSize ? page + 1 : page }
+}
+
+export async function getSongListDetail(id: string): Promise<any> {
+  const pid = String(id || '').replace(/^au_/, '').trim()
+  if (!pid) throw new Error('缺少 Audius 歌单 ID')
+  const resp = await request<any>(`${API_BASE}/playlists/${encodeURIComponent(pid)}?app_name=${APP_NAME}`, {
+    timeout: SEARCH_TIMEOUT,
+  })
+  if (resp.statusCode !== 200) throw new Error(`Audius 歌单不存在（${pid}）`)
+  const raw = resp.body?.data
+  const p = Array.isArray(raw) ? raw[0] : raw
+  if (!p) throw new Error(`Audius 歌单不存在（${pid}）`)
+  const info = adaptPlaylist(p)
+  const list = (Array.isArray(p.tracks) ? p.tracks : []).map(adaptTrack).filter(Boolean)
+  return { ...(info || {}), list, total: list.length }
+}
+
+export async function searchSongList(text: string, page = 1, pageSize = 20): Promise<any> {
+  const params = new URLSearchParams({
+    query: String(text || ''),
+    app_name: APP_NAME,
+    limit: String(Math.max(1, Math.min(100, pageSize))),
+    offset: String(Math.max(0, (page - 1) * pageSize)),
+  })
+  const resp = await request<any>(`${API_BASE}/playlists/search?${params.toString()}`, {
+    timeout: SEARCH_TIMEOUT,
+  })
+  if (resp.statusCode !== 200) throw new Error(`Audius 歌单搜索失败（HTTP ${resp.statusCode}）`)
+  const raw: any[] = Array.isArray(resp.body?.data) ? resp.body.data : []
+  const list = raw.map(adaptPlaylist).filter(Boolean)
+  return { list, total: raw.length, allPage: raw.length >= pageSize ? page + 1 : page }
 }
