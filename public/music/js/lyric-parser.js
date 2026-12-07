@@ -125,10 +125,14 @@ try {
                                 timeArr.splice(2, 1, ...timeArr[2].split('.'))
                             }
 
+                            // [Fix 批次4] LRC 毫秒是「秒的小数部分」：.3=300ms、.34=340ms、.123=123ms。
+                            // 旧代码 parseInt 直接当整数毫秒，导致一位/两位毫秒早 297/306ms。
+                            // 右补零到 3 位再取前 3 位：3→300、34→340、123→123，三位数完全不变。
+                            const msPart = ((timeArr[3] || '') + '000').slice(0, 3)
                             const lineTime = parseInt(timeArr[0]) * 60 * 60 * 1000 +
                                 parseInt(timeArr[1]) * 60 * 1000 +
                                 parseInt(timeArr[2]) * 1000 +
-                                parseInt(timeArr[3] || 0);
+                                parseInt(msPart);
 
                             // 解析逐字歌词
                             const words = []
@@ -138,7 +142,9 @@ try {
                             while ((wordMatch = wordExp.exec(textContent)) !== null) {
                                 words.push({
                                     startTime: parseInt(wordMatch[1]),
-                                    duration: parseInt(wordMatch[2]),
+                                    // [Fix 批次4] duration=0/缺失统一兜底 200ms，与常规列表/沉浸层
+                                    // 的 Math.max(1, w.duration||200) 口径一致，避免除零与扫光瞬跳
+                                    duration: parseInt(wordMatch[2]) || 200,
                                     text: wordMatch[3]
                                 })
                             }
@@ -150,7 +156,7 @@ try {
                                 while ((wordMatch2 = wordExp2.exec(textContent)) !== null) {
                                     words.push({
                                         startTime: parseInt(wordMatch2[1]),
-                                        duration: parseInt(wordMatch2[2]),
+                                        duration: parseInt(wordMatch2[2]) || 200,
                                         text: wordMatch2[3]
                                     })
                                 }
