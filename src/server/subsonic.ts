@@ -4375,18 +4375,18 @@ class SubsonicHandler {
         // 4. 执行本地检索过滤
         let matchedSongs = queryForFilter
             ? allLocalSongs.filter(({ music }) =>
-                music.name.toLowerCase().includes(queryForFilter) ||
-                music.singer.toLowerCase().includes(queryForFilter) ||
+                String(music.name || '').toLowerCase().includes(queryForFilter) ||
+                String(music.singer || '').toLowerCase().includes(queryForFilter) ||
                 ((music as any).meta?.albumName || '').toLowerCase().includes(queryForFilter)
             )
             : allLocalSongs
 
         let matchedArtists = queryForFilter
-            ? allLocalArtists.filter(a => a.name.toLowerCase().includes(queryForFilter))
+            ? allLocalArtists.filter(a => String(a.name || '').toLowerCase().includes(queryForFilter))
             : allLocalArtists
 
         let matchedAlbums = queryForFilter
-            ? allLocalAlbums.filter(a => a.name.toLowerCase().includes(queryForFilter) || a.artist.toLowerCase().includes(queryForFilter))
+            ? allLocalAlbums.filter(a => String(a.name || '').toLowerCase().includes(queryForFilter) || String(a.artist || '').toLowerCase().includes(queryForFilter))
             : allLocalAlbums
 
         // 5. 分页参数解析
