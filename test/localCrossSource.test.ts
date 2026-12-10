@@ -28,8 +28,8 @@ const code = [
   slice('function normalizeSongMatchText', 'function getSongDurationDiff'),
   // timeToSeconds 等时间工具
   slice('function timeToSeconds', 'function getSourceName'),
-  // 被测函数本体
-  slice('async function pickLocalCachedCandidate', 'async function findOtherSourceMatch'),
+  // 被测函数本体（单数版；用完整签名避免误命中后面新增的复数 pickLocalCachedCandidates）
+  slice('async function pickLocalCachedCandidate(song)', 'async function findOtherSourceMatch'),
 ].join('\n')
 
 /** 构造沙箱：ServerFileState 与 checkServerCache 都是可注入的桩 */

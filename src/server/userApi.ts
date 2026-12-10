@@ -2858,7 +2858,10 @@ export async function callUserApiGetMusicUrl(
         if (plan.blocked.length > 0) {
             const names = plan.blocked.map((a: any) => a.info?.name).join('、')
             if (plan.rescuedAll) {
-                console.log(`[自定义源] ${source}/${quality} 档的源全部处于短路期，本次忽略账本放行探路：${names}`)
+                // 全短路：plan.candidates 只含低频放行的那 1 个探路源（可能为空＝都还没到探路间隔）
+                candidates = plan.candidates
+                const probeName = plan.candidates.map((a: any) => a.info?.name).join('、') || '无（均未到探路间隔，走兜底）'
+                console.log(`[自定义源] ${source}/${quality} 档的源全部处于短路期，本次低频放行 ${plan.candidates.length} 个探路源：${probeName}（其余 ${plan.blocked.length - plan.candidates.length} 个本轮不试）`)
             } else {
                 candidates = plan.candidates
                 console.log(`[自定义源] ${plan.blocked.length} 个音源在 ${source}/${quality} 档已连续失败且零成功，` +

@@ -5928,6 +5928,8 @@ async function resolveSongUrl(song, quality, isSilent = false, isRetry = false, 
         if (result.errorMsg) throw new Error(result.errorMsg);
         return result;
     } catch (error) {
+        // [缓存优先探测] 切歌导致的探测取消：直接冒泡，不触发降级/换源 fallback
+        if (error && error.message === '__CACHE_PROBE_ABORTED__') throw error;
         if (disableFallback) {
             throw error;
         }
@@ -6380,6 +6382,167 @@ async function pickLocalCachedCandidate(song) {
 }
 
 /**
+ * [A′ 兜底] 宽松版本地候选：只按歌名找所有版本（不同歌手也算），
+ * 供 recovery 兜底时逐个试播筛选——坏文件（如 CENC 残片）也会被列出，由浏览器试播淘汰。
+ * 注意：不改 getSongMatchScore（它服务换源排序，歌手必须匹配），这里另起宽松判据。
+ */
+async function pickLocalCachedCandidates(song, { forceRefresh = true } = {}) {
+    if (!song || !song.name) return [];
+    if (!window.ServerFileState || typeof window.ServerFileState.all !== 'function') return [];
+
+    let entries = [];
+    try {
+        // 强制刷新：好版本可能刚由后台下载完成，ServerFileState 有 60s TTL
+        if (forceRefresh && window.ServerFileState.invalidate) window.ServerFileState.invalidate();
+        await window.ServerFileState.ensure(forceRefresh);
+        entries = window.ServerFileState.all();
+    } catch (e) {
+        return [];
+    }
+    if (!entries.length) return [];
+
+    const targetName = normalizeSongMatchText(song.name);
+    if (!targetName) return [];
+
+    const scored = [];
+    for (const item of entries) {
+        if (!item || !item.filename || !item.name) continue;
+        const itemName = normalizeSongMatchText(item.name);
+        if (!itemName) continue;
+        // 宽松：歌名包含关系即可（"一眼万年（R&B)" 经 normalize 去括号后 == "一眼万年"）
+        if (!itemName.includes(targetName) && !targetName.includes(itemName)) continue;
+        // 仍排除明显不同曲：候选是 Live/伴奏/remix 而原曲不是
+        if (isVersionMismatch(item.name, song.name)) continue;
+
+        const key = item.songmid || item.id;
+        if (!key) continue;
+        try {
+            const hit = await checkServerCache(
+                { id: key, songmid: key, songId: key, source: item.source, name: item.name, singer: item.singer },
+                item.quality,
+            );
+            if (!hit || !hit.exists || hit.isCollision || !hit.url) continue;
+            // 打分：歌名完全相同优先；同歌手加分；时长接近加分（都不作为硬性门槛）
+            let score = itemName === targetName ? 100 : 60;
+            if (isSingerMatch(item.singer, song.singer)) score += 20;
+            const diff = Math.abs((timeToSeconds(item.interval) || 0) - (timeToSeconds(song.interval) || 0));
+            if (diff && diff <= 8) score += 10 - diff;
+            scored.push({
+                ...song,
+                id: key,
+                songmid: key,
+                source: item.source,
+                name: item.name,
+                singer: item.singer,
+                interval: item.interval || song.interval,
+                quality: hit.quality || item.quality,
+                isLocal: true,
+                url: hit.url,
+                _matchScore: score,
+                _tier: 0,
+                _localHit: true,
+            });
+        } catch (e) {
+            console.warn('[AutoSource] 本地候选校验失败:', item.name, e && e.message);
+        }
+    }
+    scored.sort((a, b) => b._matchScore - a._matchScore);
+    console.log(`[AutoSource] 宽松本地候选 ${scored.length} 个:`, scored.map(s => `${s.singer}/${s.quality}`).join('、'));
+    return scored;
+}
+
+/**
+ * [A′ 兜底] 浏览器试播探测：真用 <audio> 加载一次，能触发 loadeddata 且有有限时长才算可播。
+ * 坏缓存（如 CENC 残片，浏览器报 MEDIA_ELEMENT_ERROR: Format error）在这里被淘汰。
+ * @param {string} url 已带 token 的缓存地址（checkServerCache 返回）
+ * @param {() => boolean} shouldAbort 切歌/换请求时返回 true，立即中止并清理，避免泄漏 audio
+ * @param {number} timeoutMs 超时（默认 3500ms）
+ */
+function probePlayable(url, shouldAbort, timeoutMs = 3500) {
+    return new Promise((resolve) => {
+        if (!url || (shouldAbort && shouldAbort())) return resolve(false);
+        const audio = new Audio();
+        let done = false, timer = null, abortTimer = null;
+        const cleanup = () => {
+            if (timer) clearTimeout(timer);
+            if (abortTimer) clearInterval(abortTimer);
+            audio.onloadeddata = audio.oncanplay = audio.onerror = null;
+            try { audio.pause(); audio.removeAttribute('src'); audio.load(); } catch (e) { }
+        };
+        const finish = (ok) => {
+            if (done) return;
+            done = true;
+            cleanup();
+            resolve(ok);
+        };
+        timer = setTimeout(() => finish(false), timeoutMs);
+        abortTimer = setInterval(() => {
+            if (shouldAbort && shouldAbort()) finish(false);
+        }, 200);
+        audio.preload = 'auto';
+        audio.onloadeddata = () => finish(Number.isFinite(audio.duration) && audio.duration > 0);
+        audio.oncanplay = () => finish(true);
+        audio.onerror = () => finish(false);
+        try { audio.src = url; } catch (e) { finish(false); }
+    });
+}
+
+/**
+ * [缓存优先探测] 首次点播时，确认本地缓存真能播：
+ *  ① 精确命中的 url 先试播，能播就直接播（快路径）；
+ *  ② 不能播（如 CENC 残片，浏览器 code=4）→ 用宽松匹配找同名其它版本，逐个试播，
+ *     第一个能播的当 server_cache 返回。
+ * 只被 fetchSongUrl 的首次点播分支调用；探测可被 shouldAbort 取消（切歌）。
+ */
+async function findPlayableLocalCache(song, quality, preciseHit, shouldAbort) {
+    // ① 精确命中：先试播确认能播
+    if (preciseHit && preciseHit.exists && !preciseHit.isCollision && preciseHit.url) {
+        const preciseUrl = await applyAutoProxy(preciseHit.url, song);
+        if (shouldAbort()) return null;
+        if (await probePlayable(preciseUrl, shouldAbort)) {
+            console.log(`[CacheProbe] 精确缓存可播，直接播放: ${song.name} (${preciseHit.quality || quality})`);
+            return { url: preciseUrl, sourceType: 'server_cache', quality: preciseHit.quality || quality, folder: preciseHit.folder };
+        }
+        if (shouldAbort()) return null;
+        console.warn(`[CacheProbe] 精确缓存不可播，改找同名其它版本: ${song.name}`);
+    }
+    // ② 宽松候选：同名版本逐个试播，最多 6 个；跳过已判坏的精确 url
+    let candidates = [];
+    try {
+        candidates = await pickLocalCachedCandidates(song);
+    } catch (e) {
+        console.warn('[CacheProbe] 宽松匹配失败:', e && e.message);
+        return null;
+    }
+    if (shouldAbort()) return null;
+    const badUrl = preciseHit && preciseHit.url ? preciseHit.url : '';
+    let tried = 0;
+    for (const hit of candidates) {
+        if (shouldAbort()) return null;
+        if (tried >= 6) break;
+        if (badUrl && hit.url === badUrl) continue;   // 已判坏的精确命中不再试
+        tried++;
+        const playUrl = await applyAutoProxy(hit.url, song);
+        if (shouldAbort()) return null;
+        if (!(await probePlayable(playUrl, shouldAbort))) {
+            console.warn(`[CacheProbe] 跳过不可播版本: ${hit.name} - ${hit.singer} (${hit.quality})`);
+            continue;
+        }
+        if (shouldAbort()) return null;
+        console.log(`[CacheProbe] 命中可播缓存版本: ${hit.singer}/${hit.quality}`);
+        return {
+            url: playUrl,
+            sourceType: 'server_cache',
+            quality: hit.quality,
+            folder: hit.folder || 'cache',
+            sourceName: hit.singer,
+            sourceId: hit.id,
+        };
+    }
+    return null;
+}
+
+/**
  * 跨平台寻找相同歌曲的匹配逻辑
  * 基本规则：歌名+歌手+时长匹配
  */
@@ -6755,12 +6918,21 @@ async function fetchSongUrl(song, quality, isRetry = false, isSilent = false, op
     const allowServerCache = settings.preferServerCache !== false && !shouldBypassServerCache;
     if (allowServerCache) {
         let cacheResult = await checkServerCache(cleanedSong, quality, !!isRetry);
-        if (cacheResult.exists && !cacheResult.isCollision) {
+        // [缓存优先探测] 仅"首次点播播放"做试播：排除预读(isSilent)、下载/重试(isRetry)、显式绕缓存。
+        // 目的：精确命中坏缓存（如 CENC 残片）时不直接返回，改找同名可播版本，避免等在线全败+弹红。
+        const cacheProbeAllowed = !isRetry && !isSilent && options.bypassCache !== true;
+        if (cacheProbeAllowed) {
+            const capturedRequestId = currentLoadingRequestId;
+            const shouldAbort = () => currentLoadingRequestId !== capturedRequestId;
+            const playable = await findPlayableLocalCache(song, quality, cacheResult, shouldAbort);
+            if (shouldAbort()) throw new Error('__CACHE_PROBE_ABORTED__');
+            if (playable) return playable;
+            // 没找到可播缓存（探测也没通过）→ 继续往下走在线取链，不要返回坏缓存
+        } else if (cacheResult.exists && !cacheResult.isCollision) {
+            // 预读/下载/重试保持原逻辑：精确命中直接用，不探测
             const actualQuality = cacheResult.quality || quality;
             console.log(`[Cache] Server Hit: ${cleanedSong.name} (${actualQuality})`);
-            let serverCacheUrl = cacheResult.url;
-            // 应用代理逻辑 (以防服务器缓存返回的是原始 HTTP 链接)
-            serverCacheUrl = await applyAutoProxy(serverCacheUrl, song);
+            let serverCacheUrl = await applyAutoProxy(cacheResult.url, song);
             return { url: serverCacheUrl, sourceType: 'server_cache', quality: actualQuality, folder: cacheResult.folder };
         }
     }
@@ -6821,6 +6993,14 @@ async function fetchSongUrl(song, quality, isRetry = false, isSilent = false, op
                 if (typeof RecoveryToast !== 'undefined' && RecoveryToast.isActive()) {
                     const sourceName = attempt.sourceName || attempt.name;
                     if (sourceName && sourceName !== song.name) {
+                        // [换源去重] 解析成功的源立刻记进「已试清单」：即使它拿到 URL 但最终播不出，
+                        // 重进 runRecoveryFlow 时也不会再把同一批源反复排进候选（截图里十几轮循环的根因）。
+                        if (currentRecoveryState) {
+                            const plat = song.source;
+                            const tried = currentRecoveryState.triedApiSourcesByPlatform?.[plat]
+                                || (currentRecoveryState.triedApiSourcesByPlatform[plat] = []);
+                            if (!tried.includes(sourceName)) tried.push(sourceName);
+                        }
                         RecoveryToast.show(song, `[${sourceName}] ${attempt.status === 'success' ? '解析成功' : '尝试失败'}...`, {
                             triedPlatform: sourceName,
                             quality: quality,
@@ -7663,11 +7843,66 @@ window.playFromView = playFromView;
 const MAX_CONSECUTIVE_UNPLAYABLE = 3;
 let consecutiveUnplayableCount = 0;
 
+// [换源死循环护栏] 同一首歌的换源上限与总时限。
+// 研判数据（246 实测）：一轮固定 3 源、串行约 5~6 秒，正常可播的歌基本第 1 轮就成功；
+// 6 轮 ≈ 30~40 秒已给偶发失败充足冗余，90 秒硬停覆盖最坏情况。只兜底，不替代去重修复。
+const MAX_RECOVERY_ROUNDS_PER_SONG = 6;
+const MAX_RECOVERY_MS_PER_SONG = 90000;
+
+/**
+ * [A′ 兜底] 换源彻底无果时，用宽松匹配找本地所有版本，逐个浏览器试播，
+ * 第一个能播的直接播。标志位保证只做一次；不计入换源轮数/连续失败数。
+ */
+async function tryServerCacheFallback(state) {
+    if (!state || state.serverCacheFallbackTried) return false;
+    state.serverCacheFallbackTried = true;
+    const shouldAbort = () => !currentRecoveryState || currentRecoveryState.thisRequestId !== state.thisRequestId;
+    let candidates = [];
+    try {
+        candidates = await pickLocalCachedCandidates(state.originalSong || state.currentSong);
+    } catch (e) {
+        console.warn('[Recovery] 缓存兜底匹配失败:', e && e.message);
+    }
+    if (shouldAbort()) return false;
+    for (const hit of candidates) {
+        if (shouldAbort()) return false;
+        const ok = await probePlayable(hit.url, shouldAbort);
+        if (shouldAbort()) return false;
+        if (!ok) {
+            console.warn(`[Recovery] 缓存候选不可播，跳过: ${hit.name} - ${hit.singer} (${hit.quality})`);
+            continue;
+        }
+        console.log(`[Recovery] 缓存兜底命中可播版本: ${hit.name} - ${hit.singer} (${hit.quality})`);
+        RecoveryToast.show(hit, `已找到本地可播放版本：${hit.singer} (${hit.quality})`, {
+            triedPlatform: hit.source, quality: hit.quality, status: 'success'
+        });
+        // isRetry=false 才会走 fetchSongUrl:6744 本地直命中 → sourceType=server_cache → 失败进 local_retry，不绕回换源
+        playSong(hit, state.currentIndex, hit.quality, false);
+        return true;
+    }
+    return false;
+}
+
 async function runRecoveryFlow(error, savedResumeTime, state = currentRecoveryState) {
     if (!state) return;
 
     if (state !== currentRecoveryState) {
         console.log('[Recovery] Aborted because user played another song.');
+        return;
+    }
+
+    // [换源死循环护栏] 同一首歌换源超过轮数/时限就停下，交给用户处理，
+    // 避免「解析成功却播不出」时同一批源反复循环十几轮把界面顶死。
+    state.recoveryRoundCount = (state.recoveryRoundCount || 0) + 1;
+    const elapsedMs = Date.now() - (state.recoveryStartedAt || Date.now());
+    if (state.recoveryRoundCount > MAX_RECOVERY_ROUNDS_PER_SONG || elapsedMs > MAX_RECOVERY_MS_PER_SONG) {
+        console.warn(`[Recovery] 单曲换源超限：${state.recoveryRoundCount} 轮 / ${Math.round(elapsedMs)}ms，停止自动换源`);
+        // [A′ 兜底] 护栏要停之前，最后给一次本地缓存兜底（不计入轮数）
+        if (await tryServerCacheFallback(state)) return;
+        RecoveryToast.error('多次自动换源仍无法播放，已停止重试。请手动切换平台或检查音源');
+        showToast('error', '多次自动换源仍无法播放，已停止重试', 5000);
+        setPlayerStatus('已暂停：多次换源仍无法播放', null, true);
+        updatePlayButton(false);
         return;
     }
 
@@ -7741,7 +7976,7 @@ async function runRecoveryFlow(error, savedResumeTime, state = currentRecoverySt
 
             if (nextResult && nextResult.url && !nextResult.errorMsg) {
                 console.log(`[Recovery] ✓ 命中同平台备选源 [${nextResult.sourceName}]，准备重新缓冲播放`);
-                state.currentApiSourceName = nextResult.sourceName || '';
+                state.currentApiSourceName = nextResult.sourceName || nextResult.sourceId || '';
                 state.currentApiSourceId = nextResult.sourceId || '';
                 state.currentHasMoreSources = !!nextResult.hasMoreSources;
 
@@ -7770,6 +8005,8 @@ async function runRecoveryFlow(error, savedResumeTime, state = currentRecoverySt
     const { steps, currentStepIndex } = state;
     if (currentStepIndex >= steps.length) {
         // All recovery steps exhausted
+        // [A′ 兜底] 所有换源都失败时，最后试一次本地缓存里的可播版本
+        if (await tryServerCacheFallback(state)) return;
         setPlayerStatus('播放失败');
         RecoveryToast.error(`所有备选源均无法播放: ${error.message || '未知错误'}`);
         updatePlayButton(false);
@@ -8010,6 +8247,11 @@ async function playSong(song, index, forceQuality = null, noPlay = false, isRetr
             samePlatformExhausted: false,
             failureStage: 'resolve',
             stageAdjusted: false,
+            // [换源死循环护栏] 按「单曲」统计换源轮数与耗时，
+            // 原有 MAX_CONSECUTIVE_UNPLAYABLE 只数「连续几首」，同一首循环几十次都拦不住。
+            recoveryRoundCount: 0,
+            recoveryStartedAt: Date.now(),
+            serverCacheFallbackTried: false,   // 服务端缓存兜底每次 recovery 只做一次
             steps: steps,
             currentStepIndex: 0,
             thisRequestId: thisRequestId
@@ -8136,7 +8378,7 @@ async function playSong(song, index, forceQuality = null, noPlay = false, isRetr
         if (currentLoadingRequestId !== thisRequestId) return;
 
         if (currentRecoveryState) {
-            currentRecoveryState.currentApiSourceName = urlResult.sourceName || '';
+            currentRecoveryState.currentApiSourceName = urlResult.sourceName || urlResult.sourceId || '';
             currentRecoveryState.currentApiSourceId = urlResult.sourceId || '';
             currentRecoveryState.currentHasMoreSources = !!urlResult.hasMoreSources;
         }

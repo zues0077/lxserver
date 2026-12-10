@@ -28,9 +28,9 @@ const target = (quality = 'flac', id = 's1') => ({ owner: 'open', id, platform: 
 
 test.beforeEach(() => resetQualityLedger())
 
-test('默认阈值：3 次样本、1 小时短路、6 小时过期', () => {
+test('默认阈值：3 次样本、1 小时短路、6 小时过期、5 分钟探路间隔', () => {
   assert.deepStrictEqual(getQualityLedgerOptions(), {
-    minSamples: 3, blockMs: HOUR, idleResetMs: 6 * HOUR,
+    minSamples: 3, blockMs: HOUR, idleResetMs: 6 * HOUR, probeIntervalMs: 5 * 60_000,
   })
 })
 
@@ -187,11 +187,36 @@ test('applyQualityLedger：多个被短路源保持原有相对顺序排到队�
   assert.strictEqual(r.reserve, 2)
 })
 
-test('applyQualityLedger：全部短路 → 全体放行探路（账本不允许造成无源可用）', () => {
+test('applyQualityLedger：全部短路 → 低频放行单个探路源（账本不允许造成无源可用）', () => {
   const a = api('open', 'a')
   for (let i = 0; i < 3; i++) noteQualityResult({ owner: 'open', id: 'a', platform: 'kw', quality: 'flac' }, false, T0 + i)
   const r = applyQualityLedger([a], 'kw', 'flac', T0 + 10)
+  // 首次全短路：lastProbeAt=0，放行这一个源探路
   assert.deepStrictEqual(r.candidates, [a])
   assert.strictEqual(r.blocked.length, 1)
   assert.strictEqual(r.rescuedAll, true)
+
+  // 紧接着再来一轮：距上次探路不足 probeIntervalMs，本轮不放行（走调用方无源兜底）
+  const r2 = applyQualityLedger([a], 'kw', 'flac', T0 + 10 + 1000)
+  assert.deepStrictEqual(r2.candidates, [])
+  assert.strictEqual(r2.rescuedAll, true, '仍标记为全短路，只是本轮无源可探')
+
+  // 过了探路间隔：再次放行
+  const r3 = applyQualityLedger([a], 'kw', 'flac', T0 + 10 + 5 * 60_000)
+  assert.deepStrictEqual(r3.candidates, [a])
+})
+
+test('applyQualityLedger：全部短路且多源时，只放行最久没探的一个，并按间隔轮转', () => {
+  const a = api('open', 'a'); const b = api('open', 'b'); const c = api('open', 'c')
+  for (const id of ['a', 'b', 'c']) {
+    for (let i = 0; i < 3; i++) noteQualityResult({ owner: 'open', id, platform: 'kw', quality: 'flac' }, false, T0 + i)
+  }
+  // lastProbeAt 都=0，取排序第一个（初始相对顺序 a,b,c → a）
+  const r1 = applyQualityLedger([a, b, c], 'kw', 'flac', T0 + 10)
+  assert.deepStrictEqual(r1.candidates.map((x: any) => x.info.id), ['a'])
+  // 下一轮：a 刚探过（T0+10），b/c 还是 0，最久未探的排前 → b
+  const r2 = applyQualityLedger([a, b, c], 'kw', 'flac', T0 + 10 + 1000)
+  assert.deepStrictEqual(r2.candidates.map((x: any) => x.info.id), ['b'])
+  const r3 = applyQualityLedger([a, b, c], 'kw', 'flac', T0 + 10 + 2000)
+  assert.deepStrictEqual(r3.candidates.map((x: any) => x.info.id), ['c'])
 })

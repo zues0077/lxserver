@@ -39,6 +39,8 @@ export interface QualityLedgerOptions {
     blockMs: number
     /** 多久没被触碰就把记录当过期，重新计数 */
     idleResetMs: number
+    /** 全短路时探路的最小间隔：距上次探路不足此时长的源本轮不放行 */
+    probeIntervalMs: number
 }
 
 export interface QualityRecord {
@@ -50,12 +52,15 @@ export interface QualityRecord {
     blockedUntil: number
     /** 累计被短路几次（探路失败会 +1），排障用 */
     blocks: number
+    /** 上次作为「全短路探路源」被放行的时刻（0 = 从未）。用于低频节流，避免死源每轮全放 */
+    lastProbeAt: number
 }
 
 const DEFAULTS: QualityLedgerOptions = {
     minSamples: 3,
     blockMs: 60 * 60 * 1000,
     idleResetMs: 6 * 60 * 60 * 1000,
+    probeIntervalMs: 5 * 60 * 1000,
 }
 
 let options: QualityLedgerOptions = { ...DEFAULTS }
@@ -92,7 +97,7 @@ export const noteQualityResult = (
     let rec = ledger.get(key)
     if (rec && now - rec.lastAttemptAt > options.idleResetMs) rec = undefined
     if (!rec) {
-        rec = { attempts: 0, successes: 0, lastAttemptAt: 0, lastFailAt: 0, blockedUntil: 0, blocks: 0 }
+        rec = { attempts: 0, successes: 0, lastAttemptAt: 0, lastFailAt: 0, blockedUntil: 0, blocks: 0, lastProbeAt: 0 }
     }
     rec.attempts += 1
     rec.lastAttemptAt = now
@@ -154,6 +159,10 @@ export const filterByQualityLedger = (
  *   - 可用源全败 → 兜底再试它们一次，把「误杀」从失败降级成慢一拍（不会更坏）。
  *
  * 调用方必须处理 `rescuedAll`（全部在短路期）：那是探路，也是防死锁兜底。
+ * 全短路时**不再每轮把所有死源全放**，而是按 probeIntervalMs 低频放行 1 个
+ * 最久没探过的源：既保留「上游修好后最多一个间隔就能自愈」，又不会让每个
+ * 播放请求都陪所有死源白跑一轮超时。返回 `candidates` 即本轮真正放行的源
+ * （可能为空——全部未到探路间隔，调用方应走无源兜底）。
  */
 export const applyQualityLedger = (
     candidates: any[],
@@ -163,7 +172,31 @@ export const applyQualityLedger = (
 ): { candidates: any[]; blocked: any[]; rescuedAll: boolean; reserve: number } => {
     const { usable, blocked } = filterByQualityLedger(candidates, platform, quality, now)
     if (blocked.length === 0) return { candidates, blocked, rescuedAll: false, reserve: 0 }
-    if (usable.length === 0) return { candidates, blocked, rescuedAll: true, reserve: 0 }
+    if (usable.length === 0) {
+        // 全短路：低频单源探路。按 lastProbeAt 升序（最久没探的优先），
+        // 且距上次探路不足 probeIntervalMs 的源本轮不放行。
+        const recKey = (api: any): string => qualityLedgerKey({
+            owner: String(api?.info?.owner || ''),
+            id: String(api?.info?.id || ''),
+            platform,
+            quality,
+        })
+        const eligible = blocked
+            .map((api) => ({ api, rec: ledger.get(recKey(api)) }))
+            .filter(({ rec }) => !rec || now - (rec.lastProbeAt || 0) >= options.probeIntervalMs)
+            .sort((a, b) => (a.rec?.lastProbeAt || 0) - (b.rec?.lastProbeAt || 0))
+        const probe = eligible[0]
+        if (!probe) return { candidates: [], blocked, rescuedAll: true, reserve: 0 }
+        // 标记本次探路时刻（失败会由 noteQualityResult 续封，成功会清零；此处只记「探过」）
+        const key = recKey(probe.api)
+        const rec = ledger.get(key)
+        if (rec) {
+            rec.lastProbeAt = now
+            ledger.set(key, rec)
+            try { markLedgerDirty() } catch { /* 落盘标记失败不影响取链 */ }
+        }
+        return { candidates: [probe.api], blocked, rescuedAll: true, reserve: 0 }
+    }
     return { candidates: [...usable, ...blocked], blocked, rescuedAll: false, reserve: blocked.length }
 }
 
@@ -241,6 +274,7 @@ export const importQualityLedgerState = (state: any, now: number = Date.now()): 
         if (pick(o.minSamples)) next.minSamples = pick(o.minSamples)
         if (pick(o.blockMs)) next.blockMs = pick(o.blockMs)
         if (pick(o.idleResetMs)) next.idleResetMs = pick(o.idleResetMs)
+        if (pick(o.probeIntervalMs)) next.probeIntervalMs = pick(o.probeIntervalMs)
         options = { ...options, ...next }
     }
     let n = 0
@@ -259,6 +293,8 @@ export const importQualityLedgerState = (state: any, now: number = Date.now()): 
             lastFailAt: Number(rec.lastFailAt) || 0,
             blockedUntil: Number(rec.blockedUntil) || 0,
             blocks: Number(rec.blocks) || 0,
+            // 旧账本没有这个字段（全短路放行刚加），兜底 0：视为「随时可探路」
+            lastProbeAt: Number(rec.lastProbeAt) || 0,
         })
         n += 1
     }
