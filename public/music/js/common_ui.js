@@ -239,6 +239,11 @@ function sortSearchResults(list, keyword, isSong = true) {
 
         let score = calcSimilar(kw, targetText);
 
+        // [有声书/口播降权] 服务端已按内容特征标记 _isAudiobook（专辑名小说词/歌名章节号）。
+        // 这里重排时把这类条目压到末尾——减足够大的数，压过所有正向加权（精确匹配+0.5、本地优先+0.4）。
+        // 不删除、不改数据，只影响显示顺序，保留用户主动选择收听的权利。
+        if (item._isAudiobook) score -= 100;
+
         // 关键词完全包含或精确匹配加权
         const lowerName = (item.name || '').toLowerCase();
         if (lowerName === kw) {

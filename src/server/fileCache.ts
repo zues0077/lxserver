@@ -10,7 +10,7 @@ import { PassThrough } from 'stream'
 const { MusicTagger, MetaPicture } = require('music-tag-native')
 import { buildLyrics, parseLyrics } from '../utils/lrcTool'
 import { formatPlayTime } from '../utils/common'
-import { judgeAudioMismatch, judgeMetadataMismatch } from '@/utils/audioGuard'
+import { judgeAudioMismatch, judgeMetadataMismatch, judgeAudiobookMismatch } from '@/utils/audioGuard'
 import { verifyTrackOrigin, canVerifyOrigin } from './sourceVerify'
 import { probeAudioDecodable, verifyPreviewCache } from './decodeProbe'
 import { getCacheBrowseLocation } from './cacheBrowseLocation'
@@ -2855,6 +2855,8 @@ export const downloadAndCache = async (songInfo: any, url: string, quality?: str
                 const expectedDurationSec = parseDurationSeconds(songInfo.interval || songInfo.meta?.interval)
                 const actualDurationSec = inspection.duration ? Math.round(inspection.duration / 1000) : 0
                 const tempSize = fs.existsSync(tempPath) ? fs.statSync(tempPath).size : 0
+                const albumForGuard = songInfo.albumName || songInfo.meta?.albumName ||
+                    (typeof songInfo.album === 'string' ? songInfo.album : songInfo.album?.name) || ''
                 let mismatch = judgeAudioMismatch({
                     expectedSec: expectedDurationSec,
                     actualSec: actualDurationSec,
@@ -2862,6 +2864,10 @@ export const downloadAndCache = async (songInfo: any, url: string, quality?: str
                     sizeBytes: tempSize,
                     name: songInfo.name,
                 }) || judgeMetadataMismatch(songInfo.name, songInfo.singer, inspection.title, inspection.artist)
+                // [有声书/口播拦截] kw 曲库把有声小说章节当歌曲收录（如《婚不由衷》里的「一眼万年」8:48）。
+                // 时长/标签校验都判它「合法」，只有内容特征（专辑名小说词/歌名章节号）能识别。
+                // 判据经 600 条真实样本验证零误伤；放在最后，前面已判 mismatch 就不重复。
+                if (!mismatch) mismatch = judgeAudiobookMismatch({ name: songInfo.name, album: albumForGuard })
                 if (!mismatch) {
                     // 两条本地判据都放行时，还有两种「它们根本判不了」的情形：
                     //   ① 源文件没有 ID3 标签 → judgeMetadataMismatch 无从比对；

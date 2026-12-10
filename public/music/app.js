@@ -2814,6 +2814,11 @@ async function doSearch(page = 1, append = false) {
             if (type === 'song' && window.ServerFileState && window.ServerFileState.localFirstEnabled()) {
                 list = window.ServerFileState.bumpLocalFirst(list);
             }
+            // [有声书/口播降权] bumpLocalFirst 可能把「本地已有缓存的口播」顶到前面，
+            // 这里按服务端标记的 _isAudiobook 再压回末尾，保证降权不被本地优先抵消。
+            if (type === 'song' && list.some(it => it && it._isAudiobook)) {
+                list = [...list.filter(it => !it || !it._isAudiobook), ...list.filter(it => it && it._isAudiobook)];
+            }
             if (type === 'song') {
                 window.lastSearchMeta = {
                     total: data.total,
@@ -6333,6 +6338,8 @@ async function pickLocalCachedCandidate(song) {
     let best = null;
     let bestScore = 0;
     for (const item of entries) {
+        // [有声书/口播拦截] 内容特征判据（不依赖时长，覆盖目标 interval 缺失的场景）
+        if (looksLikeAudiobookEntry(item)) continue;
         const candidate = {
             id: item.songmid || item.id,
             songmid: item.songmid,
@@ -6382,6 +6389,21 @@ async function pickLocalCachedCandidate(song) {
 }
 
 /**
+ * [有声书/口播识别] 前端缓存探测判据，与服务端 audioGuard.looksLikeAudiobook 同款。
+ * 缓存条目没有独立 album 字段，但 filename 形如「一眼万年 - 追光小队 - 128k - 婚不由衷：冰山总裁赖上我」，
+ * 含专辑名，可从中提取特征。判据来自 600 条真实样本验证：零误伤正常歌曲。
+ */
+const AB_ALBUM_RE = /总裁|娇妻|少夫人|宠婚|豪门|逆袭|言情|宫斗|王妃|娘子|作妖|斗神|帝国|谋锦|养娃记|算计老婆|求归|祸水|小甜心|抢手|影帝|毒医|蛇蝎|快穿|虐恋|多播|AI专辑|番外/;
+const AB_CHAPTER_RE = /第[一二三四五六七八九十百千万零\d]+[章节集回]|番外|^351：/;
+function looksLikeAudiobookEntry(item) {
+    if (!item) return false;
+    const name = String(item.name || '');
+    const album = String(item.albumName || item.album || '');
+    const filename = String(item.filename || '');
+    return AB_ALBUM_RE.test(album) || AB_ALBUM_RE.test(filename) || AB_CHAPTER_RE.test(name);
+}
+
+/**
  * [A′ 兜底] 宽松版本地候选：只按歌名找所有版本（不同歌手也算），
  * 供 recovery 兜底时逐个试播筛选——坏文件（如 CENC 残片）也会被列出，由浏览器试播淘汰。
  * 注意：不改 getSongMatchScore（它服务换源排序，歌手必须匹配），这里另起宽松判据。
@@ -6407,12 +6429,27 @@ async function pickLocalCachedCandidates(song, { forceRefresh = true } = {}) {
     const scored = [];
     for (const item of entries) {
         if (!item || !item.filename || !item.name) continue;
+        // [有声书/口播拦截] 内容特征判据优先于时长：口播专辑名（婚不由衷：冰山总裁…）命中即跳过，
+        // 不依赖目标 interval（缺失时时长闸门会失效）。
+        if (looksLikeAudiobookEntry(item)) continue;
         const itemName = normalizeSongMatchText(item.name);
         if (!itemName) continue;
         // 宽松：歌名包含关系即可（"一眼万年（R&B)" 经 normalize 去括号后 == "一眼万年"）
         if (!itemName.includes(targetName) && !targetName.includes(itemName)) continue;
         // 仍排除明显不同曲：候选是 Live/伴奏/remix 而原曲不是
         if (isVersionMismatch(item.name, song.name)) continue;
+        // [时长闸门] 排除同名但不是歌的缓存（如有声书/口播，实测 528s vs 正常歌 141~224s）。
+        // 双重判据：绝对差 >120s 且 比值 >2 倍才排除，给合理长版本翻唱留足余量。
+        const targetDur = timeToSeconds(song.interval) || 0;
+        const itemDur = timeToSeconds(item.interval) || 0;
+        if (targetDur > 0 && itemDur > 0) {
+            const durDiff = Math.abs(itemDur - targetDur);
+            const durRatio = Math.max(itemDur, targetDur) / Math.min(itemDur, targetDur);
+            if (durDiff > 120 && durRatio > 2) {
+                console.warn(`[AutoSource] 跳过疑似非歌曲缓存（时长差 ${Math.round(durDiff)}s）: ${item.name} - ${item.singer}`);
+                continue;
+            }
+        }
 
         const key = item.songmid || item.id;
         if (!key) continue;

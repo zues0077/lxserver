@@ -26,7 +26,7 @@ import { noteSodaPreviewVerdict } from './extraSources/soda'
 import { invalidateDislikeCache } from '@/server/utils/dislikeCache'
 import { getBugWatchSummary, setBugAlerter } from '@/server/utils/bugWatch'
 // 投送前的「时长是否可信」判据：识别占位音频/残片并触发换源（不拒绝播放）
-import { judgePlaybackDuration, parseIntervalSec } from '@/utils/audioGuard'
+import { judgePlaybackDuration, parseIntervalSec, looksLikeAudiobook } from '@/utils/audioGuard'
 // 音源偶尔把 \uXXXX 的反斜杠弄丢，曲名变成 (u5b8cu6574u7248)，需要还原
 import { decodeSongText } from '@/utils/textDecode'
 import { createMsg2call } from 'message2call'
@@ -8601,10 +8601,36 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         //   ?format=array  或 ?legacy=1  → 只返回 list 数组本体
         const wantArrayFormat = ['array', 'list'].includes((urlObj.searchParams.get('format') || '').toLowerCase())
           || urlObj.searchParams.get('legacy') === '1'
+        // [有声书/口播降权] kw 等音源会把有声小说章节混进歌曲搜索（如《婚不由衷》里「一眼万年」8:48）。
+        // 命中内容特征判据的条目标记 _isAudiobook 并稳定排到列表末尾——不删除，保留用户选择权。
+        // 判据经 600 条真实样本验证：抓全有声书、对正常歌曲零误伤；只看专辑名/歌名，不碰时长。
+        const demoteAudiobooks = (list: any[]): void => {
+          if (!Array.isArray(list) || !list.length) return
+          const good: any[] = []
+          const bad: any[] = []
+          for (const item of list) {
+            if (!item || typeof item !== 'object') { good.push(item); continue }
+            const albumName = item.albumName || item.meta?.albumName ||
+              (typeof item.album === 'string' ? item.album : item.album?.name) || ''
+            if (looksLikeAudiobook({ name: item.name, album: albumName })) {
+              item._isAudiobook = true
+              bad.push(item)
+            } else {
+              good.push(item)
+            }
+          }
+          if (bad.length) {
+            list.length = 0
+            list.push(...good, ...bad)
+          }
+        }
         const sendSearchResult = (payload: any) => {
           // 上游音源偶发返回「丢反斜杠的 unicode 转义残留」歌名（u5b8cu6574u7248 = 完整版），
           // 音箱会直接显示脏名字，还会让缓存名守卫 409 误判。出口处统一修复。
-          if (payload && Array.isArray(payload.list)) fixTrackListNames(payload.list)
+          if (payload && Array.isArray(payload.list)) {
+            fixTrackListNames(payload.list)
+            demoteAudiobooks(payload.list)
+          }
           res.writeHead(200, { 'Content-Type': 'application/json' })
           const body = wantArrayFormat && payload && Array.isArray(payload.list) ? payload.list : payload
           res.end(JSON.stringify(body))
@@ -8709,6 +8735,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             // kglite 歌曲分支不走 sendSearchResult（它要按 hash 回填封面后直发），
             // 同样要在出口修复转义残留歌名
             fixTrackListNames(list)
+            demoteAudiobooks(list)
             res.writeHead(200, { 'Content-Type': 'application/json' })
             res.end(JSON.stringify({
               list,

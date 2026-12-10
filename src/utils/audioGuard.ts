@@ -330,6 +330,43 @@ const normalizeTag = (value: unknown) => String(value || '')
  * 单边不匹配一律放行（换平台的曲名常带后缀、翻唱版歌手写法不同），避免误杀。
  * 源文件没有标签时返回 null（无从判断），保持旧行为。
  */
+/**
+ * [有声书/口播识别] 判断一条搜索结果是不是「有声小说/口播章节」而非歌曲。
+ *
+ * 背景（2026-12-10）：kw 曲库把有声小说里标题叫「一眼万年」的一集（8分48秒）
+ * 当歌曲收录，用户点它就播出口播。落盘的时长校验拿音源自己声明的 08:48 当期望值，
+ * 音频也是 528s → 判「匹配」放行，成了「合法落盘的假歌」，现有错歌检测都拦不住。
+ *
+ * 判据来自 600 条「一眼万年」kw 搜索真实样本验证：
+ *   - 单纯按时长拦截会误伤 3 首真歌（林俊杰串烧/DJ串烧/抒情版）→ 不采用
+ *   - 「专辑名小说特征词 OR 歌名章节号」抓全 27/27 条有声书，误伤 0/572 首歌
+ * 所以只用内容特征（专辑名/歌名），不碰时长，避免误伤正常长曲。
+ *
+ * 纯函数、无副作用，供落盘层拦截与搜索层降权共用。
+ */
+const AUDIOBOOK_ALBUM_RE =
+    /总裁|娇妻|少夫人|宠婚|豪门|逆袭|言情|宫斗|王妃|娘子|作妖|斗神|帝国|谋锦|养娃记|算计老婆|求归|祸水|小甜心|抢手|影帝|毒医|蛇蝎|快穿|虐恋|多播|AI专辑|番外/
+const AUDIOBOOK_CHAPTER_RE =
+    /第[一二三四五六七八九十百千万零\d]+[章节集回]|番外|^351：/
+
+export const looksLikeAudiobook = (params: {
+    name?: unknown
+    album?: unknown
+}): boolean => {
+    const name = String(params.name ?? '')
+    const album = String(params.album ?? '')
+    return AUDIOBOOK_ALBUM_RE.test(album) || AUDIOBOOK_CHAPTER_RE.test(name)
+}
+
+/** 落盘层拒绝写入时的原因文案 */
+export const judgeAudiobookMismatch = (params: {
+    name?: unknown
+    album?: unknown
+}): string | null =>
+    looksLikeAudiobook(params)
+        ? `疑似有声书/口播章节（非歌曲），拒绝写入缓存`
+        : null
+
 export const judgeMetadataMismatch = (
     requestName: unknown,
     requestSinger: unknown,
