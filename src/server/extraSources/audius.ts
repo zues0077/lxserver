@@ -18,12 +18,26 @@
  * 平台特性：曲库偏欧美独立/电子音乐，中文曲多为翻唱/remix，能播但正版覆盖有限。
  */
 
-import { request } from '../musicAccount/http'
+import { request, withTimeout } from '../musicAccount/http'
 
 const API_BASE = 'https://api.audius.co/v1'
 const APP_NAME = 'LxSource'
 const SEARCH_TIMEOUT = 15000
 const URL_TIMEOUT = 12000
+// 歌单/榜单是「点进去就干等」的同步阻塞点：needle 的 response/read_timeout
+// 在「建连后上游挂起」场景兜不住（实测用户点进歌单 60s 无响应）。这里再套一层
+// JS 强超时，到点就降级返回空列表，前端不再一直转圈。正常响应 0.3~1.8s，5s 绰绰有余。
+const LIST_TIMEOUT = 5000
+
+/** 给歌单/榜单请求套 JS 层强超时，超时返回可识别的降级标记（不抛，避免前端干等） */
+async function listRequest<T>(url: string, label: string): Promise<{ resp: any; degraded: boolean }> {
+  try {
+    const resp = await withTimeout(request<any>(url, { timeout: SEARCH_TIMEOUT }), LIST_TIMEOUT, label)
+    return { resp, degraded: false }
+  } catch (e: any) {
+    return { resp: { statusCode: 0, body: null, degraded: true, message: `${label}超时（${LIST_TIMEOUT}ms），已返回空列表` }, degraded: true }
+  }
+}
 
 /** 曲目 id 形态：Audius 是短串（如 QJpGKw），带 au_ 聚合前缀时先剥掉 */
 export function normalizeTrackId(input: any): string {
@@ -260,9 +274,8 @@ export async function getLeaderboardBoards(): Promise<{ list: any[] }> {
 export async function getLeaderboardList(bangid: string): Promise<any> {
   const time = boardTimeOf(bangid)
   if (!time) throw new Error(`未知 Audius 榜单：${bangid}`)
-  const resp = await request<any>(`${API_BASE}/tracks/trending?app_name=${APP_NAME}&time=${time}&limit=50`, {
-    timeout: SEARCH_TIMEOUT,
-  })
+  const { resp, degraded } = await listRequest(`${API_BASE}/tracks/trending?app_name=${APP_NAME}&time=${time}&limit=50`, 'Audius 榜单')
+  if (degraded) return { list: [], total: 0, degraded: true, message: `Audius 榜单超时（${LIST_TIMEOUT}ms），已返回空列表` }
   if (resp.statusCode !== 200) throw new Error(`Audius 榜单获取失败（HTTP ${resp.statusCode}）`)
   const rawList: any[] = Array.isArray(resp.body?.data) ? resp.body.data : []
   const list = rawList.map(adaptTrack).filter(Boolean)
@@ -307,9 +320,8 @@ export async function getSongListList(tagId: string, page = 1, pageSize = 20): P
     limit: String(Math.max(1, Math.min(100, pageSize))),
     offset: String(Math.max(0, (page - 1) * pageSize)),
   })
-  const resp = await request<any>(`${API_BASE}/playlists/trending?${params.toString()}`, {
-    timeout: SEARCH_TIMEOUT,
-  })
+  const { resp, degraded } = await listRequest(`${API_BASE}/playlists/trending?${params.toString()}`, 'Audius 歌单列表')
+  if (degraded) return { list: [], total: 0, allPage: page, degraded: true, message: `Audius 歌单列表超时（${LIST_TIMEOUT}ms），已返回空列表` }
   if (resp.statusCode !== 200) throw new Error(`Audius 歌单列表获取失败（HTTP ${resp.statusCode}）`)
   const raw: any[] = Array.isArray(resp.body?.data) ? resp.body.data : []
   const list = raw.map(adaptPlaylist).filter(Boolean)
@@ -319,9 +331,8 @@ export async function getSongListList(tagId: string, page = 1, pageSize = 20): P
 export async function getSongListDetail(id: string): Promise<any> {
   const pid = String(id || '').replace(/^au_/, '').trim()
   if (!pid) throw new Error('缺少 Audius 歌单 ID')
-  const resp = await request<any>(`${API_BASE}/playlists/${encodeURIComponent(pid)}?app_name=${APP_NAME}`, {
-    timeout: SEARCH_TIMEOUT,
-  })
+  const { resp, degraded } = await listRequest(`${API_BASE}/playlists/${encodeURIComponent(pid)}?app_name=${APP_NAME}`, 'Audius 歌单详情')
+  if (degraded) return { source: 'au', id: pid, list: [], total: 0, degraded: true, message: `Audius 歌单详情超时（${LIST_TIMEOUT}ms），已返回空列表` }
   if (resp.statusCode !== 200) throw new Error(`Audius 歌单不存在（${pid}）`)
   const raw = resp.body?.data
   const p = Array.isArray(raw) ? raw[0] : raw

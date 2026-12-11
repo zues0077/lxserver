@@ -109,3 +109,25 @@ test('au 待遇修复：歌手维度放行 + 详情字段契约 + 聚合入口�
   assert.match(cardBlock![0], /musicSize:\s*0/, 'getUserCard 必须返回 musicSize，否则页面显示 undefined 歌曲')
   assert.match(cardBlock![0], /albumSize:\s*0/, 'getUserCard 必须返回 albumSize，否则页面显示 undefined 专辑')
 })
+
+test('au 歌单/榜单强超时：三个「点进去干等」接口都套 5s 硬超时并降级返回空列表', () => {
+  const audiusSrc = fs.readFileSync(fileURLToPath(new URL('../src/server/extraSources/audius.ts', import.meta.url)), 'utf8')
+
+  // withTimeout 必须被 import，LIST_TIMEOUT 必须是 5s
+  assert.match(audiusSrc, /import \{[^}]*withTimeout[^}]*\} from ['"]\.\.\/musicAccount\/http['"]/, '必须 import withTimeout')
+  assert.match(audiusSrc, /const LIST_TIMEOUT = 5000/, '强超时必须是 5s')
+
+  // listRequest 辅助函数必须存在且内部真的用 withTimeout 包 request
+  const helper = audiusSrc.match(/async function listRequest[\s\S]*?\n\}/)
+  assert.ok(helper, '应能定位 listRequest 辅助函数')
+  assert.match(helper![0], /withTimeout\(request/, 'listRequest 必须用 withTimeout 包裹 request')
+  assert.match(helper![0], /degraded:\s*true/, 'listRequest 超时必须返回 degraded 标记（不抛，避免前端干等）')
+
+  // 三个「点进去就转圈」的接口都必须走 listRequest 且有 degraded 降级返回
+  for (const fn of ['getLeaderboardList', 'getSongListList', 'getSongListDetail']) {
+    const block = audiusSrc.match(new RegExp(`export async function ${fn}[\\s\\S]*?\\n\\}`))
+    assert.ok(block, `应能定位 ${fn}`)
+    assert.match(block![0], /listRequest\(/, `${fn} 必须走 listRequest 强超时`)
+    assert.match(block![0], /degraded: true/, `${fn} 超时必须降级返回空列表，前端不再干等`)
+  }
+})
