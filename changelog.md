@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.5.77
+
+- **新增 Audius（au）第 9 个内置音源**：匿名公开 API，与 B站/汽水同级，无需登录。支持歌曲/歌手搜索、取链、歌单、周/月/总榜、歌手歌曲与歌手详情；不支持歌词/评论/专辑实体/账号体系（Audius 公开 API 无这些能力，属设计边界非 bug）。
+- **补齐 au 待遇漏改**：此前 au 只在歌曲搜索/取链/歌单/榜单可用，歌手搜索与歌手详情报 400、`source=all` 聚合搜不到、取链失败不走换源。本次修复 4 处 `soda/bili` 硬编码守卫（歌手搜索/详情放行 au 且仅 singer 维度、聚合 sources 加 au、失败换源改 `isExtraSource`），并给 au 聚合搜索套 3s 软超时防 Audius 15s 搜索拖尾。
+- **歌手详情字段契约对齐**：`audius.getUserCard/searchUsers` 补 `picUrl`/`musicSize`/`albumSize`/`alias`，避免歌手页出现 `undefined 歌曲/专辑`。
+- 未把 au 加进常规换源池（Audius 搜索 15s > 换源总闸 12s，收益为负）。
+- 全量单测 1125/1125、tsc 通过；测试容器 17956 实测歌手搜索/详情/歌手歌曲/聚合歌曲与歌手/取链 6 项全通过。
+
 ## v1.5.76
 
 - **沉浸模式对齐 lx-music 官方极简风**：经逐行比对 lx-music-desktop 官方播放详情歌词实现（`PlayDetail/LyricPlayer.vue`）确认官方并无多模式，只有一套极简沉浸——整行滚动、上下 `-webkit-mask-image` 渐隐、用 `background-clip:text` 扫光、当前行仅小幅放大换色。据此把此前自研的商籁/绘光/心象三个视觉模式**合并为单个 `minimal` 极简模式**，模式数由 8 个收敛为 6 个（flow/cloud/tilt/fume/still/minimal）。旧配置里的 `sonnet`/`lumiere`/`cadenza` 会自动迁移到 `minimal`，不会静默退回 `flow`。
