@@ -332,14 +332,16 @@ export async function getSongListDetail(id: string): Promise<any> {
   const pid = String(id || '').replace(/^au_/, '').trim()
   if (!pid) throw new Error('缺少 Audius 歌单 ID')
   const { resp, degraded } = await listRequest(`${API_BASE}/playlists/${encodeURIComponent(pid)}?app_name=${APP_NAME}`, 'Audius 歌单详情')
-  if (degraded) return { source: 'au', id: pid, list: [], total: 0, degraded: true, message: `Audius 歌单详情超时（${LIST_TIMEOUT}ms），已返回空列表` }
+  // 前端 loadDetail 读 data.info，renderDetail 首行 `if (!info) return`：
+  // 必须返回 {info:{...}, list, total} 契约（与 bili/soda 一致），否则 info 为 undefined 整页卡在「正在加载」。
+  if (degraded) return { info: { id: pid, name: 'Audius 歌单', source: 'au', total: 0 }, list: [], total: 0, degraded: true, message: `Audius 歌单详情超时（${LIST_TIMEOUT}ms），已返回空列表` }
   if (resp.statusCode !== 200) throw new Error(`Audius 歌单不存在（${pid}）`)
   const raw = resp.body?.data
   const p = Array.isArray(raw) ? raw[0] : raw
   if (!p) throw new Error(`Audius 歌单不存在（${pid}）`)
   const info = adaptPlaylist(p)
   const list = (Array.isArray(p.tracks) ? p.tracks : []).map(adaptTrack).filter(Boolean)
-  return { ...(info || {}), list, total: list.length }
+  return { info: { ...(info || {}), total: list.length }, list, total: list.length }
 }
 
 export async function searchSongList(text: string, page = 1, pageSize = 20): Promise<any> {

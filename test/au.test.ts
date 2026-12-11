@@ -130,4 +130,10 @@ test('au 歌单/榜单强超时：三个「点进去干等」接口都套 5s 硬
     assert.match(block![0], /listRequest\(/, `${fn} 必须走 listRequest 强超时`)
     assert.match(block![0], /degraded: true/, `${fn} 超时必须降级返回空列表，前端不再干等`)
   }
+
+  // 歌单详情必须返回 {info:{...},list,total} 契约：前端 loadDetail 读 data.info，
+  // renderDetail 首行 `if (!info) return`，缺 info 会整页卡在「正在加载」。
+  const detailBlock = audiusSrc.match(/export async function getSongListDetail[\s\S]*?\n\}/)![0]
+  assert.match(detailBlock, /info:\s*\{\s*\.\.\.\(info\s*\|\|\s*\{\}\)/, '歌单详情正常分支必须用 info 包裹，对齐 bili/soda 契约')
+  assert.match(detailBlock, /info:\s*\{\s*id:\s*pid/, '歌单详情降级分支也必须带 info，否则前端仍卡在加载')
 })

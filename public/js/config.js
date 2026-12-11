@@ -3,5 +3,5 @@
 // 服务端拦截 /js/config.js 请求, 读取此处版本号并合并服务端配置后返回
 window.CONFIG = {
     buildHash: 'e9d8c81',
-    version: 'v1.5.78',
+    version: 'v1.5.79',
 };
