@@ -86,3 +86,26 @@ test('取链分派：userApi 别名表与 extraSources URL 表都覆盖 au（纯
   // extraSources 的取流表必须把 au 映射到 audius.getAudioUrl
   assert.match(extraSrc, /\bau:\s*audius\.getAudioUrl/, '取流表必须包含 au -> audius.getAudioUrl')
 })
+
+test('au 待遇修复：歌手维度放行 + 详情字段契约 + 聚合入口（纯文本断言）', () => {
+  const serverSrc = fs.readFileSync(fileURLToPath(new URL('../src/server/server.ts', import.meta.url)), 'utf8')
+  const audiusSrc = fs.readFileSync(fileURLToPath(new URL('../src/server/extraSources/audius.ts', import.meta.url)), 'utf8')
+
+  // 单源歌手搜索守卫：au 仅 singer 放行（不能一刀切 isExtraSource，否则 album 会 500）
+  assert.match(serverSrc, /source === 'au' && type === 'singer'/, '歌手搜索守卫必须显式放行 au 的 singer 维度')
+  // 歌手详情守卫：放行 au
+  assert.match(serverSrc, /source === 'soda' \|\| source === 'bili' \|\| source === 'au'/, '歌手详情守卫必须放行 au')
+  // 聚合 sources 数组含 au
+  assert.match(serverSrc, /'bili', 'soda', 'kglite', 'au'\]/, '服务端聚合搜索数组必须含 au')
+  // 聚合歌手维度守卫放行 au singer
+  assert.match(serverSrc, /src === 'au' && type === 'singer'/, '聚合歌手守卫必须放行 au 的 singer 维度')
+  // 失败换源改用 isExtraSource
+  assert.match(serverSrc, /!result && extraSources\.isExtraSource\(source\)/, '失败后换源必须用 isExtraSource 覆盖 au')
+
+  // getUserCard 字段契约：前端 renderArtistHeader 直接插值 musicSize/albumSize，缺失会显示 undefined
+  const cardBlock = audiusSrc.match(/export async function getUserCard[\s\S]*?\n\}/)
+  assert.ok(cardBlock, '应能定位 getUserCard')
+  assert.match(cardBlock![0], /picUrl:/, 'getUserCard 必须返回 picUrl（前端收藏/头像用）')
+  assert.match(cardBlock![0], /musicSize:\s*0/, 'getUserCard 必须返回 musicSize，否则页面显示 undefined 歌曲')
+  assert.match(cardBlock![0], /albumSize:\s*0/, 'getUserCard 必须返回 albumSize，否则页面显示 undefined 专辑')
+})

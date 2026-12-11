@@ -158,14 +158,20 @@ export async function searchUsers(keyword: string, page = 1, pageSize = 20): Pro
   const resp = await request<any>(`${API_BASE}/users/search?${params.toString()}`, { timeout: SEARCH_TIMEOUT })
   if (resp.statusCode !== 200) throw new Error(`Audius 歌手搜索失败（HTTP ${resp.statusCode}）`)
   const raw: any[] = Array.isArray(resp.body?.data) ? resp.body.data : []
-  const list = raw.filter(u => u && u.id).map(u => ({
-    source: 'au',
-    id: String(u.id),
-    name: String(u.name || u.handle || u.id),
-    avatar: String(u.profile_picture?.['150x150'] || u.profile_picture?.['480x480'] || ''),
-    desc: String(u.bio || ''),
-    meta: { handle: String(u.handle || ''), userId: String(u.id) },
-  }))
+  const list = raw.filter(u => u && u.id).map(u => {
+    const avatar = String(u.profile_picture?.['150x150'] || u.profile_picture?.['480x480'] || '')
+    return {
+      source: 'au',
+      id: String(u.id),
+      name: String(u.name || u.handle || u.id),
+      avatar,
+      // 对齐 soda/bili 歌手搜索契约：收藏按钮与卡片用 picUrl，简介行用 alias
+      picUrl: avatar,
+      desc: String(u.bio || ''),
+      alias: u.bio ? [String(u.bio)] : [],
+      meta: { handle: String(u.handle || ''), userId: String(u.id) },
+    }
+  })
   return { list, total: raw.length, allPage: raw.length >= pageSize ? page + 1 : page }
 }
 
@@ -178,11 +184,17 @@ export async function getUserCard(userId: string): Promise<any> {
   })
   if (resp.statusCode !== 200 || !resp.body?.data) throw new Error(`Audius 歌手不存在（${id}）`)
   const u = resp.body.data
+  const avatar = String(u.profile_picture?.['480x480'] || u.profile_picture?.['150x150'] || '')
   return {
     source: 'au',
     id: String(u.id),
     name: String(u.name || u.handle || u.id),
-    avatar: String(u.profile_picture?.['480x480'] || u.profile_picture?.['150x150'] || ''),
+    avatar,
+    // 对齐 soda/bili 歌手详情契约：前端 renderArtistHeader 直接插值这两个字段，
+    // 缺失会显示「undefined 歌曲/专辑」。Audius 公开 API 无稳定计数，取 0。
+    picUrl: avatar,
+    musicSize: 0,
+    albumSize: 0,
     desc: String(u.bio || ''),
     meta: { handle: String(u.handle || ''), userId: String(u.id) },
   }

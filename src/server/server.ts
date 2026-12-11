@@ -8641,7 +8641,9 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           if (extraSources.isExtraSource(source)) {
             // 歌手/专辑维度：汽水有真实体；B站没有，映射成「UP 主 / 关键词视频合集」（见 bilibili.ts）
             if (type === 'singer' || type === 'album') {
-              if (source !== 'soda' && source !== 'bili') {
+              // au 只实现了歌手搜索（audius.searchUsers），没有专辑实体（无 searchAlbums），
+              // 所以只放行 singer 维度；用 isExtraSource 一刀切会误放行 album 导致 500。
+              if (!(source === 'soda' || source === 'bili' || (source === 'au' && type === 'singer'))) {
                 res.writeHead(400, { 'Content-Type': 'application/json' })
                 res.end(JSON.stringify({
                   success: false,
@@ -8755,7 +8757,13 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             const pageSize = requestedLimit > 0 ? Math.min(requestedLimit, 50) : 20
             const pageNo = requestedLimit > 0 ? Math.max(1, page) : 1
             const cookie = musicAccount.getCookie('kglite') || ''
-            const sources = ['wy', 'tx', 'kw', 'kg', 'mg', 'bili', 'soda', 'kglite']
+            const sources = ['wy', 'tx', 'kw', 'kg', 'mg', 'bili', 'soda', 'kglite', 'au']
+            // au 的 Audius 搜索超时 15s，远长于其它聚合源；聚合用 allSettled 无单源闸，
+            // 抽风时会拖住整批。这里给 au 单套一个 3s 软闸，超时按空结果处理。
+            const auSearch = <T>(p: Promise<T>): Promise<T | null> => Promise.race([
+              p,
+              new Promise<null>(resolve => setTimeout(() => resolve(null), 3000)),
+            ])
             const settled = await Promise.allSettled(sources.map(async (src) => {
               // 歌单维度：只有实现了 searchPlaylist 的源（目前仅网易云）能参与聚合。
               // 没有实现的源必须在这里直接跳过——以前掉进下面的歌曲搜索，
@@ -8770,11 +8778,11 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               // 歌手/专辑维度：musicSdk 源走 extendSearch，kglite 走专用实现，soda 走 extraSources；bili 无此维度
               if (type === 'singer' || type === 'album') {
                 if (extraSources.isExtraSource(src)) {
-                  if (src !== 'soda' && src !== 'bili') return []
+                  if (src !== 'soda' && src !== 'bili' && !(src === 'au' && type === 'singer')) return []
                   const d = type === 'singer'
-                    ? await extraSources.searchSingers(src, name, pageNo, pageSize)
+                    ? (src === 'au' ? await auSearch(extraSources.searchSingers(src, name, pageNo, pageSize)) : await extraSources.searchSingers(src, name, pageNo, pageSize))
                     : await extraSources.searchAlbums(src, name, pageNo, pageSize)
-                  return (d.list || []).map((it: any) => ({ ...it, source: src }))
+                  return d ? (d.list || []).map((it: any) => ({ ...it, source: src })) : []
                 }
                 if (src === 'kglite') {
                   const d = type === 'singer'
@@ -8789,8 +8797,10 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                 return (d.list || []).map((it: any) => ({ ...it, source: src }))
               }
               if (extraSources.isExtraSource(src)) {
-                const d = await extraSources.searchSongs(src, name, pageNo, pageSize)
-                return (d.list || []).map((it: any) => ({ ...it, source: src }))
+                const d = src === 'au'
+                  ? await auSearch(extraSources.searchSongs(src, name, pageNo, pageSize))
+                  : await extraSources.searchSongs(src, name, pageNo, pageSize)
+                return d ? (d.list || []).map((it: any) => ({ ...it, source: src })) : []
               }
               if (src === 'kglite') {
                 const d = await musicAccount.kglite.searchSongs(name, pageNo, pageSize, cookie)
@@ -9042,9 +9052,10 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         if (!id) {
           res.writeHead(400); res.end('Missing id'); return
         }
-        // 额外音源（汽水有真实艺人；B站映射成 UP 主名片）；kglite 与酷狗同 ID 体系，转调 kg 的实现
+        // 额外音源（汽水有真实艺人；B站映射成 UP 主名片；Audius 有 getUserCard）；
+        // kglite 与酷狗同 ID 体系，转调 kg 的实现
         if (extraSources.isExtraSource(source)) {
-          if (source !== 'soda' && source !== 'bili') {
+          if (!(source === 'soda' || source === 'bili' || source === 'au')) {
             res.writeHead(400, { 'Content-Type': 'application/json' })
             res.end(JSON.stringify({ success: false, error: `${extraSources.displayName(source)} 暂不支持歌手详情` }))
             return
@@ -10675,10 +10686,11 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               void pushProgress({ name: '系统', status: 'fail', message: why })
             }
 
-            // 自定义源失败：汽水/B站先换源（保持既有行为 —— 全通道失败也让歌有声明），
+            // 额外音源（汽水/B站/Audius）失败时先换源（保持既有行为 —— 全通道失败也让歌有声明），
             // 其余平台直接报错（内置 SDK 无独立解析能力，回退无意义）。
-            if (!result && (source === 'soda' || source === 'bili')) {
-              const switchReason = customSourceError || '汽水/B站所有取链通道均失败'
+            // 用 isExtraSource 而非硬编码枚举，兼容 au 及 audius 等别名。
+            if (!result && extraSources.isExtraSource(source)) {
+              const switchReason = customSourceError || `${extraSources.displayName(source)} 所有取链通道均失败`
               try {
                 const switched = await switchToOtherSource(songInfo, quality || '128k', verifiedUsername, undefined, (attempt) => { void pushProgress(attempt) })
                 if (switched?.url) {
