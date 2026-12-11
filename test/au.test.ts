@@ -4,6 +4,8 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import {
   normalizeTrackId,
   isAudiusId,
@@ -69,4 +71,18 @@ test('adaptPlaylist：歌单卡片归一化，count 优先取 tracks 长度', ()
   assert.equal(p.count, 3)
   assert.equal(p.meta.playlistId, 'oEEWwjJ')
   assert.equal(adaptPlaylist({}), null)
+})
+
+test('取链分派：userApi 别名表与 extraSources URL 表都覆盖 au（纯文本断言，避免 import 全局初始化）', () => {
+  const userApiSrc = fs.readFileSync(fileURLToPath(new URL('../src/server/userApi.ts', import.meta.url)), 'utf8')
+  const extraSrc = fs.readFileSync(fileURLToPath(new URL('../src/server/extraSources/index.ts', import.meta.url)), 'utf8')
+
+  // userApi 的 EXTRA_SOURCE_ALIASES 必须含 au，否则取链入口不认这个平台（实测 500）
+  const aliasBlock = userApiSrc.match(/EXTRA_SOURCE_ALIASES[^=]*=\s*\{([\s\S]*?)\n\}/)
+  assert.ok(aliasBlock, '应能定位 EXTRA_SOURCE_ALIASES 定义')
+  assert.match(aliasBlock![1], /\bau\s*:/, '别名表必须包含 au，否则 /api/music/url 会报「未找到支持 au 平台的自定义源」')
+  assert.match(aliasBlock![1], /'audius'/, 'au 别名应含 audius')
+
+  // extraSources 的取流表必须把 au 映射到 audius.getAudioUrl
+  assert.match(extraSrc, /\bau:\s*audius\.getAudioUrl/, '取流表必须包含 au -> audius.getAudioUrl')
 })

@@ -80,6 +80,7 @@ import { isUserAllowed } from './musicAccount/permission'
 const EXTRA_SOURCE_ALIASES: Record<string, string[]> = {
     soda: ['soda', 'qs', 'qishui', 'qsmusic'],
     bili: ['bili', 'bilibili', 'bilivideo'],
+    au: ['au', 'audius'],
 }
 /** 服务端统一 id -> 脚本可能声明的平台 key 列表（非额外音源返回自身） */
 export function scriptPlatformKeys(source: string): string[] {
