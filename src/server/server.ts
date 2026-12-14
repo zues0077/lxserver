@@ -30,7 +30,7 @@ import { judgePlaybackDuration, parseIntervalSec, looksLikeAudiobook } from '@/u
 // 音源偶尔把 \uXXXX 的反斜杠弄丢，曲名变成 (u5b8cu6574u7248)，需要还原
 import { decodeSongText } from '@/utils/textDecode'
 // 有声书栏目统一聚合层（kw/bili/wy 三源）
-import { searchAudiobooks, getAudiobookDetail, AUDIOBOOK_SOURCES, type AudiobookSource } from './audiobook'
+import { searchAudiobooks, getAudiobookDetail, getRecommendBooks, AUDIOBOOK_SOURCES, type AudiobookSource } from './audiobook'
 import { createMsg2call } from 'message2call'
 import { ElFinderConnector, getSystemRoot } from './elfinderConnector'
 import formidable from 'formidable'
@@ -9267,6 +9267,24 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
       if (pathname === '/api/music/audiobook/sources' && req.method === 'GET') {
         res.writeHead(200, { 'Content-Type': 'application/json' })
         res.end(JSON.stringify({ sources: AUDIOBOOK_SOURCES }))
+        return
+      }
+      if (pathname === '/api/music/audiobook/recommend' && req.method === 'GET') {
+        const source = (urlObj.searchParams.get('source') || 'kw') as AudiobookSource
+        if (!AUDIOBOOK_SOURCES.includes(source)) {
+          res.writeHead(400, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ error: '需要合法的 source' }))
+          return
+        }
+        try {
+          const list = await getRecommendBooks(source)
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ list, source }))
+        } catch (err: any) {
+          console.error(`[有声书] 推荐失败 (${source}):`, err)
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ error: err?.message || '推荐加载失败', list: [] }))
+        }
         return
       }
       if (pathname === '/api/music/audiobook/search' && req.method === 'GET') {

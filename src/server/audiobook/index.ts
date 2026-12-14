@@ -53,6 +53,25 @@ export interface AudiobookDetail {
 
 export const AUDIOBOOK_SOURCES: AudiobookSource[] = ['kw', 'bili', 'wy']
 
+/** 上游（尤其酷我）会把 & / 空格 等编成字面转义串，展示前统一还原 */
+function cleanText(raw: any): string {
+  let s = String(raw ?? '')
+  // 双反斜杠字面量 \\u0026 或单反斜杠 \u0026 都还原成 &
+  s = s.replace(/\\{1,2}u0026/gi, '&')
+  s = s.replace(/\\{1,2}u003c/gi, '<').replace(/\\{1,2}u003e/gi, '>')
+  // HTML 实体（&nbsp; &amp; 等），最多解两轮以覆盖 &amp;nbsp; 这类嵌套
+  const unescapeHtml = (t: string) => t.replace(/&(#x?[0-9a-f]+|[a-z]+);/gi, (m, code) => {
+    if (code[0] === '#') {
+      const n = code[1].toLowerCase() === 'x' ? parseInt(code.slice(2), 16) : parseInt(code.slice(1), 10)
+      return Number.isFinite(n) ? String.fromCodePoint(n) : m
+    }
+    const map: Record<string, string> = { nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }
+    return map[code.toLowerCase()] ?? m
+  })
+  s = unescapeHtml(unescapeHtml(s))
+  return s
+}
+
 function normalizeDuration(raw: any): string {
   if (typeof raw === 'string') return raw
   const sec = Number(raw) || 0
@@ -67,8 +86,8 @@ function normalizeDuration(raw: any): string {
 function normalizeAudiobook(raw: any, source: AudiobookSource): Audiobook {
   return {
     id: String(raw.id ?? raw.albumId ?? ''),
-    title: String(raw.title ?? raw.name ?? ''),
-    author: String(raw.author ?? raw.artistName ?? raw.singer ?? ''),
+    title: cleanText(raw.title ?? raw.name ?? ''),
+    author: cleanText(raw.author ?? raw.artistName ?? raw.singer ?? ''),
     cover: String(raw.cover ?? raw.picUrl ?? raw.img ?? ''),
     chaptersCount: Number(raw.chaptersCount ?? raw.size ?? raw.total ?? 0) || 0,
     source,
@@ -90,15 +109,15 @@ async function detailKw(bookId: string, page: number): Promise<AudiobookDetail> 
   const data = await kwSdk.extendDetail.getAlbumSongs(bookId)
   const chapters: AudiobookChapter[] = (data.list || []).map((it: any, i: number) => ({
     id: String(it.songmid ?? it.id ?? i),
-    title: String(it.name ?? `第${i + 1}集`),
+    title: cleanText(it.name ?? `第${i + 1}集`),
     duration: normalizeDuration(it.interval || it.duration),
     source: 'kw' as const,
     songInfo: it,
   }))
   const book: Audiobook = {
     id: bookId,
-    title: String(data.name || ''),
-    author: String(data.singer || ''),
+    title: cleanText(data.name || ''),
+    author: cleanText(data.singer || ''),
     cover: String(data.picUrl || chapters[0]?.songInfo?.img || ''),
     chaptersCount: Number(data.total) || chapters.length,
     source: 'kw',
@@ -120,15 +139,15 @@ async function detailBili(bookId: string, page: number): Promise<AudiobookDetail
   const data = await bili.getAlbumSongs(bookId)
   const chapters: AudiobookChapter[] = (data.list || []).map((it: any, i: number) => ({
     id: String(it.songmid ?? it.id ?? i),
-    title: String(it.name ?? `第${i + 1}集`),
+    title: cleanText(it.name ?? `第${i + 1}集`),
     duration: normalizeDuration(it.interval || it.meta?.duration),
     source: 'bili' as const,
     songInfo: it,
   }))
   const book: Audiobook = {
     id: bookId,
-    title: String(data.name || ''),
-    author: String(data.singer || ''),
+    title: cleanText(data.name || ''),
+    author: cleanText(data.singer || ''),
     cover: String(data.picUrl || chapters[0]?.songInfo?.img || ''),
     chaptersCount: Number(data.total) || chapters.length,
     source: 'bili',
@@ -150,7 +169,7 @@ async function detailWy(bookId: string, page: number, cookie = ''): Promise<Audi
   const data = await wySdk.djRadio.getPrograms(bookId, page, 100, cookie)
   const chapters: AudiobookChapter[] = (data.list || []).map((it: any, i: number) => ({
     id: String(it.id ?? i),
-    title: String(it.name ?? `第${i + 1}集`),
+    title: cleanText(it.name ?? `第${i + 1}集`),
     duration: normalizeDuration(it.interval || it.duration),
     source: 'wy' as const,
     songInfo: it.songInfo || it,
@@ -158,13 +177,42 @@ async function detailWy(bookId: string, page: number, cookie = ''): Promise<Audi
   }))
   const book: Audiobook = {
     id: bookId,
-    title: String(data.name || ''),
-    author: String(data.singer || ''),
+    title: cleanText(data.name || ''),
+    author: cleanText(data.singer || ''),
     cover: String(data.picUrl || ''),
     chaptersCount: Number(data.total) || chapters.length,
     source: 'wy',
   }
   return { book, chapters, total: Number(data.total) || chapters.length, allPage: Number(data.allPage) || 1 }
+}
+
+// ---------------- 推荐 ----------------
+// 每个源用少量高热词各取前几本，拼成「进页即有」的推荐位；带内存缓存避免频繁打上游。
+const RECOMMEND_KEYWORDS: Record<AudiobookSource, string[]> = {
+  kw: ['有声小说', '评书', '盗墓笔记', '三体'],
+  bili: ['有声书', '广播剧', '小说'],
+  wy: ['有声书', '评书', '小说'],
+}
+const recommendCache = new Map<AudiobookSource, { at: number; list: Audiobook[] }>()
+const RECOMMEND_TTL = 5 * 60 * 1000
+
+export async function getRecommendBooks(source: AudiobookSource): Promise<Audiobook[]> {
+  const cached = recommendCache.get(source)
+  if (cached && Date.now() - cached.at < RECOMMEND_TTL) return cached.list
+  const keywords = RECOMMEND_KEYWORDS[source] || []
+  const perKeyword = 6
+  const results = await Promise.all(keywords.map((kw) => searchAudiobooks(source, kw, 1).catch(() => ({ list: [] as Audiobook[], total: 0, allPage: 1 }))))
+  const seen = new Set<string>()
+  const list: Audiobook[] = []
+  for (const r of results) {
+    for (const b of r.list.slice(0, perKeyword)) {
+      if (seen.has(b.id)) continue
+      seen.add(b.id)
+      list.push(b)
+    }
+  }
+  recommendCache.set(source, { at: Date.now(), list })
+  return list
 }
 
 // ---------------- 统一出口 ----------------

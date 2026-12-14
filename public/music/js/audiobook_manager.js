@@ -34,26 +34,47 @@
         return res.json()
     }
 
+    let recommendLoaded = false
+
     async function init() {
         state.source = currentSource()
+        await loadRecommend()
+    }
+
+    async function loadRecommend() {
+        const grid = $('ab-book-grid')
         const empty = $('ab-empty')
-        if (empty) { empty.classList.remove('hidden'); empty.classList.add('flex') }
+        if (empty) { empty.classList.add('hidden'); empty.classList.remove('flex') }
+        if (grid) grid.innerHTML = '<div class="col-span-full p-8 text-center t-text-muted">加载推荐中…</div>'
+        try {
+            const data = await api(`/recommend?source=${encodeURIComponent(state.source)}`)
+            const books = data.list || []
+            state.books = books
+            recommendLoaded = true
+            if (grid) {
+                grid.innerHTML = (books.length
+                    ? `<div class="col-span-full flex items-center gap-2 mb-1"><i class="fas fa-fire text-orange-500"></i><span class="text-sm font-semibold t-text-main">热门推荐 · ${SOURCE_LABELS[state.source] || state.source}</span></div>`
+                    : '') + books.map((b, i) => bookCard(b, i)).join('')
+            }
+            if (empty && !books.length) {
+                grid.innerHTML = ''
+                empty.classList.remove('hidden'); empty.classList.add('flex')
+            }
+        } catch (e) {
+            if (grid) grid.innerHTML = '<div class="col-span-full p-8 text-center t-text-muted">推荐加载失败，试试搜索书名</div>'
+        }
     }
 
     function changeSource() {
         state.source = currentSource()
-        // 切源后清空列表，等同一次空状态
-        const grid = $('ab-book-grid')
-        if (grid) grid.innerHTML = ''
-        const empty = $('ab-empty')
-        if (empty) { empty.classList.remove('hidden'); empty.classList.add('flex') }
         closeDetail()
+        loadRecommend()
     }
 
     async function search() {
         const input = $('ab-search-input')
         const name = input ? input.value.trim() : ''
-        if (!name) { toast('warning', '请输入书名 / 评书 / 演播者'); return }
+        if (!name) { loadRecommend(); return }
         const source = currentSource()
         state.source = source
         const grid = $('ab-book-grid')
