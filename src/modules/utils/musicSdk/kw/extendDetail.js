@@ -93,12 +93,13 @@ export default {
   async getAlbumSongs(id) {
     const first = await album.getAlbumListDetail(id, 1)
     const list = first.list || []
-    // 上游 rn=1000 是硬上限；章节数 >1000 的书要按 total 翻页补全（缺章根因）
+    // 上游单页实际只给 300 条（rn=1000 是名义值），章节数 >300 的书必须翻页补全（缺章根因）。
+    // 判断用「实际拿到条数 < total」，不能用 total/1000，否则 314 集这种会被误判为已取全。
     const total = Number(first.total) || list.length
-    const MAX_PAGES = 20
-    const pages = Math.min(MAX_PAGES, Math.ceil(total / 1000))
+    const MAX_PAGES = 30
     const seen = new Set(list.map((s) => s.songmid || s.id).filter(Boolean))
-    for (let page = 2; page <= pages; page++) {
+    let page = 2
+    while (list.length < total && page <= MAX_PAGES) {
       try {
         const more = await album.getAlbumListDetail(id, page)
         const moreList = (more.list || []).filter((s) => {
@@ -109,6 +110,7 @@ export default {
         })
         if (!moreList.length) break
         list.push(...moreList)
+        page++
       } catch (_) { break }
     }
     // 酷我专辑曲目接口不返回单曲封面（item.pic 为空），整张专辑本来就共用一张封面。
