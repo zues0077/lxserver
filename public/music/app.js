@@ -8988,6 +8988,7 @@ function updatePlaylist(list, startIndex = 0, scope = 'local_list', shouldAddToD
     // [New] Use a shallow copy to prevent mutations from affecting the source list
     currentPlaylist = [...list];
     currentPlayingScope = scope;
+    window.currentPlayingScope = scope;
 
     // 如果是从网络搜索或歌单来源，确保 playSong 能识别并更新 UI/历史
     playSong(currentPlaylist[startIndex], startIndex, null, false, false, shouldAddToDefault);
@@ -9603,9 +9604,11 @@ async function restorePlaybackState() {
         if (state.playlist && state.playlist.length > 0) {
             currentPlaylist = state.playlist;
             currentPlayingScope = state.scope || 'network';
+            window.currentPlayingScope = currentPlayingScope;
         } else if (['local_list', 'local_all', 'songlist'].includes(state.scope)) {
             // 回退逻辑：如果队列没存，根据作用域恢复
             currentPlayingScope = state.scope;
+            window.currentPlayingScope = currentPlayingScope;
             window.currentViewingListId = state.listId || 'default';
         }
 
@@ -11467,6 +11470,13 @@ let isProgrammaticScroll = false; // 标记是否为程序自动滚动
 const SCROLL_LOCK_DURATION = 5000; // 5秒后解除锁定
 
 function toggleLyrics(fromPopState = false) {
+    // 有声书专属播放页：有声书接管底部播放栏的详情页入口（封面/词/快捷键都走这里）
+    if (window.AudiobookPlayer && typeof window.AudiobookPlayer.isAudiobookSong === 'function'
+        && window.AudiobookPlayer.isAudiobookSong()) {
+        window.AudiobookPlayer.open()
+        return
+    }
+
     if (!fromPopState && isLyricViewOpen) {
         if (window.history.state && window.history.state.page === 'player-detail') {
             window.history.back();
@@ -11531,6 +11541,10 @@ function toggleLyrics(fromPopState = false) {
 
 // 监听浏览器返回，用于在移动端通过物理返回键/手势关闭歌词详情页及搜索详情页
 window.addEventListener('popstate', (e) => {
+    // 0. 有声书专属播放页：最高优先，按 state marker 严格判断
+    if (window.AudiobookPlayer && typeof window.AudiobookPlayer.handlePopState === 'function'
+        && window.AudiobookPlayer.handlePopState(e)) return;
+
     // 1. 优先处理歌词页
     if (isLyricViewOpen) {
         toggleLyrics(true);
@@ -12510,6 +12524,8 @@ updatePlayerInfo = function (song, actualQuality) {
     // Detail View update
     updateDetailInfo(song);
     // fetchLyric(song); // [Moved] 移至 playSong 中精确控制时机
+    // 有声书专属播放页：切歌后同步章名/封面（普通歌曲无监听者，零影响）
+    window.dispatchEvent(new CustomEvent('lx:player-info-updated'));
 };
 
 window.toggleLyrics = toggleLyrics;
@@ -19725,6 +19741,7 @@ function updateSleepTimerDisplay() {
 
     if (countdown) countdown.innerText = timeStr;
     if (statusCountdown) statusCountdown.innerText = timeStr;
+    window.dispatchEvent(new CustomEvent('lx:sleep-timer-tick'));
 }
 
 function finishSleepTimer() {

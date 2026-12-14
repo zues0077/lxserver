@@ -21,7 +21,7 @@
     <script>
         if (window.CONFIG && window.CONFIG['player.name']) {
             document.title = window.CONFIG['player.name'];
-        }
+    }
     </script>
     <!-- PostHog Analytics -->
     <script>
@@ -4611,6 +4611,74 @@
         </div>
     </div>
 
+    <!-- 有声书专属播放页（参考 Ting Reader）：封面/章名/进度/±15秒/倍速/定时/选集/小爱 -->
+    <div id="audiobook-player-page"
+        class="fixed inset-0 z-40 hidden flex flex-col t-bg-panel overflow-hidden"
+        style="padding-bottom: calc(6rem + env(safe-area-inset-bottom, 0px));">
+        <div class="absolute inset-0 overflow-hidden pointer-events-none">
+            <img id="abp-bg-cover" src="" alt=""
+                class="w-full h-full object-cover filter blur-[60px] opacity-30 scale-125">
+            <div class="absolute inset-0 t-bg-panel/60"></div>
+        </div>
+        <div class="relative z-10 flex items-center justify-between flex-shrink-0 px-4 md:px-8 pt-[max(1rem,env(safe-area-inset-top,0px))] h-16 md:h-20">
+            <button onclick="window.AudiobookPlayer.close()"
+                class="t-text-muted hover:text-emerald-600 t-bg-panel/80 hover:t-bg-panel rounded-full w-10 h-10 flex items-center justify-center shadow-md backdrop-blur border border-white/20 active:scale-95 cursor-pointer"
+                title="收起播放页"><i class="fas fa-chevron-down"></i></button>
+            <div class="flex flex-col items-center min-w-0 px-2">
+                <span class="text-[10px] font-bold text-gray-400 tracking-widest uppercase">有声书</span>
+                <span id="abp-book-title" class="text-xs md:text-sm font-semibold t-text-main truncate max-w-[50vw]"></span>
+            </div>
+            <button onclick="window.AudiobookPlayer.goToChapters()"
+                class="px-3 py-1.5 text-xs t-text-muted hover:text-emerald-600 t-bg-panel/80 hover:t-bg-panel rounded-full shadow-md backdrop-blur border border-white/20 active:scale-95 cursor-pointer"
+                title="选集"><i class="fas fa-list mr-1"></i>选集</button>
+        </div>
+        <div class="relative z-10 flex-1 min-h-0 flex flex-col md:flex-row items-center justify-center gap-4 md:gap-12 px-6 md:px-12 pt-2 pb-2">
+            <div class="w-[min(64vw,300px)] md:w-[min(42vh,340px)] aspect-square flex-shrink-0 shadow-2xl rounded-3xl overflow-hidden border-4 border-white/20 t-bg-track">
+                <img id="abp-cover" src="/music/assets/logo.svg" alt=""
+                    class="w-full h-full object-cover dynamic-logo is-placeholder"
+                    onerror="this.src='/music/assets/logo.svg'; this.classList.add('is-placeholder');">
+            </div>
+            <div class="w-full md:w-[500px] lg:w-[600px] flex flex-col items-center md:items-start min-h-0">
+                <h2 id="abp-chapter-title" class="text-xl md:text-3xl font-black t-text-main drop-shadow-sm text-center md:text-left">暂无章节</h2>
+                <div id="abp-resume-badge" class="hidden mt-2 px-2.5 py-1 rounded-full text-xs bg-emerald-500/15 text-emerald-600 font-medium"></div>
+                <div class="w-full mt-6 md:mt-8">
+                    <div class="w-full flex items-center gap-3 text-xs t-text-muted font-mono mb-2">
+                        <span id="abp-time-current">00:00</span>
+                        <div id="abp-progress-container" class="flex-1 h-6 flex items-center cursor-pointer group">
+                            <div class="w-full bg-white/30 rounded-full h-1.5 relative">
+                                <div id="abp-progress-bar" class="bg-emerald-500 h-full rounded-full w-0 relative">
+                                    <div class="absolute right-0 top-1/2 -translate-y-1/2 w-3 h-3 t-bg-panel border t-border-main rounded-full shadow opacity-0 group-hover:opacity-100"></div>
+                                </div>
+                            </div>
+                        </div>
+                        <span id="abp-time-total">00:00</span>
+                    </div>
+                    <div class="flex flex-wrap items-center justify-center md:justify-start gap-2 md:gap-3">
+                        <button onclick="window.AudiobookPlayer.skip(-15)" title="后退15秒"
+                            class="relative w-11 h-11 rounded-full t-bg-panel/80 border t-border-main t-text-muted hover:text-emerald-600 flex items-center justify-center active:scale-95">
+                            <i class="fas fa-rotate-left text-lg"></i><span class="absolute text-[9px] font-bold">15</span>
+                        </button>
+                        <button onclick="window.AudiobookPlayer.cycleRate()" id="abp-rate-btn" title="播放速度"
+                            class="w-12 h-11 rounded-full t-bg-panel/80 border t-border-main t-text-muted hover:text-emerald-600 font-bold text-sm active:scale-95">1.0x</button>
+                        <button onclick="window.AudiobookPlayer.skip(15)" title="前进15秒"
+                            class="relative w-11 h-11 rounded-full t-bg-panel/80 border t-border-main t-text-muted hover:text-emerald-600 flex items-center justify-center active:scale-95">
+                            <i class="fas fa-rotate-right text-lg"></i><span class="absolute text-[9px] font-bold">15</span>
+                        </button>
+                        <button onclick="window.AudiobookPlayer.openSleepTimer()" id="abp-timer-btn" title="定时关闭"
+                            class="w-11 h-11 rounded-full t-bg-panel/80 border t-border-main t-text-muted hover:text-emerald-600 flex items-center justify-center active:scale-95 relative">
+                            <i class="fas fa-clock text-lg"></i><span id="abp-timer-badge" class="hidden absolute -top-1 -right-1 px-1 py-0.5 rounded-full bg-emerald-500 text-white text-[9px] font-bold"></span>
+                        </button>
+                        <button onclick="window.XiaoAi && window.XiaoAi.toggleTarget()" id="abp-xiaoai-btn" title="投送小爱 / 切回本机"
+                            class="w-11 h-11 rounded-full t-bg-panel/80 border t-border-main t-text-muted hover:text-emerald-600 flex items-center justify-center active:scale-95">
+                            <i class="fa-solid fa-tower-broadcast text-lg"></i>
+                        </button>
+                    </div>
+                    <p class="mt-4 text-[11px] t-text-muted opacity-70 text-center md:text-left">播放/暂停、上一章/下一章请使用底部播放栏；拖动进度条松手后生效。</p>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <!-- Player Bar -->
     <footer id="player-footer"
         class="fixed bottom-0 left-0 w-full h-auto md:min-h-[6rem] py-2 md:py-3 t-bg-panel/90 backdrop-blur-lg border-t t-border-main shadow-[0_-4px_6px_-1px_rgba(0,0,0,0.05)] flex flex-col md:flex-row items-center px-4 md:px-6 z-[60] transition-all duration-300" style="padding-bottom: max(0.5rem, env(safe-area-inset-bottom, 0px));">
@@ -6947,6 +7015,7 @@
     <!-- 小爱音箱投播（依赖 app.js 里的播放器函数，必须在其后加载） -->
     <script src="js/xiaoai_watchdog.js"></script>
     <script src="js/xiaoai.js"></script>
+    <script src="js/audiobook_player.js"></script>
     <!-- 喜好电台：首启喜好向导 + 按喜好随机播放（依赖 app.js 的 updatePlaylist/setPlayMode，须在其后） -->
     <script src="js/preference_radio.js"></script>
     <script src="js/qishui_roam.js"></script>

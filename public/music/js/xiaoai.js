@@ -536,6 +536,10 @@
     };
 
     const render = () => {
+        // 播放页小爱按钮状态跟随（与播放栏同一套 target 状态）
+        if (window.AudiobookPlayer && typeof window.dispatchEvent === 'function') {
+            window.dispatchEvent(new CustomEvent('lx:xiaoai-state-changed'));
+        }
         const cfg = state.config;
         if (!cfg) return;
         const baseInput = $('xiaoai-server-base-input');

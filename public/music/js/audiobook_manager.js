@@ -200,6 +200,15 @@
         renderContinueButton()
     }
 
+    // 播放页独立打开时用当前曲目信息补拉进度（未登录静默降级）
+    async function ensureProgress(meta) {
+        if (!meta || !meta.source || !meta.bookId) return
+        if (!state.detail || String(state.detail.id) !== String(meta.bookId)) {
+            state.detail = { source: meta.source, id: String(meta.bookId), title: meta.bookTitle || '' }
+        }
+        await loadProgress()
+    }
+
     function fmtSeconds(sec) {
         sec = Math.max(0, Math.floor(sec || 0))
         const m = Math.floor(sec / 60), s = sec % 60
@@ -321,6 +330,7 @@
             bookTitle: book.title || '',
             chapterId: String(chapter.id || ''),
             chapterTitle: chapter.title || '',
+            cover: book.cover || '',
         }
         // 断点续播：命中上次秒数则随本次 updatePlaylist 一并交给播放器的 loadedmetadata 定位逻辑
         if (typeof resumeAt === 'number' && resumeAt > 0) {
@@ -355,6 +365,7 @@
                 bookTitle: book.title || '',
                 chapterId: String(c.id || ''),
                 chapterTitle: c.title || '',
+                cover: book.cover || '',
             },
         }))
         if (!playable.length) { toast('warning', '没有可播放的免费章节'); return }
@@ -374,8 +385,46 @@
         if (btn) btn.classList.add('hidden')
     }
 
+    // 从播放页「选集」直达：按 source+id 打开章节列表（无搜索结果时也能回）
+    async function openDetailById(source, id) {
+        const book = { source: source || state.source, id: String(id || '') }
+        const panel = $('ab-detail-panel')
+        if (panel) panel.classList.remove('hidden')
+        const titleEl = $('ab-detail-title')
+        if (titleEl) titleEl.textContent = ''
+        const cover = $('ab-detail-cover')
+        if (cover) cover.style.display = 'none'
+        const listEl = $('ab-chapter-list')
+        if (listEl) listEl.innerHTML = '<div class="p-8 text-center t-text-muted">加载章节中…</div>'
+        try {
+            const data = await api(`/detail?source=${encodeURIComponent(book.source)}&id=${encodeURIComponent(book.id)}&page=1`)
+            state.detail = data.book || book
+            state.chapters = data.chapters || []
+            state.chapterOrder = 'asc'
+            state.page = 1
+            state.allPage = data.allPage || 1
+            state.total = data.total || state.chapters.length
+            const t = $('ab-detail-title')
+            if (t) t.textContent = (data.book && data.book.title) || (window.currentPlayingSong && window.currentPlayingSong._abProgress && window.currentPlayingSong._abProgress.bookTitle) || ''
+            const a = $('ab-detail-author')
+            if (a) a.textContent = (data.book && data.book.author) || SOURCE_LABELS[book.source] || ''
+            const cnt = $('ab-detail-count')
+            if (cnt) cnt.textContent = `共 ${data.total || state.chapters.length} 集`
+            const c = $('ab-detail-cover')
+            if (c && data.book && data.book.cover) { c.src = data.book.cover; c.style.display = '' }
+            const sortLabel = $('ab-sort-label')
+            if (sortLabel) sortLabel.textContent = '正序'
+            const payNote = $('ab-detail-paynote')
+            if (payNote) payNote.classList.toggle('hidden', !state.chapters.some((ch) => ch.needPay))
+            await loadProgress()
+            renderChapters()
+        } catch (e) {
+            if (listEl) listEl.innerHTML = `<div class="p-8 text-center text-red-500">加载失败：${esc(e.message || e)}</div>`
+        }
+    }
+
     window.AudiobookManager = {
         init, changeSource, search, openDetail, closeDetail, playChapter, playAll, toggleOrder, loadMore,
-        continuePlay, reportProgress,
+        continuePlay, reportProgress, openDetailById, getState: () => state, ensureProgress,
     }
 })()
