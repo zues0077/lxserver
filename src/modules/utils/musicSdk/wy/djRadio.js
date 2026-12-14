@@ -10,7 +10,8 @@ import { weapi } from './utils/crypto'
 // 节目列表：weapi POST /weapi/dj/program/byradio。
 // cookie 由 server 路由层从 musicAccount.getCookie('wy') 注入（账号优先）。
 function programByRid(rid, page, limit, cookie) {
-  const form = weapi({ radioId: rid, limit, offset: limit * (page - 1), asc: false })
+  // asc:true = 最早在前（第1集先出），分页page=1即全书开头；前端加载更多往后翻即顺序。
+  const form = weapi({ radioId: rid, limit, offset: limit * (page - 1), asc: true })
   const headers = {
     'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/60.0.3112.90 Safari/537.36',
     origin: 'https://music.163.com',

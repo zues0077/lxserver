@@ -155,8 +155,12 @@
 
     function orderedIndices() {
         const idx = state.chapters.map((_, i) => i)
-        // 三源上游默认都是「最新在前」倒序；正序要整体反转，倒序保持原样
-        return state.chapterOrder === 'asc' ? idx.reverse() : idx
+        // kw/bili 上游原生「最新在前」倒序；wy 已改为 asc=true「最早在前」分页（加载更多本身就是顺序）。
+        // 统一规则：asc=第一集在前，desc=最新在前。
+        const ascending = state.chapterOrder === 'asc'
+        // 数组当前排列：wy 是升序，kw/bili 是降序；要让展示顺序 == 目标顺序，必要时整体反转
+        const needsReverse = ((state.detail && state.detail.source) || state.source) === 'wy' ? !ascending : ascending
+        return needsReverse ? idx.reverse() : idx
     }
 
     function renderChapters() {
