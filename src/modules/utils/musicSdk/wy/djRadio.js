@@ -50,6 +50,7 @@ export default {
   },
 
   // 节目列表（= 书的章节）。cookie 账号优先；付费节目标 needPay。
+  // 单页取（limit 条），allPage 返回总页数交给前端「加载更多」逐页翻，避免大部头一次翻太多触发限流。
   getPrograms(rid, page = 1, limit = 100, cookie = '') {
     return programByRid(rid, page, limit, cookie).promise.then(({ body }) => {
       const programs = body?.programs || body?.data?.programs || []

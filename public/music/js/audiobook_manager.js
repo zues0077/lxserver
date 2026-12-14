@@ -14,6 +14,10 @@
         detail: null,
         chapters: [],
         chapterOrder: 'asc', // asc=第一集在前，desc=最新在前
+        page: 1,
+        allPage: 1,
+        total: 0,
+        loadingMore: false,
     }
 
     const $ = (id) => document.getElementById(id)
@@ -134,6 +138,9 @@
             state.detail = data.book || book
             state.chapters = data.chapters || []
             state.chapterOrder = 'asc'
+            state.page = 1
+            state.allPage = data.allPage || 1
+            state.total = data.total || state.chapters.length
             const sortLabel = $('ab-sort-label')
             if (sortLabel) sortLabel.textContent = '正序'
             const hasPay = state.chapters.some((c) => c.needPay)
@@ -157,7 +164,7 @@
         if (!listEl) return
         if (!state.chapters.length) { listEl.innerHTML = '<div class="p-8 text-center t-text-muted">暂无章节</div>'; return }
         const indices = orderedIndices()
-        listEl.innerHTML = indices.map((idx, i) => {
+        let html = indices.map((idx, i) => {
             const c = state.chapters[idx]
             const pay = c.needPay
             return `
@@ -169,6 +176,42 @@
                 ${pay ? '<span class="text-[11px] text-amber-500 ml-1">需付费</span>' : '<i class="fas fa-play text-xs t-text-muted ml-1"></i>'}
             </div>`
         }).join('')
+        // 网易云大部头默认只取第一页，底部提供「加载更多」逐页追加（天然低频、不触发上游限流）
+        if (state.page < state.allPage) {
+            html += `<div class="p-4 text-center">
+                <button onclick="window.AudiobookManager.loadMore()"
+                    class="px-4 py-2 text-sm t-bg-main border t-border-main rounded-lg t-text-main hover:t-bg-page">
+                    <i class="fas fa-chevron-down mr-1"></i>加载更多（已显示 ${state.chapters.length} / ${state.total} 集）
+                </button></div>`
+        } else if (state.total > state.chapters.length) {
+            html += `<div class="p-4 text-center text-xs t-text-muted">已显示全部 ${state.chapters.length} 集</div>`
+        }
+        listEl.innerHTML = html
+    }
+
+    async function loadMore() {
+        if (state.loadingMore || state.page >= state.allPage) return
+        const book = state.detail
+        if (!book) return
+        const next = state.page + 1
+        state.loadingMore = true
+        const listEl = $('ab-chapter-list')
+        const btn = listEl && listEl.querySelector('button')
+        if (btn) btn.innerHTML = '<i class="fas fa-spinner fa-spin mr-1"></i>加载中…'
+        try {
+            const data = await api(`/detail?source=${encodeURIComponent(book.source)}&id=${encodeURIComponent(book.id)}&page=${next}`)
+            const more = data.chapters || []
+            if (more.length) state.chapters = state.chapters.concat(more)
+            state.page = next
+            state.allPage = data.allPage || state.allPage
+            state.total = data.total || state.total
+            renderChapters()
+        } catch (e) {
+            toast('error', '加载更多失败：' + (e.message || e))
+            renderChapters()
+        } finally {
+            state.loadingMore = false
+        }
     }
 
     function toggleOrder() {
@@ -213,6 +256,6 @@
     }
 
     window.AudiobookManager = {
-        init, changeSource, search, openDetail, closeDetail, playChapter, playAll, toggleOrder,
+        init, changeSource, search, openDetail, closeDetail, playChapter, playAll, toggleOrder, loadMore,
     }
 })()

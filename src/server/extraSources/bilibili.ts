@@ -1300,10 +1300,22 @@ export async function getAlbumSongs(id: string): Promise<{
     const first = await listCollectionArchives(parsed.kind, parsed.mid, parsed.cid, 1, 50, upName)
     let list = first.list
     let total = first.total
-    if (list.length >= 50 && total > list.length) {
-      const second = await listCollectionArchives(parsed.kind, parsed.mid, parsed.cid, 2, 50, upName)
+    // 上游单页最多 50 条，>50 集的合集必须按实际条数翻页补全（旧版只翻 2 页=100 条会缺章）。
+    const MAX_PAGES = 100
+    const seen = new Set(list.map((s: any) => s.songmid || s.id).filter(Boolean))
+    let page = 2
+    while (list.length < total && page <= MAX_PAGES) {
+      const more = await listCollectionArchives(parsed.kind, parsed.mid, parsed.cid, page, 50, upName)
         .catch(() => ({ list: [] as any[], total: 0 }))
-      list = list.concat(second.list)
+      const moreList = (more.list || []).filter((s: any) => {
+        const key = s.songmid || s.id
+        if (!key || seen.has(key)) return false
+        seen.add(key)
+        return true
+      })
+      if (!moreList.length) break
+      list = list.concat(moreList)
+      page++
     }
     // 合集名用于专辑页标题；歌手名 + mid 让「点歌手」能回 UP 主页
     const cols = await listCollections(parsed.mid).catch(() => ({ seasons: [] as any[], series: [] as any[] }))
