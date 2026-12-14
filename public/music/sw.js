@@ -1,4 +1,4 @@
-const CACHE_NAME = 'lx-music-web-v32';
+const CACHE_NAME = 'lx-music-web-v33';
 const ASSETS_TO_CACHE = [
     './',
     './index.html',
@@ -19,6 +19,7 @@ const ASSETS_TO_CACHE = [
     './js/songlist_manager.js',
     './js/list_search.js',
     './js/leaderboard_manager.js',
+    './js/audiobook_manager.js',
     './js/dislike_manager.js',
     './js/local_music.js',
     './js/download_manager.js',

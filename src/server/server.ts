@@ -29,6 +29,8 @@ import { getBugWatchSummary, setBugAlerter } from '@/server/utils/bugWatch'
 import { judgePlaybackDuration, parseIntervalSec, looksLikeAudiobook } from '@/utils/audioGuard'
 // 音源偶尔把 \uXXXX 的反斜杠弄丢，曲名变成 (u5b8cu6574u7248)，需要还原
 import { decodeSongText } from '@/utils/textDecode'
+// 有声书栏目统一聚合层（kw/bili/wy 三源）
+import { searchAudiobooks, getAudiobookDetail, AUDIOBOOK_SOURCES, type AudiobookSource } from './audiobook'
 import { createMsg2call } from 'message2call'
 import { ElFinderConnector, getSystemRoot } from './elfinderConnector'
 import formidable from 'formidable'
@@ -8592,6 +8594,13 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         // 调用方显式要了 N 条时只取够 N 条（如本地音乐匹配一首歌），不传就是取该平台全量
         const requestedLimit = urlObj.searchParams.get('limit') ? parseInt(urlObj.searchParams.get('limit') || '0') : 0
 
+        // [搜索分离] content=song|audiobook|all（默认 song）
+        //   song      = 搜歌：剔除有声书条目（用户认可的「默认搜歌排除有声书」）
+        //   audiobook = 搜有声书：只保留有声书条目
+        //   all       = 不剔除，仅降权到末尾（旧行为，兼容第三方按数组解析）
+        // 不传 content 时也按 song 处理，兑现「默认排除」约定。
+        const contentMode = (urlObj.searchParams.get('content') || 'song').toLowerCase()
+
         if (!name) {
           res.writeHead(400); res.end('Missing name'); return
         }
@@ -8601,13 +8610,13 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         //   ?format=array  或 ?legacy=1  → 只返回 list 数组本体
         const wantArrayFormat = ['array', 'list'].includes((urlObj.searchParams.get('format') || '').toLowerCase())
           || urlObj.searchParams.get('legacy') === '1'
-        // [有声书/口播降权] kw 等音源会把有声小说章节混进歌曲搜索（如《婚不由衷》里「一眼万年」8:48）。
-        // 命中内容特征判据的条目标记 _isAudiobook 并稳定排到列表末尾——不删除，保留用户选择权。
-        // 判据经 600 条真实样本验证：抓全有声书、对正常歌曲零误伤；只看专辑名/歌名，不碰时长。
-        const demoteAudiobooks = (list: any[]): void => {
+        // [有声书/口播分流] kw 等音源会把有声小说章节混进歌曲搜索（如《婚不由衷》里「一眼万年」8:48）。
+        // 命中内容特征判据的条目标记 _isAudiobook；再按 content 决定剔除/只留/降权。
+        // 判据经 600 条真实样本 + 13 条有声书栏目样本验证：抓全有声书、对正常歌曲零误伤；只看专辑名/歌名，不碰时长。
+        const applyContentFilter = (list: any[]): void => {
           if (!Array.isArray(list) || !list.length) return
-          const good: any[] = []
-          const bad: any[] = []
+          const good: any[] = []       // 非有声书
+          const bad: any[] = []        // 有声书
           for (const item of list) {
             if (!item || typeof item !== 'object') { good.push(item); continue }
             const albumName = item.albumName || item.meta?.albumName ||
@@ -8619,17 +8628,25 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               good.push(item)
             }
           }
-          if (bad.length) {
-            list.length = 0
-            list.push(...good, ...bad)
+          if (!bad.length && (contentMode === 'song' || contentMode === 'all')) return
+          if (!good.length && contentMode === 'audiobook') return
+          list.length = 0
+          if (contentMode === 'audiobook') {
+            list.push(...bad)
+          } else if (contentMode === 'song') {
+            list.push(...good)   // 剔除有声书
+          } else {
+            list.push(...good, ...bad)  // all：降权不删（旧行为）
           }
         }
+        // 兼容 kglite 等旧调用点名称
+        const demoteAudiobooks = applyContentFilter
         const sendSearchResult = (payload: any) => {
           // 上游音源偶发返回「丢反斜杠的 unicode 转义残留」歌名（u5b8cu6574u7248 = 完整版），
           // 音箱会直接显示脏名字，还会让缓存名守卫 409 误判。出口处统一修复。
           if (payload && Array.isArray(payload.list)) {
             fixTrackListNames(payload.list)
-            demoteAudiobooks(payload.list)
+            applyContentFilter(payload.list)
           }
           res.writeHead(200, { 'Content-Type': 'application/json' })
           const body = wantArrayFormat && payload && Array.isArray(payload.list) ? payload.list : payload
@@ -9241,6 +9258,56 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           const notFound = /不存在|已下架|not found|no such|get album list error|album not exist/i.test(raw)
           res.writeHead(notFound ? 404 : 500, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ success: false, error: notFound ? `这个专辑暂时取不到歌曲（${source} 可能已下架或不是标准专辑）` : raw }))
+        }
+        return
+      }
+
+      // ===== 有声书栏目 API（2026-12）=====
+      // 统一书→集模型，kw/bili/wy 三源；取链复用 /api/music/url，本路由只做聚合。
+      if (pathname === '/api/music/audiobook/sources' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ sources: AUDIOBOOK_SOURCES }))
+        return
+      }
+      if (pathname === '/api/music/audiobook/search' && req.method === 'GET') {
+        const source = (urlObj.searchParams.get('source') || 'kw') as AudiobookSource
+        const name = urlObj.searchParams.get('name') || ''
+        const page = parseInt(urlObj.searchParams.get('page') || '1') || 1
+        if (!AUDIOBOOK_SOURCES.includes(source) || !name) {
+          res.writeHead(400, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ error: '需要合法的 source 和 name' }))
+          return
+        }
+        try {
+          const data = await searchAudiobooks(source, name, page)
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ ...data, source }))
+        } catch (err: any) {
+          console.error(`[有声书] 搜索失败 (${source} ${name}):`, err)
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ error: err?.message || '有声书搜索失败', list: [], total: 0 }))
+        }
+        return
+      }
+      if (pathname === '/api/music/audiobook/detail' && req.method === 'GET') {
+        const source = (urlObj.searchParams.get('source') || 'kw') as AudiobookSource
+        const id = urlObj.searchParams.get('id') || ''
+        const page = parseInt(urlObj.searchParams.get('page') || '1') || 1
+        if (!AUDIOBOOK_SOURCES.includes(source) || !id) {
+          res.writeHead(400, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ error: '需要合法的 source 和 id' }))
+          return
+        }
+        try {
+          // 账号优先：wy 节目列表需要登录，注入主账号 cookie；其余源不需要
+          const cookie = source === 'wy' ? (musicAccount.getCookie('wy') || '') : ''
+          const data = await getAudiobookDetail(source, id, page, cookie)
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify(data))
+        } catch (err: any) {
+          console.error(`[有声书] 详情失败 (${source} ${id}):`, err)
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ error: err?.message || '有声书详情失败' }))
         }
         return
       }

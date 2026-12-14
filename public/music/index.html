@@ -99,6 +99,13 @@
                         </a>
                     </li>
                     <li>
+                        <a href="#" onclick="switchTab('audiobook')" id="tab-audiobook"
+                            class="flex items-center px-6 py-3 t-text-muted hover:t-bg-main transition-colors duration-200">
+                            <i class="fas fa-headphones-alt w-6 text-center"></i>
+                            <span class="ml-3 font-medium">有声书</span>
+                        </a>
+                    </li>
+                    <li>
                         <!--
                             这是「我的收藏 / 歌单」折叠面板的父级容器标题，统一叫「我的收藏」。
                             面板内部嵌套的 ♥ 喜爱列表另命名为「我的喜爱」(见 app.js 中 id='love' 的项)，
@@ -1347,6 +1354,56 @@
                                 </button>
                             </div>
                         </div>
+                    </div>
+                </div>
+
+                <!-- 有声书 View -->
+                <div id="view-audiobook"
+                    class="absolute inset-0 flex flex-col px-2 pt-2 md:px-6 md:pt-6 pb-44 md:pb-32 hidden opacity-0 transition-all duration-300 overflow-hidden">
+                    <!-- 顶部工具栏：搜索 + 音源选择 -->
+                    <div class="flex-shrink-0 flex items-center gap-2 md:gap-3 mb-4">
+                        <select id="ab-source-select" onchange="window.AudiobookManager.changeSource()"
+                            class="lm-select !w-auto min-w-[90px]">
+                            <option value="kw">酷我</option>
+                            <option value="bili">B站</option>
+                            <option value="wy">网易云</option>
+                        </select>
+                        <div class="flex-1 relative">
+                            <input type="text" id="ab-search-input" placeholder="搜索有声书 / 评书 / 听书"
+                                onkeydown="if(event.key==='Enter')window.AudiobookManager.search()"
+                                class="w-full t-bg-main t-border-main border rounded-lg px-4 py-2 pr-10 outline-none focus:ring-2 focus:ring-emerald-500">
+                            <button onclick="window.AudiobookManager.search()"
+                                class="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 t-text-muted hover:text-emerald-500">
+                                <i class="fas fa-search"></i>
+                            </button>
+                        </div>
+                    </div>
+                    <!-- 书籍列表（网格） -->
+                    <div id="ab-book-list" class="flex-1 overflow-y-auto">
+                        <div id="ab-book-grid" class="grid grid-cols-3 md:grid-cols-5 lg:grid-cols-6 gap-3 md:gap-4"></div>
+                        <div id="ab-empty" class="hidden flex-col items-center justify-center py-20 t-text-muted">
+                            <i class="fas fa-headphones-alt text-5xl mb-4 opacity-40"></i>
+                            <p>搜索书名 / 评书 / 演播者开始</p>
+                        </div>
+                    </div>
+                    <!-- 章节详情面板（点书后显示，覆盖书列表） -->
+                    <div id="ab-detail-panel" class="hidden absolute inset-0 flex flex-col t-bg-page px-2 pt-2 md:px-6 md:pt-6 pb-44 md:pb-32 overflow-hidden">
+                        <div class="flex-shrink-0 flex items-center gap-3 mb-4">
+                            <button onclick="window.AudiobookManager.closeDetail()"
+                                class="p-2 t-text-muted hover:t-bg-main rounded-lg"><i class="fas fa-arrow-left"></i></button>
+                            <h2 id="ab-detail-title" class="text-lg font-bold truncate flex-1"></h2>
+                            <button id="ab-play-all" onclick="window.AudiobookManager.playAll()"
+                                class="px-3 py-1.5 text-sm t-bg-emerald text-white rounded-lg"><i class="fas fa-play mr-1"></i>连播</button>
+                        </div>
+                        <div class="flex-shrink-0 flex items-center gap-3 mb-3">
+                            <img id="ab-detail-cover" class="w-20 h-20 rounded-lg object-cover t-bg-main" src="" alt="">
+                            <div class="flex-1 min-w-0">
+                                <p id="ab-detail-author" class="text-sm t-text-muted"></p>
+                                <p id="ab-detail-count" class="text-sm t-text-muted mt-1"></p>
+                                <p id="ab-detail-paynote" class="text-xs text-amber-500 mt-1 hidden">部分章节需单独付费，仅展示不播放</p>
+                            </div>
+                        </div>
+                        <div id="ab-chapter-list" class="flex-1 overflow-y-auto"></div>
                     </div>
                 </div>
 
@@ -6860,6 +6917,7 @@
     <script src="js/list_search.js"></script>
     <script src="js/songlist_manager.js"></script>
     <script src="js/leaderboard_manager.js"></script>
+    <script src="js/audiobook_manager.js"></script>
     <script src="js/dislike_manager.js"></script>
     <script src="js/wave.js"></script>
     <script src="js/visualizer.js"></script>

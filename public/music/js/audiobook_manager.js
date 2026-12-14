@@ -1,0 +1,166 @@
+/**
+ * 有声书栏目管理器（2026-12）。
+ * 复用后端 /api/music/audiobook/* 聚合层；播放走播放器现有 updatePlaylist（取链复用 /api/music/url）。
+ * 骨架参照 songlist_manager.js：IIFE 挂 window.AudiobookManager。
+ */
+(function () {
+    'use strict'
+    const API_BASE = '/api/music/audiobook'
+    const SOURCE_LABELS = { kw: '酷我', bili: 'B站', wy: '网易云' }
+
+    const state = {
+        source: 'kw',
+        books: [],
+        detail: null,
+        chapters: [],
+    }
+
+    const $ = (id) => document.getElementById(id)
+    const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
+    const toast = (type, msg) => { if (typeof window.showToast === 'function') window.showToast(type, msg) }
+
+    function currentSource() {
+        const sel = $('ab-source-select')
+        return sel ? sel.value : state.source
+    }
+
+    async function api(path) {
+        const res = await fetch(API_BASE + path)
+        if (!res.ok) {
+            let detail = ''
+            try { detail = (await res.json()).error || '' } catch (_) {}
+            throw new Error(detail || `请求失败 ${res.status}`)
+        }
+        return res.json()
+    }
+
+    async function init() {
+        state.source = currentSource()
+        const empty = $('ab-empty')
+        if (empty) { empty.classList.remove('hidden'); empty.classList.add('flex') }
+    }
+
+    function changeSource() {
+        state.source = currentSource()
+        // 切源后清空列表，等同一次空状态
+        const grid = $('ab-book-grid')
+        if (grid) grid.innerHTML = ''
+        const empty = $('ab-empty')
+        if (empty) { empty.classList.remove('hidden'); empty.classList.add('flex') }
+        closeDetail()
+    }
+
+    async function search() {
+        const input = $('ab-search-input')
+        const name = input ? input.value.trim() : ''
+        if (!name) { toast('warning', '请输入书名 / 评书 / 演播者'); return }
+        const source = currentSource()
+        state.source = source
+        const grid = $('ab-book-grid')
+        const empty = $('ab-empty')
+        try {
+            const data = await api(`/search?source=${encodeURIComponent(source)}&name=${encodeURIComponent(name)}&page=1`)
+            state.books = data.list || []
+            if (grid) {
+                grid.innerHTML = state.books.map((b, i) => bookCard(b, i)).join('')
+            }
+            if (empty) {
+                if (state.books.length) { empty.classList.add('hidden'); empty.classList.remove('flex') }
+                else { empty.classList.remove('hidden'); empty.classList.add('flex') }
+            }
+        } catch (e) {
+            toast('error', '有声书搜索失败：' + (e.message || e))
+        }
+    }
+
+    function bookCard(book, index) {
+        const cover = book.cover
+            ? `<img src="${esc(book.cover)}" class="w-full aspect-square object-cover rounded-lg t-bg-main" loading="lazy" onerror="this.style.display='none'">`
+            : `<div class="w-full aspect-square rounded-lg t-bg-main flex items-center justify-center"><i class="fas fa-headphones-alt text-3xl t-text-muted opacity-40"></i></div>`
+        return `
+            <div class="cursor-pointer group" onclick="window.AudiobookManager.openDetail(${index})">
+                <div class="relative">${cover}
+                    ${book.chaptersCount ? `<span class="absolute bottom-1 right-1 bg-black/60 text-white text-[10px] px-1.5 py-0.5 rounded">${book.chaptersCount}集</span>` : ''}
+                </div>
+                <p class="mt-1.5 text-xs md:text-sm font-medium line-clamp-2 group-hover:text-emerald-500">${esc(book.title)}</p>
+                <p class="text-[11px] t-text-muted truncate">${esc(book.author || SOURCE_LABELS[book.source] || '')}</p>
+            </div>`
+    }
+
+    async function openDetail(index) {
+        const book = state.books[index]
+        if (!book) return
+        const panel = $('ab-detail-panel')
+        if (panel) panel.classList.remove('hidden')
+        $('ab-detail-title').textContent = book.title || ''
+        $('ab-detail-author').textContent = book.author || SOURCE_LABELS[book.source] || ''
+        $('ab-detail-count').textContent = book.chaptersCount ? `共 ${book.chaptersCount} 集` : ''
+        const cover = $('ab-detail-cover')
+        if (cover) { if (book.cover) cover.src = book.cover; else cover.style.display = 'none' }
+        const listEl = $('ab-chapter-list')
+        if (listEl) listEl.innerHTML = '<div class="p-8 text-center t-text-muted">加载章节中…</div>'
+        try {
+            const data = await api(`/detail?source=${encodeURIComponent(book.source)}&id=${encodeURIComponent(book.id)}&page=1`)
+            state.detail = data.book || book
+            state.chapters = data.chapters || []
+            const hasPay = state.chapters.some((c) => c.needPay)
+            const payNote = $('ab-detail-paynote')
+            if (payNote) payNote.classList.toggle('hidden', !hasPay)
+            $('ab-detail-count').textContent = `共 ${data.total || state.chapters.length} 集`
+            renderChapters()
+        } catch (e) {
+            if (listEl) listEl.innerHTML = `<div class="p-8 text-center text-red-500">加载失败：${esc(e.message || e)}</div>`
+        }
+    }
+
+    function renderChapters() {
+        const listEl = $('ab-chapter-list')
+        if (!listEl) return
+        if (!state.chapters.length) { listEl.innerHTML = '<div class="p-8 text-center t-text-muted">暂无章节</div>'; return }
+        listEl.innerHTML = state.chapters.map((c, i) => {
+            const pay = c.needPay
+            return `
+            <div class="flex items-center gap-3 px-2 py-2.5 border-b t-border-main ${pay ? 'opacity-60' : 'cursor-pointer hover:t-bg-main'}"
+                 ${pay ? '' : `onclick="window.AudiobookManager.playChapter(${i})"`}>
+                <span class="w-6 text-center t-text-muted text-xs">${pay ? '<i class="fas fa-lock"></i>' : i + 1}</span>
+                <span class="flex-1 text-sm truncate">${esc(c.title)}</span>
+                ${c.duration ? `<span class="text-xs t-text-muted">${esc(c.duration)}</span>` : ''}
+                ${pay ? '<span class="text-[11px] text-amber-500 ml-1">需付费</span>' : '<i class="fas fa-play text-xs t-text-muted ml-1"></i>'}
+            </div>`
+        }).join('')
+    }
+
+    function playChapter(index) {
+        const chapter = state.chapters[index]
+        if (!chapter || chapter.needPay) {
+            if (chapter && chapter.needPay) toast('warning', '该章节需单独付费，仅展示不播放')
+            return
+        }
+        const song = { ...chapter.songInfo, source: chapter.source || state.source }
+        if (typeof window.updatePlaylist === 'function') {
+            window.updatePlaylist([song], 0, 'audiobook', true)
+        } else {
+            toast('error', '播放器未就绪')
+        }
+    }
+
+    function playAll() {
+        const playable = state.chapters.filter((c) => !c.needPay).map((c) => ({ ...c.songInfo, source: c.source || state.source }))
+        if (!playable.length) { toast('warning', '没有可播放的免费章节'); return }
+        if (typeof window.updatePlaylist === 'function') {
+            window.updatePlaylist(playable, 0, 'audiobook', true)
+            toast('success', `开始连播 ${playable.length} 集`)
+        }
+    }
+
+    function closeDetail() {
+        const panel = $('ab-detail-panel')
+        if (panel) panel.classList.add('hidden')
+        state.detail = null
+        state.chapters = []
+    }
+
+    window.AudiobookManager = {
+        init, changeSource, search, openDetail, closeDetail, playChapter, playAll,
+    }
+})()

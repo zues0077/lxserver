@@ -533,26 +533,27 @@ export async function getSongListList(tagId: string, page = 1, pageSize = 20): P
 export async function getSongListDetail(id: string): Promise<any> {
   const sid = String(id || '').trim()
   if (!sid) throw new Error('缺少歌单 ID')
-  const infoResp = await request<any>(`${MENU_API}/menu/info?sid=${sid}`, {
+  // 原 PC 端 /web/song/of-menu 已被 B站下线（恒 404），歌单详情恒空。
+  // 改用移动端 H5 接口 h5/menus/{sid}：一次返回元数据 + 全量 songsList，无分页、无需登录。
+  // 依据：B站音频移动端 bundle 里 fetch `/audio/music-service-c/h5/menus/{sid}`；实测 12 个歌单 songNum == 条数。
+  const resp = await request<any>(`https://api.bilibili.com/audio/music-service-c/h5/menus/${encodeURIComponent(sid)}`, {
     headers: await headersWithCookie(''),
-    timeout: 12000,
+    timeout: 15000,
   })
-  const infoBody: any = infoResp.body || {}
-  if (Number(infoBody.code) !== 0 || !infoBody.data?.menuId) throw new Error('B站歌单不存在或已下架')
-  const infoData: any = infoBody.data
-  const cover = normalizeCover(infoData.cover)
-  const songs: any[] = []
-  for (let pn = 1; pn <= 5; pn++) {
-    const resp = await request<any>(`${MENU_API}/song/of-menu?sid=${sid}&pn=${pn}&ps=100`, {
-      headers: await headersWithCookie(''),
-      timeout: 15000,
-    })
-    const b: any = resp.body || {}
-    if (Number(b.code) !== 0) break
-    const arr: any[] = Array.isArray(b.data?.data) ? b.data.data : []
-    for (const s of arr) songs.push(mapAudioSong(s))
-    if (pn >= Number(b.data?.pageCount || 1) || !arr.length) break
-  }
+  const body: any = resp.body || {}
+  if (Number(body.code) !== 0 || !body.data?.menusRespones) throw new Error('B站歌单不存在或已下架')
+  const infoData = body.data.menusRespones
+  const rawSongs: any[] = Array.isArray(body.data.songsList) ? body.data.songsList : []
+  // H5 字段平替成 mapAudioSong 认识的形态（cover_url→cover、author→singer）。
+  const list = rawSongs.map(s => mapAudioSong({
+    id: s.id,
+    title: s.title,
+    author: s.author || s.uploader_name || '',
+    cover: s.cover_url,
+    duration: s.duration,
+    bvid: s.bvid,
+  }))
+  const cover = normalizeCover(infoData.coverUrl)
   return {
     info: {
       id: String(infoData.menuId),
@@ -561,11 +562,11 @@ export async function getSongListDetail(id: string): Promise<any> {
       picUrl: cover,
       desc: decodeEntities(infoData.intro),
       author: decodeEntities(infoData.uname),
-      total: songs.length,
+      total: Number(infoData.songNum ?? list.length),
       source: 'bili',
     },
-    list: songs,
-    total: songs.length,
+    list,
+    total: list.length,
   }
 }
 

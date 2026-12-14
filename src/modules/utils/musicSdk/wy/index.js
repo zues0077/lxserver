@@ -9,9 +9,11 @@ import songList from './songList'
 import hotSearch from './hotSearch'
 import comment from './comment'
 import tipSearch from './tipSearch'
+import djRadio from './djRadio'
 
 const wy = {
   tipSearch,
+  djRadio,
   leaderboard,
   musicSearch,
   extendSearch,

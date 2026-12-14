@@ -2022,6 +2022,14 @@ function switchTab(tabId) {
         }
     }
 
+    if (tabId === 'audiobook') {
+        document.getElementById('page-title').innerText = "有声书";
+        if (window.AudiobookManager && !window.AudiobookManager.initialized) {
+            window.AudiobookManager.initialized = true;
+            window.AudiobookManager.init();
+        }
+    }
+
     if (tabId === 'localmusic') {
         document.getElementById('page-title').innerText = "本地音乐";
     }
