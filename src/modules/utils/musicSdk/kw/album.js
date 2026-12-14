@@ -1,5 +1,5 @@
 import { httpFetch } from '../../request'
-import { decodeName } from '../../index'
+import { decodeName, formatPlayTime } from '../../index'
 import { formatSinger, objStr2JSON, formatPic } from './util'
 
 // let requestObj_list
@@ -57,7 +57,9 @@ export default {
         albumId,
         songmid: item.id,
         source: 'kw',
-        interval: null,
+        // 上游 albuminfo 的 duration 是秒（如 717=11:57）；补上 interval，供有声书章节时长列展示。
+        // 歌单侧 songList.js 的同名 filterListDetail 已用同样写法，两处风格保持一致。
+        interval: formatPlayTime(parseInt(item.duration) || 0),
         img: formatPic(item.pic),
         lrc: null,
         otherSource: null,
