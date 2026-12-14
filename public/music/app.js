@@ -9435,6 +9435,19 @@ audio.addEventListener('timeupdate', () => {
         savePlaybackState();
         window._lastStateSave = now;
     }
+
+    // [有声书断点续播] 每 15 秒上报当前章节秒数到服务端（仅 audiobook scope、仅登录用户；后端鉴权）
+    if (currentPlayingScope === 'audiobook' && window.currentPlayingSong && window.currentPlayingSong._abProgress
+        && Number.isFinite(current) && current > 0 && Number.isFinite(duration) && duration > 0) {
+        if (!window._lastAbProgSave || now - window._lastAbProgSave > 15000) {
+            window._lastAbProgSave = now;
+            try {
+                if (typeof window.AudiobookManager?.reportProgress === 'function') {
+                    window.AudiobookManager.reportProgress(window.currentPlayingSong._abProgress, current, duration);
+                }
+            } catch (_) {}
+        }
+    }
 });
 
 // Screen Wake Lock (NoSleep.js) Wrapper

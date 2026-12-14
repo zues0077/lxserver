@@ -18,6 +18,8 @@
         allPage: 1,
         total: 0,
         loadingMore: false,
+        progress: null, // 服务端断点续播：{ chapterId:{position,duration,...} } + 最近章节
+        loggedIn: false,
     }
 
     const $ = (id) => document.getElementById(id)
@@ -37,6 +39,33 @@
             throw new Error(detail || `请求失败 ${res.status}`)
         }
         return res.json()
+    }
+
+    // 断点续播进度：未登录时后端返回 401，静默降级为不保存。带用户鉴权头（与 app.js 其他请求一致）
+    function authHeaders(extra) {
+        const auth = (typeof window.getUserAuthHeaders === 'function') ? window.getUserAuthHeaders() : {}
+        return Object.assign({}, auth, extra || {})
+    }
+
+    async function apiProgress(payload) {
+        const res = await fetch(API_BASE + '/progress', {
+            method: 'POST',
+            headers: authHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify(payload),
+            credentials: 'same-origin',
+        })
+        if (!res.ok) return null
+        return res.json().catch(() => null)
+    }
+
+    // 播放器 timeupdate 节流调用；上报当前章播放秒数（仅登录用户，后端鉴权）
+    function reportProgress(meta, position, duration) {
+        if (!meta || !meta.source || !meta.bookId || !meta.chapterId) return
+        void apiProgress({
+            source: meta.source, bookId: meta.bookId, title: meta.bookTitle,
+            chapterId: meta.chapterId, chapterTitle: meta.chapterTitle,
+            position: Math.floor(position), duration: Math.floor(duration),
+        })
     }
 
     let recommendLoaded = false
@@ -147,10 +176,50 @@
             const payNote = $('ab-detail-paynote')
             if (payNote) payNote.classList.toggle('hidden', !hasPay)
             $('ab-detail-count').textContent = `共 ${data.total || state.chapters.length} 集`
+            await loadProgress()
             renderChapters()
         } catch (e) {
             if (listEl) listEl.innerHTML = `<div class="p-8 text-center text-red-500">加载失败：${esc(e.message || e)}</div>`
         }
+    }
+
+    // 拉取本书进度；未登录(401)时降级：不显示续播角标
+    async function loadProgress() {
+        state.progress = null
+        const book = state.detail
+        if (!book) return
+        try {
+            const res = await fetch(`${API_BASE}/progress?source=${encodeURIComponent(book.source)}&bookId=${encodeURIComponent(book.id)}`, { headers: authHeaders(), credentials: 'same-origin' })
+            if (res.status === 401) { state.loggedIn = false; return }
+            state.loggedIn = true
+            if (res.ok) {
+                const data = await res.json()
+                state.progress = data && data.book ? data.book : null
+            }
+        } catch (_) { /* 进度加载失败不影响阅读 */ }
+        renderContinueButton()
+    }
+
+    function fmtSeconds(sec) {
+        sec = Math.max(0, Math.floor(sec || 0))
+        const m = Math.floor(sec / 60), s = sec % 60
+        return `${m}:${String(s).padStart(2, '0')}`
+    }
+
+    // 「继续播放：〈上次章名〉」主按钮（Ting Reader 风格）
+    function renderContinueButton() {
+        const btn = $('ab-continue-btn')
+        if (!btn) return
+        const p = state.progress
+        if (!p || !p.chapterId || !(p.position > 0) || !(p.duration > 0)) {
+            btn.classList.add('hidden')
+            return
+        }
+        // 只在已加载章节里找；分页未加载到的章节暂时不显示按钮
+        const idx = state.chapters.findIndex((c) => String(c.id) === String(p.chapterId))
+        if (idx < 0) { btn.classList.add('hidden'); return }
+        btn.innerHTML = `<i class="fas fa-play-circle mr-1"></i>继续播放：${esc(p.chapterTitle || '上次章节')}（${fmtSeconds(p.position)}）`
+        btn.classList.remove('hidden')
     }
 
     function orderedIndices() {
@@ -171,11 +240,19 @@
         let html = indices.map((idx, i) => {
             const c = state.chapters[idx]
             const pay = c.needPay
+            const chProg = state.progress && state.progress.chapters && state.progress.chapters[String(c.id)]
+            let badge = ''
+            if (chProg && chProg.duration > 0 && chProg.position > 0) {
+                const pct = Math.min(100, Math.round(chProg.position / chProg.duration * 100))
+                badge = pct >= 95
+                    ? '<span class="text-[10px] text-emerald-500 ml-1">已播完</span>'
+                    : `<span class="text-[10px] text-emerald-500 ml-1">${pct}% · ${fmtSeconds(chProg.position)}</span>`
+            }
             return `
             <div class="flex items-center gap-3 px-2 py-2.5 border-b t-border-main ${pay ? 'opacity-60' : 'cursor-pointer hover:t-bg-main'}"
                  ${pay ? '' : `onclick="window.AudiobookManager.playChapter(${idx})"`}>
                 <span class="w-6 text-center t-text-muted text-xs">${pay ? '<i class="fas fa-lock"></i>' : i + 1}</span>
-                <span class="flex-1 text-sm truncate">${esc(c.title)}</span>
+                <span class="flex-1 text-sm truncate">${esc(c.title)}${badge}</span>
                 ${c.duration ? `<span class="text-xs t-text-muted">${esc(c.duration)}</span>` : ''}
                 ${pay ? '<span class="text-[11px] text-amber-500 ml-1">需付费</span>' : '<i class="fas fa-play text-xs t-text-muted ml-1"></i>'}
             </div>`
@@ -210,6 +287,7 @@
             state.allPage = data.allPage || state.allPage
             state.total = data.total || state.total
             renderChapters()
+            renderContinueButton()
         } catch (e) {
             toast('error', '加载更多失败：' + (e.message || e))
             renderChapters()
@@ -229,13 +307,25 @@
         if (listEl) listEl.scrollTop = 0
     }
 
-    function playChapter(index) {
+    function playChapter(index, resumeAt) {
         const chapter = state.chapters[index]
         if (!chapter || chapter.needPay) {
             if (chapter && chapter.needPay) toast('warning', '该章节需单独付费，仅展示不播放')
             return
         }
         const song = { ...chapter.songInfo, source: chapter.source || state.source }
+        const book = state.detail || {}
+        song._abProgress = {
+            source: book.source || state.source,
+            bookId: String(book.id || ''),
+            bookTitle: book.title || '',
+            chapterId: String(chapter.id || ''),
+            chapterTitle: chapter.title || '',
+        }
+        // 断点续播：命中上次秒数则随本次 updatePlaylist 一并交给播放器的 loadedmetadata 定位逻辑
+        if (typeof resumeAt === 'number' && resumeAt > 0) {
+            window._resumeInfo = { time: resumeAt, song }
+        }
         if (typeof window.updatePlaylist === 'function') {
             window.updatePlaylist([song], 0, 'audiobook', true)
         } else {
@@ -243,8 +333,30 @@
         }
     }
 
+    // 「继续播放」主按钮：定位到上次章节并续播到上次秒数，无二次确认
+    function continuePlay() {
+        const p = state.progress
+        if (!p || !p.chapterId) { toast('warning', '暂无续播记录'); return }
+        const idx = state.chapters.findIndex((c) => String(c.id) === String(p.chapterId))
+        if (idx < 0) { toast('warning', '上次章节尚未加载，请点「加载更多」后再试'); return }
+        const ch = state.chapters[idx]
+        if (ch.needPay) { toast('warning', '上次章节需单独付费'); return }
+        playChapter(idx, p.position || 0)
+    }
+
     function playAll() {
-        const playable = orderedIndices().map((i) => state.chapters[i]).filter((c) => !c.needPay).map((c) => ({ ...c.songInfo, source: c.source || state.source }))
+        const book = state.detail || {}
+        const playable = orderedIndices().map((i) => state.chapters[i]).filter((c) => !c.needPay).map((c) => ({
+            ...c.songInfo,
+            source: c.source || state.source,
+            _abProgress: {
+                source: book.source || state.source,
+                bookId: String(book.id || ''),
+                bookTitle: book.title || '',
+                chapterId: String(c.id || ''),
+                chapterTitle: c.title || '',
+            },
+        }))
         if (!playable.length) { toast('warning', '没有可播放的免费章节'); return }
         if (typeof window.updatePlaylist === 'function') {
             window.updatePlaylist(playable, 0, 'audiobook', true)
@@ -257,9 +369,13 @@
         if (panel) panel.classList.add('hidden')
         state.detail = null
         state.chapters = []
+        state.progress = null
+        const btn = $('ab-continue-btn')
+        if (btn) btn.classList.add('hidden')
     }
 
     window.AudiobookManager = {
         init, changeSource, search, openDetail, closeDetail, playChapter, playAll, toggleOrder, loadMore,
+        continuePlay, reportProgress,
     }
 })()

@@ -89,6 +89,7 @@ import { isUserAllowed, getAllowedUsers } from './musicAccount/permission'
 import * as extraSources from './extraSources'
 import { PREFERENCE_TAGS, fetchPreferenceRadio } from './preferenceRadio'
 import { getPreferenceProfile, setPreferenceProfile } from './preferenceProfile'
+import { getAudiobookProgress, getBookProgress, setChapterProgress, clearChapterProgress } from './audiobookProgress'
 import { hasPlatformSongId } from './songIdMatch'
 import {
   xiaoAiService,
@@ -9264,6 +9265,59 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
 
       // ===== 有声书栏目 API（2026-12）=====
       // 统一书→集模型，kw/bili/wy 三源；取链复用 /api/music/url，本路由只做聚合。
+      // [有声书-断点续播] 分用户进度（仅登录用户；未登录前端降级）
+      if (pathname === '/api/music/audiobook/progress') {
+        const username = verifyUserAuth(req)
+        if (!username) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        if (req.method === 'GET') {
+          const source = urlObj.searchParams.get('source') || ''
+          const bookId = urlObj.searchParams.get('bookId') || ''
+          const data = source && bookId
+            ? { book: getBookProgress(username, source, bookId) }
+            : getAudiobookProgress(username)
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify(data))
+          return
+        }
+        if (req.method === 'POST') {
+          void readBody(req).then(body => {
+            try {
+              const b = JSON.parse(body)
+              if (b.clear && b.source && b.bookId && b.chapterId) {
+                clearChapterProgress(username, b.source, b.bookId, b.chapterId)
+                res.writeHead(200, { 'Content-Type': 'application/json' })
+                res.end(JSON.stringify({ success: true }))
+                return
+              }
+              const saved = setChapterProgress(username, {
+                source: b.source, bookId: b.bookId, title: b.title,
+                chapterId: b.chapterId, chapterTitle: b.chapterTitle,
+                position: b.position, duration: b.duration,
+              })
+              res.writeHead(200, { 'Content-Type': 'application/json' })
+              res.end(JSON.stringify({ success: !!saved, book: saved }))
+            } catch (e: any) {
+              console.error('[有声书进度] 保存失败:', e)
+              if (!res.headersSent) {
+                res.writeHead(400, { 'Content-Type': 'application/json' })
+                res.end(JSON.stringify({ success: false, message: 'Invalid progress' }))
+              }
+            }
+          }).catch((e: any) => {
+            console.error('[有声书进度] 读取请求体失败:', e)
+            if (!res.headersSent) {
+              res.writeHead(400, { 'Content-Type': 'application/json' })
+              res.end(JSON.stringify({ success: false, message: 'Bad request' }))
+            }
+          })
+          return
+        }
+        res.writeHead(405); res.end('Method Not Allowed'); return
+      }
       if (pathname === '/api/music/audiobook/sources' && req.method === 'GET') {
         res.writeHead(200, { 'Content-Type': 'application/json' })
         res.end(JSON.stringify({ sources: AUDIOBOOK_SOURCES }))
