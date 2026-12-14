@@ -157,13 +157,13 @@
         if (!listEl) return
         if (!state.chapters.length) { listEl.innerHTML = '<div class="p-8 text-center t-text-muted">暂无章节</div>'; return }
         const indices = orderedIndices()
-        listEl.innerHTML = indices.map((idx) => {
+        listEl.innerHTML = indices.map((idx, i) => {
             const c = state.chapters[idx]
             const pay = c.needPay
             return `
             <div class="flex items-center gap-3 px-2 py-2.5 border-b t-border-main ${pay ? 'opacity-60' : 'cursor-pointer hover:t-bg-main'}"
                  ${pay ? '' : `onclick="window.AudiobookManager.playChapter(${idx})"`}>
-                <span class="w-6 text-center t-text-muted text-xs">${pay ? '<i class="fas fa-lock"></i>' : idx + 1}</span>
+                <span class="w-6 text-center t-text-muted text-xs">${pay ? '<i class="fas fa-lock"></i>' : i + 1}</span>
                 <span class="flex-1 text-sm truncate">${esc(c.title)}</span>
                 ${c.duration ? `<span class="text-xs t-text-muted">${esc(c.duration)}</span>` : ''}
                 ${pay ? '<span class="text-[11px] text-amber-500 ml-1">需付费</span>' : '<i class="fas fa-play text-xs t-text-muted ml-1"></i>'}
