@@ -13,6 +13,7 @@
         books: [],
         detail: null,
         chapters: [],
+        chapterOrder: 'asc', // asc=第一集在前，desc=最新在前
     }
 
     const $ = (id) => document.getElementById(id)
@@ -47,16 +48,24 @@
         if (empty) { empty.classList.add('hidden'); empty.classList.remove('flex') }
         if (grid) grid.innerHTML = '<div class="col-span-full p-8 text-center t-text-muted">加载推荐中…</div>'
         try {
-            const data = await api(`/recommend?source=${encodeURIComponent(state.source)}`)
-            const books = data.list || []
-            state.books = books
-            recommendLoaded = true
-            if (grid) {
-                grid.innerHTML = (books.length
-                    ? `<div class="col-span-full flex items-center gap-2 mb-1"><i class="fas fa-fire text-orange-500"></i><span class="text-sm font-semibold t-text-main">热门推荐 · ${SOURCE_LABELS[state.source] || state.source}</span></div>`
-                    : '') + books.map((b, i) => bookCard(b, i)).join('')
+            const data = await api(`/recommend?source=all`)
+            const groups = data.groups || {}
+            // 按平台分组展示，同时打平成 state.books 供 openDetail 按索引取书
+            const flat = []
+            let html = ''
+            for (const src of ['kw', 'bili', 'wy']) {
+                const books = groups[src] || []
+                if (!books.length) continue
+                html += `<div class="col-span-full flex items-center gap-2 mt-3 mb-1"><i class="fas fa-fire text-orange-500"></i><span class="text-sm font-semibold t-text-main">${SOURCE_LABELS[src]} · 热门推荐</span></div>`
+                for (const b of books) {
+                    flat.push(b)
+                    html += bookCard(b, flat.length - 1)
+                }
             }
-            if (empty && !books.length) {
+            state.books = flat
+            recommendLoaded = true
+            if (grid) grid.innerHTML = html
+            if (empty && !flat.length) {
                 grid.innerHTML = ''
                 empty.classList.remove('hidden'); empty.classList.add('flex')
             }
@@ -124,6 +133,9 @@
             const data = await api(`/detail?source=${encodeURIComponent(book.source)}&id=${encodeURIComponent(book.id)}&page=1`)
             state.detail = data.book || book
             state.chapters = data.chapters || []
+            state.chapterOrder = 'asc'
+            const sortLabel = $('ab-sort-label')
+            if (sortLabel) sortLabel.textContent = '正序'
             const hasPay = state.chapters.some((c) => c.needPay)
             const payNote = $('ab-detail-paynote')
             if (payNote) payNote.classList.toggle('hidden', !hasPay)
@@ -134,21 +146,40 @@
         }
     }
 
+    function orderedIndices() {
+        const idx = state.chapters.map((_, i) => i)
+        // 三源上游默认都是「最新在前」倒序；正序要整体反转，倒序保持原样
+        return state.chapterOrder === 'asc' ? idx.reverse() : idx
+    }
+
     function renderChapters() {
         const listEl = $('ab-chapter-list')
         if (!listEl) return
         if (!state.chapters.length) { listEl.innerHTML = '<div class="p-8 text-center t-text-muted">暂无章节</div>'; return }
-        listEl.innerHTML = state.chapters.map((c, i) => {
+        const indices = orderedIndices()
+        listEl.innerHTML = indices.map((idx) => {
+            const c = state.chapters[idx]
             const pay = c.needPay
             return `
             <div class="flex items-center gap-3 px-2 py-2.5 border-b t-border-main ${pay ? 'opacity-60' : 'cursor-pointer hover:t-bg-main'}"
-                 ${pay ? '' : `onclick="window.AudiobookManager.playChapter(${i})"`}>
-                <span class="w-6 text-center t-text-muted text-xs">${pay ? '<i class="fas fa-lock"></i>' : i + 1}</span>
+                 ${pay ? '' : `onclick="window.AudiobookManager.playChapter(${idx})"`}>
+                <span class="w-6 text-center t-text-muted text-xs">${pay ? '<i class="fas fa-lock"></i>' : idx + 1}</span>
                 <span class="flex-1 text-sm truncate">${esc(c.title)}</span>
                 ${c.duration ? `<span class="text-xs t-text-muted">${esc(c.duration)}</span>` : ''}
                 ${pay ? '<span class="text-[11px] text-amber-500 ml-1">需付费</span>' : '<i class="fas fa-play text-xs t-text-muted ml-1"></i>'}
             </div>`
         }).join('')
+    }
+
+    function toggleOrder() {
+        state.chapterOrder = state.chapterOrder === 'asc' ? 'desc' : 'asc'
+        const label = $('ab-sort-label')
+        if (label) label.textContent = state.chapterOrder === 'asc' ? '正序' : '倒序'
+        const btn = $('ab-sort-order')
+        if (btn) btn.title = state.chapterOrder === 'asc' ? '当前：第一集在前，点击改为最新在前' : '当前：最新在前，点击改为第一集在前'
+        renderChapters()
+        const listEl = $('ab-chapter-list')
+        if (listEl) listEl.scrollTop = 0
     }
 
     function playChapter(index) {
@@ -166,7 +197,7 @@
     }
 
     function playAll() {
-        const playable = state.chapters.filter((c) => !c.needPay).map((c) => ({ ...c.songInfo, source: c.source || state.source }))
+        const playable = orderedIndices().map((i) => state.chapters[i]).filter((c) => !c.needPay).map((c) => ({ ...c.songInfo, source: c.source || state.source }))
         if (!playable.length) { toast('warning', '没有可播放的免费章节'); return }
         if (typeof window.updatePlaylist === 'function') {
             window.updatePlaylist(playable, 0, 'audiobook', true)
@@ -182,6 +213,6 @@
     }
 
     window.AudiobookManager = {
-        init, changeSource, search, openDetail, closeDetail, playChapter, playAll,
+        init, changeSource, search, openDetail, closeDetail, playChapter, playAll, toggleOrder,
     }
 })()

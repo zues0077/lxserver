@@ -1392,6 +1392,8 @@
                             <button onclick="window.AudiobookManager.closeDetail()"
                                 class="p-2 t-text-muted hover:t-bg-main rounded-lg"><i class="fas fa-arrow-left"></i></button>
                             <h2 id="ab-detail-title" class="text-lg font-bold truncate flex-1"></h2>
+                            <button id="ab-sort-order" onclick="window.AudiobookManager.toggleOrder()" title="切换章节顺序"
+                                class="px-2.5 py-1.5 text-xs t-bg-main border t-border-main rounded-lg t-text-main flex items-center gap-1"><i class="fas fa-sort mr-1"></i><span id="ab-sort-label">正序</span></button>
                             <button id="ab-play-all" onclick="window.AudiobookManager.playAll()"
                                 class="px-3 py-1.5 text-sm bg-emerald-500 text-white rounded-lg"><i class="fas fa-play mr-1"></i>连播</button>
                         </div>

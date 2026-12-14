@@ -91,11 +91,29 @@ async function kwWwwGet(path) {
 
 export default {
   async getAlbumSongs(id) {
-    const data = await album.getAlbumListDetail(id, 1)
-    const list = data.list || []
-    const albumImg = data.info?.img || ''
+    const first = await album.getAlbumListDetail(id, 1)
+    const list = first.list || []
+    // 上游 rn=1000 是硬上限；章节数 >1000 的书要按 total 翻页补全（缺章根因）
+    const total = Number(first.total) || list.length
+    const MAX_PAGES = 20
+    const pages = Math.min(MAX_PAGES, Math.ceil(total / 1000))
+    const seen = new Set(list.map((s) => s.songmid || s.id).filter(Boolean))
+    for (let page = 2; page <= pages; page++) {
+      try {
+        const more = await album.getAlbumListDetail(id, page)
+        const moreList = (more.list || []).filter((s) => {
+          const key = s.songmid || s.id
+          if (!key || seen.has(key)) return false
+          seen.add(key)
+          return true
+        })
+        if (!moreList.length) break
+        list.push(...moreList)
+      } catch (_) { break }
+    }
     // 酷我专辑曲目接口不返回单曲封面（item.pic 为空），整张专辑本来就共用一张封面。
     // 后端补掉，前端各列表就不用再各自兜底（实测 0/13、0/28 全空）。
+    const albumImg = first.info?.img || ''
     if (albumImg) {
       for (const s of list) {
         if (!s.img) s.img = albumImg
@@ -104,12 +122,12 @@ export default {
     return {
       source: 'kw',
       list,
-      total: data.total || list.length,
-      name: data.info?.name,
-      artistName: data.info?.author,
-      desc: data.info?.desc,
-      img: data.info?.img,
-      picUrl: data.info?.img,
+      total: total || list.length,
+      name: first.info?.name,
+      artistName: first.info?.author,
+      desc: first.info?.desc,
+      img: first.info?.img,
+      picUrl: first.info?.img,
       source_id: id,
     }
   },

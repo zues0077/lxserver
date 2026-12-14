@@ -215,6 +215,14 @@ export async function getRecommendBooks(source: AudiobookSource): Promise<Audiob
   return list
 }
 
+/** 三平台热门推荐，一次拿齐（各源独立缓存） */
+export async function getRecommendAll(): Promise<Record<AudiobookSource, Audiobook[]>> {
+  const [kw, bili, wy] = await Promise.all(
+    AUDIOBOOK_SOURCES.map((s) => getRecommendBooks(s).catch(() => [] as Audiobook[]))
+  )
+  return { kw, bili, wy }
+}
+
 // ---------------- 统一出口 ----------------
 export async function searchAudiobooks(source: AudiobookSource, keyword: string, page = 1): Promise<{ list: Audiobook[]; total: number; allPage: number }> {
   switch (source) {
