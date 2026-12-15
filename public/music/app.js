@@ -5904,6 +5904,7 @@ const prefetchManager = {
         // 同一 URL 已在缓冲时不重复重置，避免重复拉取。
         const url = data.url || '';
         const isLocalStream = /^\/api\/music\/(cache|custom)\/file\//.test(url) || url.startsWith('file://') ||
+            url.startsWith('/api/music/audiobook/gateway/local-audio') ||
             data.sourceType === 'server_cache' || data.sourceType === 'cache' || data.sourceType === 'preview';
         if (url && !isLocalStream && this.bufferer.src !== url) {
             console.log(`[Prefetch] Pre-loading data stream for ID: ${songId}`);

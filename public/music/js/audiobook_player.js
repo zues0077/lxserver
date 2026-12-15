@@ -262,7 +262,12 @@
         if (!m) return
         // 还原来源下拉与 NAS，选集才不会切到别的平台
         const srcSel = document.getElementById('ab-source-select')
-        if (srcSel) { srcSel.value = ab.source || 'kw'; if (m.changeSource) m.changeSource() }
+        if (srcSel) {
+            // 动态下拉里有该源才切（gateway:fanqie 等由 /sources 填充）；否则保持现状
+            const want = ab.source || 'kw'
+            if ([...srcSel.options].some((o) => o.value === want)) srcSel.value = want
+            if (m.changeSource) m.changeSource()
+        }
         if (ab.source === 'tingreader' && ab.nasId && m.changeNas) {
             const nasSel = document.getElementById('ab-nas-select')
             if (nasSel) nasSel.value = ab.nasId

@@ -7,6 +7,11 @@
     'use strict'
     const API_BASE = '/api/music/audiobook'
     const SOURCE_LABELS = { kw: '酷我', bili: 'B站', wy: '网易云', tingreader: 'Ting Reader', gateway: 'zues-ting' }
+    // 动态源标签（/sources 同步过来，含网关子源 gateway:fanqie 等插件名）
+    const sourceLabels = Object.assign({}, SOURCE_LABELS)
+    const sourceLabelOf = (src) => sourceLabels[src] || SOURCE_LABELS[src] || ''
+    // 网关子源（gateway:fanqie 等）与裸 gateway 一样原生升序
+    const isGatewaySrc = (src) => src === 'gateway' || String(src || '').startsWith('gateway:')
     // 统一默认封面（内嵌 SVG，无需额外文件）：封面缺失/加载失败时兜底（深色书卷风）
     const DEFAULT_COVER = 'data:image/svg+xml;utf8,' + encodeURIComponent(
         '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400" viewBox="0 0 400 400"><defs><linear' +
@@ -168,7 +173,9 @@
         }
         const flat = []
         let html = ''
-        const online = interleave(['kw', 'bili', 'wy', 'gateway'])
+        // 网络区源：基础三家 + 网关子源（gateway:fanqie / gateway:qtfm …，由 /sources 填充）
+        const onlineSources = Object.keys(groups).filter((s) => s !== 'tingreader')
+        const online = interleave(onlineSources.length ? onlineSources : ['kw', 'bili', 'wy', 'gateway'])
         if (online.length) {
             html += `<div class="col-span-full flex items-center gap-2 mt-2 mb-1"><i class="fas fa-globe text-sky-400"></i><span class="text-sm font-semibold t-text-main">网络有声书</span><span class="text-xs t-text-muted">${online.length} 本</span></div>`
             for (const b of online) { html += bookCard(b, flat.length); flat.push(b) }
@@ -235,8 +242,37 @@
     }
 
     async function init() {
+        await loadSources()
         state.source = currentSource()
         await loadRecommend()
+    }
+
+    // 动态来源下拉：/sources 会给基础源 + 网关 /sources 展开的 gateway:<plugin>（番茄听书/蜻蜓FM…）
+    async function loadSources() {
+        const sel = $('ab-source-select')
+        if (!sel) return
+        try {
+            const data = await api('/sources')
+            const list = (data && data.sources) || []
+            if (!list.length) return
+            const GATEWAY_LABEL = { fanqie: '番茄听书', qtfm: '蜻蜓FM', lrts: '懒人听书' }
+            const cur = sel.value
+            const opts = ['<option value="all">全部</option>']
+            const extraVals = []
+            for (const s of list) {
+                if (s === 'gateway') continue // 裸 gateway 由下面的子源替代；拿不到插件列表时才显示
+                const isGw = typeof s === 'string' && s.startsWith('gateway:')
+                const label = isGw ? `zues-ting·${GATEWAY_LABEL[s.slice(8)] || s.slice(8)}` : sourceLabelOf(s)
+                if (isGw) extraVals.push(s)
+                opts.push(`<option value="${esc(s)}">${esc(label || s)}</option>`)
+            }
+            if (!extraVals.length) {
+                // 网关不可达/无子源：保留原来的 zues-ting 选项
+                opts.push('<option value="gateway">zues-ting</option>')
+            }
+            sel.innerHTML = opts.join('')
+            if (cur) sel.value = [...sel.options].some((o) => o.value === cur) ? cur : 'all'
+        } catch (_) { /* 保留 HTML 里的静态选项 */ }
     }
 
     async function loadRecommend() {
@@ -369,7 +405,7 @@
             return
         }
         if (source === 'all') {
-            toast('info', '想在全部里搜索，请先选一个具体来源（酷我/B站/网易云/Ting Reader/zues-ting）')
+            toast('info', '想在全部里搜索，请先选一个具体来源（酷我/B站/网易云/Ting Reader/番茄听书/蜻蜓FM）')
             return
         }
         if (!name) { loadRecommend(); return }
@@ -400,7 +436,7 @@
             // 网络书：失败切统一默认封面
             : `<img src="${esc(book.cover || DEFAULT_COVER)}" class="w-full aspect-square object-cover rounded-lg t-bg-main" loading="lazy" onerror="window.AudiobookManager.onCoverError(this,'${esc(book.source)}')">`
         const cover = coverHtml
-        const label = book.sourceLabel || SOURCE_LABELS[book.source] || ''
+        const label = book.sourceLabel || sourceLabelOf(book.source)
         const labelHtml = label
             ? `<span class="absolute top-1 left-1 bg-emerald-600/85 text-white text-[10px] px-1.5 py-0.5 rounded max-w-[70%] truncate">${esc(label)}</span>`
             : ''
@@ -411,7 +447,7 @@
                     ${book.chaptersCount ? `<span class="absolute bottom-1 right-1 bg-black/60 text-white text-[10px] px-1.5 py-0.5 rounded">${book.chaptersCount}集</span>` : ''}
                 </div>
                 <p class="mt-1.5 text-xs md:text-sm font-medium line-clamp-2 group-hover:text-emerald-500">${esc(book.title)}</p>
-                <p class="text-[11px] t-text-muted truncate">${esc(book.author || SOURCE_LABELS[book.source] || '')}</p>
+                <p class="text-[11px] t-text-muted truncate">${esc(book.author || sourceLabelOf(book.source))}</p>
             </div>`
     }
 
@@ -421,7 +457,7 @@
         const panel = $('ab-detail-panel')
         if (panel) panel.classList.remove('hidden')
         $('ab-detail-title').textContent = book.title || ''
-        $('ab-detail-author').textContent = book.author || SOURCE_LABELS[book.source] || ''
+        $('ab-detail-author').textContent = book.author || sourceLabelOf(book.source)
         $('ab-detail-count').textContent = book.chaptersCount ? `共 ${book.chaptersCount} 集` : ''
         const cover = $('ab-detail-cover')
         if (cover) {
@@ -505,9 +541,9 @@
         // kw/bili 上游原生「最新在前」倒序；wy / tingreader / gateway 原生升序（最早在前）。
         // 统一规则：asc=第一集在前，desc=最新在前。
         const ascending = state.chapterOrder === 'asc'
-        const src = (state.detail && state.detail.source) || state.source
+        const src = state.source
         // 数组当前排列：wy/tingreader/gateway 是升序，kw/bili 是降序；要让展示顺序 == 目标顺序，必要时整体反转
-        const needsReverse = (src === 'wy' || src === 'tingreader' || src === 'gateway') ? !ascending : ascending
+        const needsReverse = (isGatewaySrc(src) || src === 'wy' || src === 'tingreader') ? !ascending : ascending
         return needsReverse ? idx.reverse() : idx
     }
 
@@ -712,7 +748,7 @@
             const t = $('ab-detail-title')
             if (t) t.textContent = (data.book && data.book.title) || (window.currentPlayingSong && window.currentPlayingSong._abProgress && window.currentPlayingSong._abProgress.bookTitle) || ''
             const a = $('ab-detail-author')
-            if (a) a.textContent = (data.book && data.book.author) || SOURCE_LABELS[book.source] || ''
+            if (a) a.textContent = (data.book && data.book.author) || sourceLabelOf(book.source) || ''
             const cnt = $('ab-detail-count')
             if (cnt) cnt.textContent = `共 ${data.total || state.chapters.length} 集`
             const c = $('ab-detail-cover')

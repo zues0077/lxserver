@@ -52,6 +52,21 @@ function gwRequest(pathAndQuery: string, timeoutMs = 12000): Promise<GwResult> {
   })
 }
 
+export interface GatewaySource { id: string; name: string }
+
+// 网关插件列表（/sources）：5 分钟缓存，供 lxserver 发现 tomato/qtfm 等子源
+let gwSourcesCache: { at: number; list: GatewaySource[] } | null = null
+export async function gatewaySources(): Promise<GatewaySource[]> {
+  if (gwSourcesCache && Date.now() - gwSourcesCache.at < 5 * 60 * 1000) return gwSourcesCache.list
+  const r = await gwRequest('/sources', 8000)
+  if (r.status !== 200 || !r.body) throw new Error('网关音源列表失败: HTTP ' + r.status + ' ' + (r.body?.error || ''))
+  const list: GatewaySource[] = (r.body.sources || [])
+    .filter((s: any) => s && s.id)
+    .map((s: any) => ({ id: String(s.id), name: String(s.name || s.id) }))
+  gwSourcesCache = { at: Date.now(), list }
+  return list
+}
+
 export async function gatewaySearch(source: string, keyword: string, page = 1) {
   const q = `/search?source=${encodeURIComponent(source)}&q=${encodeURIComponent(keyword)}&page=${page}`
   const r = await gwRequest(q, 20000)
@@ -59,10 +74,10 @@ export async function gatewaySearch(source: string, keyword: string, page = 1) {
   return r.body
 }
 
-export async function gatewayChapters(bookId: string) {
+export async function gatewayChapters(bookId: string, timeoutMs = 120000) {
   const q = `/chapters?book_id=${encodeURIComponent(bookId)}`
   // 网关要逐页向上游拉目录（实测 320 集约 30 页、每页间隔 220ms），12s 默认超时会超时
-  const r = await gwRequest(q, 120000)
+  const r = await gwRequest(q, timeoutMs)
   if (r.status !== 200 || !r.body) throw new Error('网关章节失败: HTTP ' + r.status + ' ' + (r.body?.error || ''))
   return r.body
 }
@@ -72,5 +87,60 @@ export async function gatewayAudio(chapterId: string): Promise<{ url: string; he
   const q = `/audio?chapter_id=${encodeURIComponent(chapterId)}`
   const r = await gwRequest(q, 20000)
   if (r.status !== 200 || !r.body?.url) throw new Error('网关取链失败: HTTP ' + r.status + ' ' + (r.body?.error || ''))
-  return { url: r.body.url, headers: r.body.headers }
+  // 网关本地流（/audio/stream?...，如番茄解密缓存）：浏览器访问不到网关，包装成 lxserver 代理地址
+  return { url: normalizeAudioUrl(String(r.body.url)), headers: r.body.headers }
+}
+
+/**
+ * 把网关返回的 url 归一成浏览器可访问地址：
+ * - http(s):// 直链：原样返回
+ * - /audio/stream?...（网关本地解密缓存流）：包装成 lxserver 代理端点，保留签名参数
+ */
+export function normalizeAudioUrl(rawUrl: string): string {
+  const url = String(rawUrl || '')
+  if (!url) return url
+  if (/^https?:\/\//i.test(url) || url.startsWith('/api/music/')) return url
+  if (url.startsWith('/audio/stream')) return `/api/music/audiobook/gateway/local-audio?u=${encodeURIComponent(url)}`
+  return url
+}
+
+/** 代理网关本地流（/audio/stream?...）：透传 Range，返回 206/200；只允许代理网关的 /audio/stream 路径（防开放代理） */
+export function proxyGatewayLocalAudio(req: any, res: any, upstreamPath: string, timeoutMs = 180000) {
+  const cfg = gatewayConfig()
+  if (!cfg.baseUrl) { res.writeHead(503, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: '未配置 AUDIOBOOK_GATEWAY_URL' })); return }
+  if (!upstreamPath || !/^\/audio\/stream(\?|$)/.test(upstreamPath)) {
+    res.writeHead(400, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ error: '只允许代理网关 /audio/stream' }))
+    return
+  }
+  let target: URL
+  try {
+    target = new URL(upstreamPath, cfg.baseUrl + '/')
+    if (target.origin !== new URL(cfg.baseUrl).origin) throw new Error('origin mismatch')
+  } catch {
+    res.writeHead(400, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ error: '非法目标' }))
+    return
+  }
+  const headers: Record<string, string> = { 'User-Agent': UA, Accept: '*/*' }
+  if (cfg.user || cfg.pass) headers.Authorization = 'Basic ' + Buffer.from(`${cfg.user}:${cfg.pass}`).toString('base64')
+  if (req.headers?.range) headers.Range = String(req.headers.range)
+  const mod = target.protocol === 'https:' ? https : http
+  const up = mod.request(target, { method: 'GET', headers, rejectUnauthorized: false, timeout: timeoutMs }, (upRes: any) => {
+    const outHeaders: Record<string, any> = {}
+    for (const k of ['content-type', 'content-length', 'content-range', 'accept-ranges', 'cache-control', 'etag']) {
+      if (upRes.headers[k]) outHeaders[k] = upRes.headers[k]
+    }
+    res.writeHead(upRes.statusCode || 502, outHeaders)
+    upRes.pipe(res)
+  })
+  up.on('timeout', () => up.destroy(new Error('网关音频流超时')))
+  up.on('error', (e: any) => {
+    if (!res.headersSent) {
+      res.writeHead(502, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ error: `网关音频流失败: ${e?.message || e}` }))
+    } else { try { res.end() } catch {} }
+  })
+  req.on('close', () => { try { up.destroy() } catch {} })
+  up.end()
 }

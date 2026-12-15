@@ -30,7 +30,7 @@ import { judgePlaybackDuration, parseIntervalSec, looksLikeAudiobook } from '@/u
 // 音源偶尔把 \uXXXX 的反斜杠弄丢，曲名变成 (u5b8cu6574u7248)，需要还原
 import { decodeSongText } from '@/utils/textDecode'
 // 有声书栏目统一聚合层（kw/bili/wy/tingreader）
-import { searchAudiobooks, getAudiobookDetail, getRecommendBooks, getRecommendAll, getTingContext, getTingSeries, AUDIOBOOK_SOURCES, type AudiobookSource } from './audiobook'
+import { searchAudiobooks, getAudiobookDetail, getRecommendBooks, getRecommendAll, getTingContext, getTingSeries, getAudiobookSources, isAudiobookSource, AUDIOBOOK_SOURCES, type AudiobookSource } from './audiobook'
 import * as tingAccounts from './tingreaderAccounts'
 import * as tingAdapter from './audiobook/tingreader'
 import * as gwAdapter from './audiobook/gateway'
@@ -9394,6 +9394,15 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         return
       }
 
+      // zues-ting 网关本地流代理：插件解密后的缓存音频（/audio/stream?...）浏览器访问不到网关，
+      // 由 lxserver 透传（Range 支持）。公开路由（<audio> 带签名参数，无需登录头）；
+      // 只允许代理网关 /audio/stream 路径，签名校验在网关侧（HMAC+2h 过期）。
+      if (pathname === '/api/music/audiobook/gateway/local-audio' && (req.method === 'GET' || req.method === 'HEAD')) {
+        const upstreamPath = urlObj.searchParams.get('u') || ''
+        gwAdapter.proxyGatewayLocalAudio(req, res, upstreamPath)
+        return
+      }
+
       // [有声书-断点续播] 分用户进度（仅登录用户；未登录前端降级）
       if (pathname === '/api/music/audiobook/progress') {
         const username = verifyUserAuth(req)
@@ -9448,8 +9457,14 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         res.writeHead(405); res.end('Method Not Allowed'); return
       }
       if (pathname === '/api/music/audiobook/sources' && req.method === 'GET') {
-        res.writeHead(200, { 'Content-Type': 'application/json' })
-        res.end(JSON.stringify({ sources: AUDIOBOOK_SOURCES }))
+        try {
+          const sources = await getAudiobookSources()
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ sources }))
+        } catch {
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ sources: AUDIOBOOK_SOURCES }))
+        }
         return
       }
       // Ting Reader 合集列表：全 NAS 的合集 + 未分组孤儿书（公开，与 recommend 一致）
@@ -9539,7 +9554,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           return
         }
         const source = sourceParam as AudiobookSource
-        if (!AUDIOBOOK_SOURCES.includes(source)) {
+        if (!isAudiobookSource(source)) {
           res.writeHead(400, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ error: '需要合法的 source' }))
           return
@@ -9560,7 +9575,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         const name = urlObj.searchParams.get('name') || ''
         const page = parseInt(urlObj.searchParams.get('page') || '1') || 1
         // tingreader 允许空关键词：搜索即列出整个 NAS 书库（分页），方便用户浏览查找
-        if (!AUDIOBOOK_SOURCES.includes(source) || (!name && source !== 'tingreader')) {
+        if (!isAudiobookSource(source) || (!name && source !== 'tingreader')) {
           res.writeHead(400, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ error: '需要合法的 source 和 name' }))
           return
@@ -9590,7 +9605,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         const source = (urlObj.searchParams.get('source') || 'kw') as AudiobookSource
         const id = urlObj.searchParams.get('id') || ''
         const page = parseInt(urlObj.searchParams.get('page') || '1') || 1
-        if (!AUDIOBOOK_SOURCES.includes(source) || !id) {
+        if (!isAudiobookSource(source) || !id) {
           res.writeHead(400, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ error: '需要合法的 source 和 id' }))
           return
@@ -10810,7 +10825,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             // 日志看起来像音源全挂了，其实是请求里根本没有 ID 可给。
             // 补不到就照旧走下去（换源那条路还能救），只是最终报错会点明原因。
             let songIdMissing = false
-            if (source !== 'tingreader' && source !== 'gateway' && !extraSources.isExtraSource(source) && !hasPlatformSongId(songInfo)) {
+            if (source !== 'tingreader' && source !== 'gateway' && !source.startsWith('gateway:') && !extraSources.isExtraSource(source) && !hasPlatformSongId(songInfo)) {
               songIdMissing = true
               const patched = await withHardBudget(
                 backfillPlatformSongId(songInfo, verifiedUsername),
@@ -10868,15 +10883,16 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             }
             // zues-ting 网关章节：调自建网关 /audio 拿直链（现取现用，不缓存）。
             // 网关地址/账号只在服务端环境变量里，前端无法覆盖（防 SSRF/凭证泄露）。
-            if (!result && source === 'gateway' && songInfo._gwChapterId) {
+            if (!result && (source === 'gateway' || source.startsWith('gateway:')) && songInfo._gwChapterId) {
               try {
                 const audio = await gwAdapter.gatewayAudio(String(songInfo._gwChapterId))
+                const gwName = String(songInfo._gwPluginName || '')
                 result = {
                   url: audio.url,
                   type: 'local',
                   source,
                   quality: '128k',
-                  sourceName: 'zues-ting',
+                  sourceName: gwName ? `zues-ting·${gwName}` : 'zues-ting',
                   attempts: [{ name: 'zues-ting 网关', status: 'success' }],
                 }
               } catch (e: any) {
