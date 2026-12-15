@@ -844,6 +844,58 @@
                                 </div>
                             </div>
                         </div>
+
+                        <!-- ===== Ting Reader NAS 账号：有声书来源，管理员统一配置 ===== -->
+                        <div class="config-card glass" id="tingreader-nas-card">
+                            <div class="config-card-header">
+                                <div class="config-card-icon">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                        <path d="M4 19V5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v14" />
+                                        <path d="M4 19h16M8 7h8M8 11h8M8 15h5" />
+                                    </svg>
+                                </div>
+                                <div style="flex: 1; min-width: 0;">
+                                    <h3 class="config-card-title">Ting Reader NAS（有声书来源）</h3>
+                                    <p class="config-card-desc">
+                                        配置 Ting Reader 书库作为有声书来源；每台 NAS 可填内网与公网地址，家里走内网、外面自动走公网。密码加密存储，不随配置备份上云。
+                                    </p>
+                                </div>
+                                <button type="button" class="btn-secondary" onclick="app.refreshTingNas()"
+                                    style="white-space: nowrap; flex-shrink: 0;">刷新列表</button>
+                            </div>
+                            <div class="config-card-body">
+                                <div id="ting-nas-list" class="music-acc-list">
+                                    <div class="music-acc-loading">正在加载 Ting Reader NAS…</div>
+                                </div>
+                                <div style="display:flex; flex-wrap:wrap; gap:10px; align-items:flex-end; margin-top:12px;">
+                                    <label style="display:flex; flex-direction:column; gap:4px; min-width:120px;">
+                                        <span class="config-hint-text" style="margin:0;">名称</span>
+                                        <input type="text" id="ting-nas-name" placeholder="家里的 NAS" class="config-input">
+                                    </label>
+                                    <label style="display:flex; flex-direction:column; gap:4px; min-width:180px; flex:1;">
+                                        <span class="config-hint-text" style="margin:0;">内网地址（可选）</span>
+                                        <input type="text" id="ting-nas-internal" placeholder="http://192.168.1.246:7916" class="config-input">
+                                    </label>
+                                    <label style="display:flex; flex-direction:column; gap:4px; min-width:180px; flex:1;">
+                                        <span class="config-hint-text" style="margin:0;">公网地址（可选）</span>
+                                        <input type="text" id="ting-nas-public" placeholder="https://xxx:52141" class="config-input">
+                                    </label>
+                                    <label style="display:flex; flex-direction:column; gap:4px; min-width:110px;">
+                                        <span class="config-hint-text" style="margin:0;">用户名</span>
+                                        <input type="text" id="ting-nas-username" placeholder="admin" class="config-input">
+                                    </label>
+                                    <label style="display:flex; flex-direction:column; gap:4px; min-width:130px;">
+                                        <span class="config-hint-text" style="margin:0;">密码</span>
+                                        <input type="password" id="ting-nas-password" placeholder="更新时留空=不变" class="config-input">
+                                    </label>
+                                    <button type="button" id="ting-nas-save-btn" class="btn-primary" onclick="app.saveTingNas()">保存 NAS</button>
+                                    <button type="button" id="ting-nas-cancel-btn" class="btn-secondary" onclick="app.cancelTingNasEdit()" style="display:none;">取消编辑</button>
+                                </div>
+                                <p class="config-hint-text" id="ting-nas-hint" style="margin-top:8px;">
+                                    内外网地址至少填一个（只填公网或只填内网也可以）。编辑时密码留空表示沿用原密码。保存后到「有声书」栏目选 Ting Reader 即可看书库。
+                                </p>
+                            </div>
+                        </div>
                     </div>
                 </div>
 

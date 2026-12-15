@@ -260,11 +260,16 @@
         if (typeof window.switchTab === 'function') window.switchTab('audiobook')
         const m = window.AudiobookManager
         if (!m) return
-        const st = typeof m.getState === 'function' ? m.getState() : null
-        if (st && st.detail && String(st.detail.id) === String(ab.bookId) && typeof m.openDetailById === 'function') {
-            m.openDetailById(ab.source, ab.bookId)
-        } else if (typeof m.openDetailById === 'function') {
-            m.openDetailById(ab.source, ab.bookId)
+        // 还原来源下拉与 NAS，选集才不会切到别的平台
+        const srcSel = document.getElementById('ab-source-select')
+        if (srcSel) { srcSel.value = ab.source || 'kw'; if (m.changeSource) m.changeSource() }
+        if (ab.source === 'tingreader' && ab.nasId && m.changeNas) {
+            const nasSel = document.getElementById('ab-nas-select')
+            if (nasSel) nasSel.value = ab.nasId
+            m.changeNas()
+        }
+        if (typeof m.openDetailById === 'function') {
+            m.openDetailById(ab.source, ab.bookId, ab.nasId)
         }
     }
 

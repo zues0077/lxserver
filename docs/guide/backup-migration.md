@@ -38,6 +38,8 @@
 │   ├── config.js                ← 系统配置（后台全屏可改项，自动每日留备份）
 │   ├── config.js.bak / daily/*  ← 本地配置备份副本
 │   ├── music-accounts.json      ← 平台账号 Cookie（加密存储）
+│   ├── tingreader-nas.json      ← Ting Reader NAS 地址+账号（有声书来源，密码加密）
+│   ├── .music-account-key       ← 本机加密密钥（平台账号 + Ting Reader 密码共用，丢了解不开上面两个）
 │   ├── qishui-pending.json      ← 汽水待处理任务
 │   ├── logs/                    ← 默认日志位置（LOG_PATH 默认 /server/data/logs）
 │   ├── backups/                 ← WebDAV / 本地备份落点
@@ -77,6 +79,8 @@
 | :--- | :--- | :--- | :--- |
 | `data/config.js` | 系统级配置：管理员密码、播放器路径、缓存位置、WebDAV、各项开关 | 回到出厂默认（管理员密码变 `123456`，需重设） | ✅ 必备 |
 | `data/music-accounts.json` | 平台账号（网易/QQ/微信/酷狗/**汽水**/**B站**）的 Cookie，**加密**存储 | 平台账号需重新扫码 / 填 Cookie 登录 | ✅ 必备份（否则要重新登录） |
+| `data/tingreader-nas.json` | Ting Reader NAS（有声书来源）的地址 + 用户名 + **加密**密码，支持多台 | 需在后台重新添加 NAS 账号 | ✅ 必备份 |
+| `data/.music-account-key` | 本机 AES 密钥，`music-accounts.json` 和 `tingreader-nas.json` 共用 | 上面两个加密文件解不开，账号需重新录入 | ✅ 必备份（与上面两个配套） |
 | `data/users/<用户>/users.json` | 用户档案 | 用户配置丢失（歌单本身在同步数据里，一般还在） | ✅ 备 |
 | `data/users/<用户>/states.json` | 音源开关状态（`disabledSources`）。平台连续失败会自动写这里关解析 | 被禁用过的源重新尝试解析（可能再卡） | ✅ 备 |
 | `data/users/<用户>/sources.json` | 该用户私有自定义音源清单 | 私有音源列表丢失（脚本若在 source/ 下还在，可重新挂） | ✅ 备 |

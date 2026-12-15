@@ -29,8 +29,10 @@ import { getBugWatchSummary, setBugAlerter } from '@/server/utils/bugWatch'
 import { judgePlaybackDuration, parseIntervalSec, looksLikeAudiobook } from '@/utils/audioGuard'
 // 音源偶尔把 \uXXXX 的反斜杠弄丢，曲名变成 (u5b8cu6574u7248)，需要还原
 import { decodeSongText } from '@/utils/textDecode'
-// 有声书栏目统一聚合层（kw/bili/wy 三源）
-import { searchAudiobooks, getAudiobookDetail, getRecommendBooks, getRecommendAll, AUDIOBOOK_SOURCES, type AudiobookSource } from './audiobook'
+// 有声书栏目统一聚合层（kw/bili/wy/tingreader）
+import { searchAudiobooks, getAudiobookDetail, getRecommendBooks, getRecommendAll, getTingContext, getTingSeries, AUDIOBOOK_SOURCES, type AudiobookSource } from './audiobook'
+import * as tingAccounts from './tingreaderAccounts'
+import * as tingAdapter from './audiobook/tingreader'
 import { createMsg2call } from 'message2call'
 import { ElFinderConnector, getSystemRoot } from './elfinderConnector'
 import formidable from 'formidable'
@@ -9264,7 +9266,133 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
       }
 
       // ===== 有声书栏目 API（2026-12）=====
-      // 统一书→集模型，kw/bili/wy 三源；取链复用 /api/music/url，本路由只做聚合。
+      // 统一书→集模型，kw/bili/wy/tingreader 四源；取链复用 /api/music/url，本路由只做聚合。
+
+      // ---- Ting Reader NAS 账号管理（管理员配置，全局共用；密码加密） ----
+      // GET：登录用户可取脱敏列表（供有声书页下拉）；写操作/测试需管理员头。
+      if (pathname === '/api/music/audiobook/tingreader/nas' && req.method === 'GET') {
+        // 两种调用方：后台管理页带 x-frontend-auth（管理员）；播放器前台带 x-user-token（登录用户）。
+        const isAdmin = req.headers['x-frontend-auth'] === global.lx.config['admin.password']
+        const username = verifyUserAuth(req)
+        if (!isAdmin && !username) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ success: true, nas: tingAccounts.listNas() }))
+        return
+      }
+      if (pathname === '/api/music/audiobook/tingreader/nas' && (req.method === 'POST' || req.method === 'PUT')) {
+        const auth = req.headers['x-frontend-auth']
+        if (auth !== global.lx.config['admin.password']) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        void readBody(req).then(body => {
+          try {
+            const parsed = JSON.parse(body || '{}')
+            const n = tingAccounts.saveNas({
+              id: parsed.id, name: parsed.name,
+              internalUrl: parsed.internalUrl, publicUrl: parsed.publicUrl,
+              username: parsed.username, password: parsed.password,
+            })
+            res.writeHead(200, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ success: true, nas: n }))
+          } catch (e: any) {
+            res.writeHead(400, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ success: false, message: e?.message || '保存 NAS 失败' }))
+          }
+        })
+        return
+      }
+      if (pathname === '/api/music/audiobook/tingreader/nas' && req.method === 'DELETE') {
+        const auth = req.headers['x-frontend-auth']
+        if (auth !== global.lx.config['admin.password']) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        void readBody(req).then(body => {
+          try {
+            const parsed = JSON.parse(body || '{}')
+            const ok = tingAccounts.deleteNas(String(parsed.id || ''))
+            res.writeHead(ok ? 200 : 404, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ success: ok, message: ok ? '已删除' : 'NAS 不存在' }))
+          } catch (e: any) {
+            res.writeHead(400, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ success: false, message: e?.message || '删除失败' }))
+          }
+        })
+        return
+      }
+      if (pathname === '/api/music/audiobook/tingreader/nas/test' && req.method === 'POST') {
+        const auth = req.headers['x-frontend-auth']
+        if (auth !== global.lx.config['admin.password']) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        void readBody(req).then(async body => {
+          try {
+            const parsed = JSON.parse(body || '{}')
+            const nas = tingAccounts.getNasById(String(parsed.id || ''))
+            if (!nas) throw new Error('NAS 不存在')
+            // 遍历配置里有的地址（内网优先），任一可登录即算通过，回传命中的那条
+            const candidates = [nas.internalUrl, nas.publicUrl].filter(Boolean)
+            if (!candidates.length) throw new Error('该 NAS 未配置地址')
+            let last: any = null
+            for (const baseUrl of candidates) {
+              const r = await tingAdapter.testConnection(nas, String(baseUrl))
+              last = { ...r, baseUrl }
+              if (r.ok) break
+            }
+            res.writeHead(200, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify(last || { ok: false, message: '测试失败' }))
+          } catch (e: any) {
+            res.writeHead(200, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ ok: false, message: e?.message || '测试失败' }))
+          }
+        })
+        return
+      }
+      // Ting Reader 封面代理：浏览器 img 直连第三方图床会被防盗链拦截，这里用 NAS 凭证服务端代取。
+      // 公开路由（img 标签无鉴权头），但只允许代理已配置 NAS 的封面，且加缓存避免重复拉取。
+      if (pathname === '/api/music/audiobook/tingreader/cover' && req.method === 'GET') {
+        const nasId = urlObj.searchParams.get('nasId') || ''
+        const coverPath = urlObj.searchParams.get('path') || ''
+        const nas = tingAccounts.getNasById(nasId)
+        if (!nas || !coverPath) {
+          res.writeHead(404); res.end(); return
+        }
+        // 封面 path 既可能是第三方 http(s) 外链，也可能是 NAS 本地路径（/vol1/...），
+        // 两者 Ting Reader /api/proxy/cover 都支持，交给它处理即可，不要在这里拦截本地路径。
+        // 仅挡掉明显危险的非 http/本地绝对路径。
+        if (!/^https?:\/\//i.test(coverPath) && !coverPath.startsWith('/')) { res.writeHead(400); res.end(); return }
+        try {
+          const img = await tingAdapter.fetchCover(nas, coverPath)
+          if (!img) { res.writeHead(404); res.end(); return }
+          // Ting Reader 对个别封面返回 application/octet-stream，但二进制其实是图片；按魔数纠正 content-type
+          let ct = img.contentType
+          if (!/^image\//i.test(ct)) {
+            const b = img.buffer
+            if (b.length > 3 && b[0] === 0xff && b[1] === 0xd8) ct = 'image/jpeg'
+            else if (b.slice(0, 4).toString('ascii') === '\x89PNG') ct = 'image/png'
+            else if (b.slice(0, 4).toString('ascii') === 'RIFF' && b.slice(8, 12).toString('ascii') === 'WEBP') ct = 'image/webp'
+            else ct = 'image/jpeg'
+          }
+          res.writeHead(200, {
+            'Content-Type': ct,
+            'Cache-Control': 'public, max-age=86400',
+          })
+          res.end(img.buffer)
+        } catch {
+          res.writeHead(404); res.end()
+        }
+        return
+      }
+
       // [有声书-断点续播] 分用户进度（仅登录用户；未登录前端降级）
       if (pathname === '/api/music/audiobook/progress') {
         const username = verifyUserAuth(req)
@@ -9323,11 +9451,83 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         res.end(JSON.stringify({ sources: AUDIOBOOK_SOURCES }))
         return
       }
+      // Ting Reader 合集列表：全 NAS 的合集 + 未分组孤儿书（公开，与 recommend 一致）
+      if (pathname === '/api/music/audiobook/tingreader/series' && req.method === 'GET') {
+        try {
+          const nasId = urlObj.searchParams.get('nasId') || ''
+          const data = await getTingSeries(req, nasId)
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify(data))
+        } catch (err: any) {
+          console.error('[有声书] Ting Reader 合集加载失败:', err)
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ error: err?.message || '合集加载失败', groups: [], orphans: [] }))
+        }
+        return
+      }
+      // Ting Reader 合集整组连播：一次拿齐合集内所有书的所有章节，组装成可播 songInfo + _abProgress
+      if (pathname === '/api/music/audiobook/tingreader/series/chapters' && req.method === 'GET') {
+        try {
+          const id = urlObj.searchParams.get('id') || '' // `${nasId}:${seriesId}`
+          const sep = id.indexOf(':')
+          if (sep <= 0) { res.writeHead(400, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: '需要合法的合集 id' })); return }
+          const nasId = id.slice(0, sep)
+          const seriesId = id.slice(sep + 1)
+          const ctx = getTingContext(nasId, req)
+          const nas = tingAccounts.getNasById(nasId)
+          if (!nas) throw new Error('Ting Reader NAS 不存在')
+          const series = await tingAdapter.getSeries(nas, ctx.baseUrl, seriesId)
+          if (!series) { res.writeHead(404, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: '合集不存在' })); return }
+          const list: any[] = []
+          const books: any[] = []
+          // 书按合集内顺序，逐本拉全章节（并发 4），保持书序+章序
+          const finals: any[] = []
+          for (const b of series.books) finals.push({ b })
+          for (let i = 0; i < finals.length; i += 4) {
+            const batch = finals.slice(i, i + 4)
+            const results = await Promise.all(batch.map(async ({ b }) => {
+              const chapters = await tingAdapter.getAllChapters(nas, ctx.baseUrl, b.id).catch(() => [])
+              return { b, chapters }
+            }))
+            for (const { b, chapters } of results) {
+              books.push(b)
+              // 从封面代理 URL 里还原原始 cover_path，供取链时给播放器封面
+              let coverPath = ''
+              try { coverPath = new URL(b.cover, 'http://local').searchParams.get('path') || '' } catch { /* 无封面 */ }
+              for (const c of chapters) {
+                list.push({
+                  id: `${nasId}:${c.id}`,
+                  name: c.title,
+                  source: 'tingreader',
+                  nasId,
+                  chapterId: c.id,
+                  _tingChapterId: c.id,
+                  _tingNasId: nasId,
+                  _tingDuration: c.durationSec,
+                  _tingCoverPath: coverPath,
+                  _tingBookId: b.id,
+                  _abProgress: {
+                    source: 'tingreader', bookId: `${nasId}:${b.id}`, bookTitle: b.title,
+                    chapterId: c.id, chapterTitle: c.title, cover: b.cover, nasId,
+                  },
+                })
+              }
+            }
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ books, list, total: list.length }))
+        } catch (err: any) {
+          console.error('[有声书] Ting Reader 合集章节加载失败:', err)
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ error: err?.message || '合集章节加载失败', books: [], list: [], total: 0 }))
+        }
+        return
+      }
       if (pathname === '/api/music/audiobook/recommend' && req.method === 'GET') {
         const sourceParam = urlObj.searchParams.get('source') || 'all'
         if (sourceParam === 'all') {
           try {
-            const groups = await getRecommendAll()
+            const groups = await getRecommendAll(req)
             res.writeHead(200, { 'Content-Type': 'application/json' })
             res.end(JSON.stringify({ groups }))
           } catch (err: any) {
@@ -9344,7 +9544,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           return
         }
         try {
-          const list = await getRecommendBooks(source)
+          const list = await getRecommendBooks(source, req)
           res.writeHead(200, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ list, source }))
         } catch (err: any) {
@@ -9358,13 +9558,24 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         const source = (urlObj.searchParams.get('source') || 'kw') as AudiobookSource
         const name = urlObj.searchParams.get('name') || ''
         const page = parseInt(urlObj.searchParams.get('page') || '1') || 1
-        if (!AUDIOBOOK_SOURCES.includes(source) || !name) {
+        // tingreader 允许空关键词：搜索即列出整个 NAS 书库（分页），方便用户浏览查找
+        if (!AUDIOBOOK_SOURCES.includes(source) || (!name && source !== 'tingreader')) {
           res.writeHead(400, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ error: '需要合法的 source 和 name' }))
           return
         }
         try {
-          const data = await searchAudiobooks(source, name, page)
+          let ctx: any
+          if (source === 'tingreader') {
+            const nasId = urlObj.searchParams.get('nasId') || ''
+            if (!nasId) {
+              res.writeHead(400, { 'Content-Type': 'application/json' })
+              res.end(JSON.stringify({ error: '请选择 Ting Reader NAS' }))
+              return
+            }
+            ctx = getTingContext(nasId, req)
+          }
+          const data = await searchAudiobooks(source, name, page, ctx)
           res.writeHead(200, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ ...data, source }))
         } catch (err: any) {
@@ -9384,9 +9595,19 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           return
         }
         try {
-          // 账号优先：wy 节目列表需要登录，注入主账号 cookie；其余源不需要
+          // 账号优先：wy 节目列表需要登录，注入主账号 cookie；tingreader 用 NAS 凭证+按网络解析的地址
           const cookie = source === 'wy' ? (musicAccount.getCookie('wy') || '') : ''
-          const data = await getAudiobookDetail(source, id, page, cookie)
+          let ctx: any
+          if (source === 'tingreader') {
+            const nasId = urlObj.searchParams.get('nasId') || (id.includes(':') ? id.slice(0, id.indexOf(':')) : '')
+            if (!nasId) {
+              res.writeHead(400, { 'Content-Type': 'application/json' })
+              res.end(JSON.stringify({ error: '请选择 Ting Reader NAS' }))
+              return
+            }
+            ctx = getTingContext(nasId, req)
+          }
+          const data = await getAudiobookDetail(source, id, page, cookie, ctx)
           res.writeHead(200, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify(data))
         } catch (err: any) {
@@ -10583,12 +10804,12 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             }
             const source = songInfo.source
 
-            // 缺平台 ID 先补一次（歌单导入 / 本地文件 / 第三方同步的曲子只有名字）。
+            // 缺平台 ID 先补一次（歌单导入 / 本地文件 / 第三方同步的曲子只有名字）。（歌单导入 / 本地文件 / 第三方同步的曲子只有名字）。
             // 不补的话，公开自定义源和平台账号都会报「缺少 songId/songmid/rid」，
             // 日志看起来像音源全挂了，其实是请求里根本没有 ID 可给。
             // 补不到就照旧走下去（换源那条路还能救），只是最终报错会点明原因。
             let songIdMissing = false
-            if (!extraSources.isExtraSource(source) && !hasPlatformSongId(songInfo)) {
+            if (source !== 'tingreader' && !extraSources.isExtraSource(source) && !hasPlatformSongId(songInfo)) {
               songIdMissing = true
               const patched = await withHardBudget(
                 backfillPlatformSongId(songInfo, verifiedUsername),
@@ -10616,6 +10837,33 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             if (customLocalUrl) {
               console.log(`[歌曲播放] custom/本地目录歌曲直接回传本地直链 (请求ID: ${reqId || '无'})`)
               result = { url: customLocalUrl, type: 'local', source, quality: quality || '320k' }
+            }
+            // Ting Reader 章节：音频是带 JWT 的直连 URL，token 短时效必须取链时现算。
+            // 安全：baseUrl 一律由服务端按 nasId + 当前请求 IP 重新解析，绝不信任客户端传来的地址
+            // （否则公开取链接口可拿 NAS 凭证登录任意地址 = 凭证泄露 + SSRF）；顺带让内外网切换实时生效。
+            if (!result && source === 'tingreader' && songInfo._tingChapterId && songInfo._tingNasId) {
+              try {
+                const nas = tingAccounts.getNasById(String(songInfo._tingNasId))
+                if (!nas) throw new Error('Ting Reader NAS 不存在')
+                const baseUrl = tingAccounts.resolveNasBaseUrl(nas, req)
+                if (!baseUrl) throw new Error('该 NAS 未配置可用地址')
+                const seekSec = Number(songInfo._tingSeek || 0) || 0
+                const streamUrl = await tingAdapter.streamUrl(nas, baseUrl, String(songInfo._tingChapterId), seekSec)
+                const cover = songInfo._tingCoverPath
+                  ? await tingAdapter.coverUrl(nas, baseUrl, String(songInfo._tingCoverPath), String(songInfo._tingBookId || '')).catch(() => '')
+                  : ''
+                result = {
+                  url: streamUrl,
+                  type: 'local',
+                  source,
+                  quality: '128k',
+                  sourceName: 'Ting Reader',
+                  cover: cover || undefined,
+                  attempts: [{ name: 'Ting Reader 直连', status: 'success' }],
+                }
+              } catch (e: any) {
+                result = { error: `Ting Reader 取链失败: ${e?.message || e}` }
+              }
             }
             // 失败短缓存用的键：平台 + 曲目标识 + 音质（换音质/换平台视为新请求）
             const failKey = buildMusicUrlFailKey(songInfo, quality || '', verifiedUsername, enableAutoSwitchApiSource)

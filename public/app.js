@@ -6911,6 +6911,139 @@ class App {
         }
     }
 
+    // ============================================================
+    // Ting Reader NAS：有声书来源，管理员统一配置（加密存密码）
+    // ============================================================
+
+    async refreshTingNas() {
+        const listEl = document.getElementById('ting-nas-list');
+        if (!listEl) return;
+        listEl.innerHTML = '<div class="music-acc-loading">正在加载 Ting Reader NAS…</div>';
+        try {
+            const res = await this.request('/api/music/audiobook/tingreader/nas');
+            const list = (res && res.nas) || [];
+            this._tingNasCache = list;
+            if (!list.length) {
+                listEl.innerHTML = '<div class="music-acc-loading">还没有配置 NAS，在下方添加第一台。</div>';
+                return;
+            }
+            listEl.innerHTML = list.map((n) => `
+                <div class="music-acc-item" style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
+                    <div style="flex:1; min-width:180px;">
+                        <div class="music-acc-name">${this.escapeHtml(n.name || n.id)}</div>
+                        <div class="config-hint-text" style="margin:2px 0 0;">
+                            ${n.internalUrl ? `内网 ${this.escapeHtml(n.internalUrl)}` : ''}
+                            ${n.internalUrl && n.publicUrl ? ' · ' : ''}
+                            ${n.publicUrl ? `公网 ${this.escapeHtml(n.publicUrl)}` : ''}
+                            ${n.username ? ` · 用户 ${this.escapeHtml(n.username)}` : ''}
+                        </div>
+                    </div>
+                    <button type="button" class="btn-secondary" onclick="app.editTingNas('${this.escapeHtml(n.id)}')">编辑</button>
+                    <button type="button" class="btn-secondary" onclick="app.testTingNas('${this.escapeHtml(n.id)}')">测试连接</button>
+                    <button type="button" class="btn-secondary" onclick="app.deleteTingNas('${this.escapeHtml(n.id)}')">删除</button>
+                </div>`).join('');
+        } catch (e) {
+            listEl.innerHTML = `<div class="music-acc-loading">加载失败：${this.escapeHtml(e.message || String(e))}</div>`;
+        }
+    }
+
+    /** 把某条 NAS 回填到表单进入编辑态（密码不回填，留空=沿用旧密码） */
+    async editTingNas(id) {
+        let list = this._tingNasCache || [];
+        if (!list.length) {
+            try {
+                const res = await this.request('/api/music/audiobook/tingreader/nas');
+                list = (res && res.nas) || [];
+                this._tingNasCache = list;
+            } catch (e) { showError(`读取失败：${e.message}`); return; }
+        }
+        const n = list.find((x) => String(x.id) === String(id));
+        if (!n) { showError('未找到这台 NAS'); return; }
+        const set = (elId, v) => { const el = document.getElementById(elId); if (el) el.value = v || ''; };
+        set('ting-nas-name', n.name);
+        set('ting-nas-internal', n.internalUrl);
+        set('ting-nas-public', n.publicUrl);
+        set('ting-nas-username', n.username);
+        set('ting-nas-password', ''); // 密码不回显（密文不可反显），留空沿用
+        this._tingNasEditing = String(n.id);
+        const saveBtn = document.getElementById('ting-nas-save-btn');
+        const cancelBtn = document.getElementById('ting-nas-cancel-btn');
+        if (saveBtn) saveBtn.textContent = '保存修改';
+        if (cancelBtn) cancelBtn.style.display = '';
+        const pwHint = document.getElementById('ting-nas-password');
+        if (pwHint) pwHint.placeholder = '留空=沿用原密码，填了则更新';
+        // 滚到表单，省得用户找
+        const card = document.getElementById('tingreader-nas-card');
+        if (card && card.scrollIntoView) card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        showInfo(`正在编辑「${n.name || n.id}」，密码留空表示不变`);
+    }
+
+    cancelTingNasEdit() {
+        this._tingNasEditing = '';
+        ['ting-nas-name', 'ting-nas-internal', 'ting-nas-public', 'ting-nas-username', 'ting-nas-password'].forEach((id) => {
+            const el = document.getElementById(id); if (el) el.value = '';
+        });
+        const saveBtn = document.getElementById('ting-nas-save-btn');
+        const cancelBtn = document.getElementById('ting-nas-cancel-btn');
+        if (saveBtn) saveBtn.textContent = '保存 NAS';
+        if (cancelBtn) cancelBtn.style.display = 'none';
+        const pw = document.getElementById('ting-nas-password');
+        if (pw) pw.placeholder = '更新时留空=不变';
+    }
+
+    async saveTingNas() {
+        const g = (id) => (document.getElementById(id)?.value || '').trim();
+        const name = g('ting-nas-name');
+        const internalUrl = g('ting-nas-internal');
+        const publicUrl = g('ting-nas-public');
+        const username = g('ting-nas-username');
+        const password = g('ting-nas-password');
+        if (!internalUrl && !publicUrl) { showError('内网地址和公网地址至少填一个'); return; }
+        if (!username) { showError('请填用户名'); return; }
+        const editingId = this._tingNasEditing || '';
+        if (!password && !editingId) { showError('请填密码'); return; }
+        try {
+            const res = await this.request('/api/music/audiobook/tingreader/nas', {
+                method: 'POST',
+                body: JSON.stringify({ id: editingId || undefined, name, internalUrl, publicUrl, username, password: password || undefined }),
+            });
+            showSuccess('Ting Reader NAS 已保存（密码加密存储）');
+            this.cancelTingNasEdit();
+            await this.refreshTingNas();
+        } catch (e) {
+            showError(`保存失败：${e.message}`);
+        }
+    }
+
+    async deleteTingNas(id) {
+        if (!window.confirm('确定删除这台 Ting Reader NAS？')) return;
+        try {
+            await this.request('/api/music/audiobook/tingreader/nas', {
+                method: 'DELETE',
+                body: JSON.stringify({ id }),
+            });
+            showSuccess('已删除');
+            if (this._tingNasEditing === String(id)) this.cancelTingNasEdit();
+            await this.refreshTingNas();
+        } catch (e) {
+            showError(`删除失败：${e.message}`);
+        }
+    }
+
+    async testTingNas(id) {
+        // 用已保存的其中一条地址+账号做连通测试（不改动数据）
+        try {
+            const res = await this.request('/api/music/audiobook/tingreader/nas/test', {
+                method: 'POST',
+                body: JSON.stringify({ id }),
+            });
+            if (res && res.ok) showSuccess(`连接正常${res.version ? `（v${res.version}）` : ''}：${res.message || ''}`);
+            else showError(`连接失败：${(res && res.message) || '未知原因'}`);
+        } catch (e) {
+            showError(`测试失败：${e.message}`);
+        }
+    }
+
     /** 从本地文件读入 Cookie（Netscape cookie.txt / Cookie-Editor JSON 都行） */
     async importMusicAccountFile(platform, inputEl) {
         const file = inputEl?.files && inputEl.files[0];

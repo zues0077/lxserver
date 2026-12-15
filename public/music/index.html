@@ -1364,10 +1364,14 @@
                     <div class="flex-shrink-0 flex items-center gap-2 md:gap-3 mb-4">
                         <select id="ab-source-select" onchange="window.AudiobookManager.changeSource()"
                             class="lm-select !w-auto min-w-[90px]">
+                            <option value="all">全部</option>
                             <option value="kw">酷我</option>
                             <option value="bili">B站</option>
                             <option value="wy">网易云</option>
+                            <option value="tingreader">Ting Reader</option>
                         </select>
+                        <select id="ab-nas-select" onchange="window.AudiobookManager.changeNas()"
+                            class="lm-select !w-auto min-w-[90px] hidden" title="选择 Ting Reader NAS"></select>
                         <div class="flex-1 relative">
                             <input type="text" id="ab-search-input" placeholder="搜索有声书 / 评书 / 听书"
                                 onkeydown="if(event.key==='Enter')window.AudiobookManager.search()"

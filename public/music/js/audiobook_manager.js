@@ -6,10 +6,52 @@
 (function () {
     'use strict'
     const API_BASE = '/api/music/audiobook'
-    const SOURCE_LABELS = { kw: '酷我', bili: 'B站', wy: '网易云' }
+    const SOURCE_LABELS = { kw: '酷我', bili: 'B站', wy: '网易云', tingreader: 'Ting Reader' }
+    // 统一默认封面（内嵌 SVG，无需额外文件）：封面缺失/加载失败时兜底（深色书卷风）
+    const DEFAULT_COVER = 'data:image/svg+xml;utf8,' + encodeURIComponent(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400" viewBox="0 0 400 400"><defs><linear' +
+        'Gradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1b2a4a"/><stop offset="0.' +
+        '55" stop-color="#243b6b"/><stop offset="1" stop-color="#3a2b5f"/></linearGradient><radialGradient id' +
+        '="glow" cx="0.5" cy="0.42" r="0.6"><stop offset="0" stop-color="#ffd98a" stop-opacity="0.35"/><stop ' +
+        'offset="1" stop-color="#ffd98a" stop-opacity="0"/></radialGradient><linearGradient id="gold" x1="0" ' +
+        'y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffe9b0"/><stop offset="0.5" stop-color="#f5c76a"/' +
+        '><stop offset="1" stop-color="#d99a3c"/></linearGradient><linearGradient id="page" x1="0" y1="0" x2=' +
+        '"0" y2="1"><stop offset="0" stop-color="#fffaf0"/><stop offset="1" stop-color="#f0e2c4"/></linearGra' +
+        'dient></defs><rect width="400" height="400" fill="url(#bg)"/><rect width="400" height="400" fill="ur' +
+        'l(#glow)"/><rect x="14" y="14" width="372" height="372" rx="20" fill="none" stroke="#f5c76a" stroke-' +
+        'opacity="0.35" stroke-width="2"/><g fill="none" stroke="url(#gold)" stroke-linecap="round"><path d="' +
+        'M150 128 a50 50 0 0 1 100 0" stroke-width="5" opacity="0.9"/><path d="M132 128 a68 68 0 0 1 136 0" s' +
+        'troke-width="4" opacity="0.6"/><path d="M114 128 a86 86 0 0 1 172 0" stroke-width="3" opacity="0.35"' +
+        '/></g><g><path d="M200 180 C170 163 130 165 96 181 L96 273 C130 257 170 257 200 275 Z" fill="url(#pa' +
+        'ge)"/><path d="M200 180 C230 163 270 165 304 181 L304 273 C270 257 230 257 200 275 Z" fill="url(#pag' +
+        'e)"/><path d="M200 180 L200 275" stroke="#d9b878" stroke-width="3"/><path d="M200 180 C170 163 130 1' +
+        '65 96 181 L96 273 C130 257 170 257 200 275 Z" fill="none" stroke="#c99a4e" stroke-width="2"/><path d' +
+        '="M200 180 C230 163 270 165 304 181 L304 273 C270 257 230 257 200 275 Z" fill="none" stroke="#c99a4e' +
+        '" stroke-width="2"/><g stroke="#cdb68a" stroke-width="3" stroke-linecap="round" opacity="0.8"><path ' +
+        'd="M112 201 h68"/><path d="M112 215 h60"/><path d="M112 229 h68"/><path d="M112 243 h48"/><path d="M' +
+        '220 201 h68"/><path d="M228 215 h60"/><path d="M220 229 h68"/><path d="M228 243 h48"/></g></g><path ' +
+        'd="M286 181 l0 70 l14 -12 l14 12 l0 -74 Z" fill="#e05a4a"/><text x="200" y="332" font-size="42" font' +
+        '-family="sans-serif" font-weight="bold" fill="url(#gold)" text-anchor="middle" letter-spacing="8">有声' +
+        '书</text><text x="200" y="360" font-size="14" font-family="sans-serif" fill="#cbb7e6" text-anchor="mi' +
+        'ddle" letter-spacing="3" opacity="0.8">AUDIOBOOK</text></svg>'
+    )
+    // 封面加载失败兜底：网络书切统一默认封面；Ting Reader 不套默认图（用户自行去 Ting Reader 重新匹配/上传封面）
+    function onCoverError(el, source) {
+        if (!el) return
+        if (source === 'tingreader') {
+            el.onerror = null
+            el.style.display = 'none'
+            const ph = el.nextElementSibling
+            if (ph) ph.style.display = 'flex'
+            return
+        }
+        if (el.src !== DEFAULT_COVER) { el.onerror = null; el.src = DEFAULT_COVER }
+    }
 
     const state = {
-        source: 'kw',
+        source: 'all',
+        nasId: '',
+        nasList: [],
         books: [],
         detail: null,
         chapters: [],
@@ -18,7 +60,11 @@
         allPage: 1,
         total: 0,
         loadingMore: false,
+        bookPage: 1,
+        bookAllPage: 1,
+        bookQuery: '',
         progress: null, // 服务端断点续播：{ chapterId:{position,duration,...} } + 最近章节
+        series: null,   // Ting Reader 合集数据 {groups, orphans}
         loggedIn: false,
     }
 
@@ -58,6 +104,27 @@
         return res.json().catch(() => null)
     }
 
+    // 拉取管理员配置的 Ting Reader NAS 列表（需登录；脱敏视图不含密码）
+    async function loadNasList() {
+        try {
+            const res = await fetch(`${API_BASE}/tingreader/nas`, { headers: authHeaders(), credentials: 'same-origin' })
+            if (!res.ok) { state.nasList = []; return [] }
+            const data = await res.json()
+            state.nasList = (data && data.nas) || []
+        } catch (_) { state.nasList = [] }
+        const sel = $('ab-nas-select')
+        if (sel) {
+            sel.innerHTML = state.nasList.map((n) => `<option value="${esc(n.id)}">${esc(n.name || n.id)}</option>`).join('')
+            if (state.nasList.length && !state.nasList.some((n) => n.id === state.nasId)) state.nasId = state.nasList[0].id
+            sel.value = state.nasId
+        }
+        return state.nasList
+    }
+
+    function nasParam() {
+        return currentSource() === 'tingreader' && state.nasId ? `&nasId=${encodeURIComponent(state.nasId)}` : ''
+    }
+
     // 播放器 timeupdate 节流调用；上报当前章播放秒数（仅登录用户，后端鉴权）
     function reportProgress(meta, position, duration) {
         if (!meta || !meta.source || !meta.bookId || !meta.chapterId) return
@@ -69,6 +136,103 @@
     }
 
     let recommendLoaded = false
+    const REC_CACHE_KEY = 'ab_recommend_all'
+    const REC_CACHE_TTL = 5 * 60 * 1000
+
+    function readRecCache() {
+        try {
+            const raw = sessionStorage.getItem(REC_CACHE_KEY)
+            if (!raw) return null
+            const c = JSON.parse(raw)
+            if (!c || Date.now() - c.at > REC_CACHE_TTL) return null
+            return c.groups
+        } catch (_) { return null }
+    }
+    function writeRecCache(groups) {
+        try { sessionStorage.setItem(REC_CACHE_KEY, JSON.stringify({ at: Date.now(), groups })) } catch (_) {}
+    }
+
+    /** 把四组推荐渲染成「网络 / 我的书库」两区书墙，返回 {flat, html}；flat 供 openDetail 按索引取书 */
+    function renderAllGroups(groups, seriesData) {
+        groups = groups || {}
+        const interleave = (srcArr) => {
+            const queues = srcArr.map((s) => (groups[s] || []).slice())
+            const out = []
+            let remaining = queues.reduce((n, q) => n + q.length, 0)
+            while (remaining > 0) {
+                for (const q of queues) {
+                    if (q.length) { out.push(q.shift()); remaining-- }
+                }
+            }
+            return out
+        }
+        const flat = []
+        let html = ''
+        const online = interleave(['kw', 'bili', 'wy'])
+        if (online.length) {
+            html += `<div class="col-span-full flex items-center gap-2 mt-2 mb-1"><i class="fas fa-globe text-sky-400"></i><span class="text-sm font-semibold t-text-main">网络有声书</span><span class="text-xs t-text-muted">${online.length} 本</span></div>`
+            for (const b of online) { html += bookCard(b, flat.length); flat.push(b) }
+        }
+        // Ting 区：有合集数据就按合集折叠分组，否则退回平铺（缓存秒显时用）
+        if (seriesData && (seriesData.groups || []).length) {
+            html += renderSeriesSection(seriesData, flat)
+        } else {
+            const ting = interleave(['tingreader'])
+            if (ting.length) {
+                html += `<div class="col-span-full flex items-center gap-2 mt-5 mb-1"><i class="fas fa-server text-emerald-400"></i><span class="text-sm font-semibold t-text-main">我的书库 · Ting Reader</span><span class="text-xs t-text-muted">${ting.length} 本</span></div>`
+                for (const b of ting) { html += bookCard(b, flat.length); flat.push(b) }
+            }
+        }
+        return { flat, html }
+    }
+
+    /** Ting Reader 区：按合集折叠渲染，每组头部带整组连播按钮；孤儿书放最后一组 */
+    function renderSeriesSection(seriesData, flat) {
+        const groups = seriesData.groups || []
+        const orphans = seriesData.orphans || []
+        const totalBooks = groups.reduce((n, g) => n + (g.books || []).length, 0) + orphans.length
+        const NONEMPTY = groups.filter((g) => (g.books || []).length > 0)
+        let html = `<div class="col-span-full flex items-center gap-2 mt-5 mb-1"><i class="fas fa-server text-emerald-400"></i><span class="text-sm font-semibold t-text-main">我的书库 · Ting Reader</span><span class="text-xs t-text-muted">${NONEMPTY.length} 个合集 · ${totalBooks} 本</span></div>`
+        for (const g of NONEMPTY) {
+            const title = g.title
+            const books = g.books || []
+            const badge = g.sourceLabel || ''
+            const head = `<summary class="cursor-pointer flex items-center gap-2 py-2 px-1 hover:t-bg-main rounded">
+                <i class="fas fa-chevron-right text-xs t-text-muted"></i>
+                <span class="text-sm font-medium t-text-main">${esc(title)}</span>
+                <span class="text-xs t-text-muted">${books.length} 本</span>
+                ${badge ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-emerald-600/20 text-emerald-400">${esc(badge)}</span>` : ''}
+                <button type="button" class="ml-auto text-[11px] px-2 py-1 rounded bg-emerald-600/80 text-white hover:bg-emerald-500" onclick="event.preventDefault();event.stopPropagation();window.AudiobookManager.playSeries('${esc(g.id)}')"><i class="fas fa-play mr-1"></i>连播整个合集</button>
+            </summary>`
+            const cards = books.map((b) => { const h = bookCard(b, flat.length); flat.push(b); return h }).join('')
+            html += `<details class="col-span-full border-b border-white/5 pb-2 mb-1">${head}<div class="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-3 pt-2">${cards}</div></details>`
+        }
+        if (orphans.length) {
+            const head = `<summary class="cursor-pointer flex items-center gap-2 py-2 px-1 hover:t-bg-main rounded">
+                <i class="fas fa-chevron-right text-xs t-text-muted"></i>
+                <span class="text-sm font-medium t-text-main">其他书籍（未分组）</span>
+                <span class="text-xs t-text-muted">${orphans.length} 本</span>
+            </summary>`
+            const cards = orphans.map((b) => { const h = bookCard(b, flat.length); flat.push(b); return h }).join('')
+            html += `<details class="col-span-full border-b border-white/5 pb-2 mb-1">${head}<div class="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-3 pt-2">${cards}</div></details>`
+        }
+        return html
+    }
+
+    /** 拉 Ting Reader 合集数据，用「网络区 + 合集折叠 Ting 区」重渲染书墙 */
+    async function loadTingSeries(groups) {
+        const grid = $('ab-book-grid')
+        try {
+            const data = await api('/tingreader/series')
+            state.series = data
+            const r = renderAllGroups(groups, data)
+            state.books = r.flat
+            if (grid) grid.innerHTML = r.html
+        } catch (e) {
+            // 合集接口失败不影响网络区：退回原平铺渲染（已在 loadRecommend 做过，这里保留现状）
+            console.warn('Ting Reader 合集加载失败，沿用平铺书墙', e)
+        }
+    }
 
     async function init() {
         state.source = currentSource()
@@ -79,51 +243,142 @@
         const grid = $('ab-book-grid')
         const empty = $('ab-empty')
         if (empty) { empty.classList.add('hidden'); empty.classList.remove('flex') }
-        if (grid) grid.innerHTML = '<div class="col-span-full p-8 text-center t-text-muted">加载推荐中…</div>'
+        state.bookQuery = ''
+        // Ting Reader 单源视图：直接列出整个 NAS 书库（分页）
+        if (state.source === 'tingreader') {
+            if (grid) grid.innerHTML = '<div class="col-span-full p-8 text-center t-text-muted">请先在上方选择 Ting Reader NAS 或稍候…</div>'
+            if (!state.nasId) return
+            state.bookPage = 1
+            await loadBookPage(1, false)
+            return
+        }
+        // 「全部」视图：先用上次缓存秒显，再后台拉新数据覆盖（刷新不再白等）
+        if (state.source === 'all') {
+            const cached = readRecCache()
+            if (cached) {
+                const r = renderAllGroups(cached)
+                state.books = r.flat
+                recommendLoaded = true
+                if (grid) grid.innerHTML = r.html
+            }
+        }
+        if (!recommendLoaded && grid) grid.innerHTML = '<div class="col-span-full p-8 text-center t-text-muted">加载中…</div>'
         try {
-            const data = await api(`/recommend?source=all`)
-            const groups = data.groups || {}
-            // 按平台分组展示，同时打平成 state.books 供 openDetail 按索引取书
-            const flat = []
+            // all=两区融合（网络 / TingReader）；单源=只看这一家
+            const recommendSource = state.source === 'all' ? 'all' : state.source
+            const data = await api(`/recommend?source=${recommendSource}`)
+            let flat = []
             let html = ''
-            for (const src of ['kw', 'bili', 'wy']) {
-                const books = groups[src] || []
-                if (!books.length) continue
-                html += `<div class="col-span-full flex items-center gap-2 mt-3 mb-1"><i class="fas fa-fire text-orange-500"></i><span class="text-sm font-semibold t-text-main">${SOURCE_LABELS[src]} · 热门推荐</span></div>`
-                for (const b of books) {
-                    flat.push(b)
-                    html += bookCard(b, flat.length - 1)
-                }
+            if (state.source === 'all') {
+                const groups = data.groups || {}
+                writeRecCache(groups) // 存一份，下次刷新可秒显
+                const r = renderAllGroups(groups)
+                flat = r.flat
+                html = r.html
+            } else {
+                flat = (data.list || []).slice()
+                html = flat.map((b, i) => bookCard(b, i)).join('')
             }
             state.books = flat
+            state.bookAllPage = 1
             recommendLoaded = true
             if (grid) grid.innerHTML = html
             if (empty && !flat.length) {
                 grid.innerHTML = ''
                 empty.classList.remove('hidden'); empty.classList.add('flex')
             }
+            // 「全部」视图：网络区秒显后，异步把 Ting 区换成合集折叠分组
+            if (state.source === 'all') loadTingSeries(data.groups || {})
         } catch (e) {
             if (grid) grid.innerHTML = '<div class="col-span-full p-8 text-center t-text-muted">推荐加载失败，试试搜索书名</div>'
         }
     }
 
-    function changeSource() {
+    /** 拉取书库某一页并渲染；append=false 覆盖，true 追加。listType='library'|'search'  */
+    async function loadBookPage(page, append, query) {
+        const grid = $('ab-book-grid')
+        const empty = $('ab-empty')
+        const q = query === undefined ? state.bookQuery : query
+        try {
+            const data = await api(`/search?source=tingreader&name=${encodeURIComponent(q || '')}&page=${page}${nasParam()}`)
+            const books = data.list || []
+            state.bookAllPage = data.allPage || 1
+            state.bookPage = page
+            if (append) state.books = state.books.concat(books)
+            else state.books = books.slice()
+            let html = state.books.map((b, i) => bookCard(b, i)).join('')
+            if (page < state.bookAllPage) {
+                html += `<div class="col-span-full p-4 text-center"><button onclick="window.AudiobookManager.loadMoreBooks()" class="px-4 py-2 text-sm t-bg-main border t-border-main rounded-lg t-text-main hover:t-bg-page"><i class="fas fa-chevron-down mr-1"></i>加载更多（已显示 ${state.books.length} / ${data.total || '?'} 本）</button></div>`
+            } else if (state.books.length) {
+                html += `<div class="col-span-full p-4 text-center text-xs t-text-muted">已显示全部 ${state.books.length} 本</div>`
+            }
+            if (grid) grid.innerHTML = html
+            if (empty) {
+                if (state.books.length) { empty.classList.add('hidden'); empty.classList.remove('flex') }
+                else { empty.classList.remove('hidden'); empty.classList.add('flex') }
+            }
+        } catch (e) {
+            if (!append && grid) grid.innerHTML = `<div class="col-span-full p-8 text-center t-text-muted">加载书库失败：${esc(e.message || e)}</div>`
+            toast('error', '加载失败：' + (e.message || e))
+        }
+    }
+
+    async function loadMoreBooks() {
+        if (state.bookPage >= state.bookAllPage) return
+        await loadBookPage(state.bookPage + 1, true)
+    }
+
+    async function changeSource() {
         state.source = currentSource()
         closeDetail()
+        const searchInput = $('ab-search-input')
+        if (searchInput) searchInput.value = ''
+        const nasSel = $('ab-nas-select')
+        if (state.source === 'tingreader') {
+            if (nasSel) nasSel.classList.remove('hidden')
+            const list = await loadNasList()
+            if (!list.length) {
+                toast('warning', '还没有配置 Ting Reader NAS，请先在后台管理添加')
+            }
+        } else {
+            if (nasSel) nasSel.classList.add('hidden')
+        }
+        loadRecommend()
+    }
+
+    function changeNas() {
+        const sel = $('ab-nas-select')
+        state.nasId = sel ? sel.value : ''
+        closeDetail()
+        const searchInput = $('ab-search-input')
+        if (searchInput) searchInput.value = ''
         loadRecommend()
     }
 
     async function search() {
         const input = $('ab-search-input')
         const name = input ? input.value.trim() : ''
-        if (!name) { loadRecommend(); return }
         const source = currentSource()
         state.source = source
+        // Ting Reader 走书库分页（空词=全部）；搜索词仅作过滤，不再是关键词推荐
+        if (source === 'tingreader') {
+            state.bookQuery = name
+            state.bookPage = 1
+            if (!state.nasId) { toast('warning', '请先选择 Ting Reader NAS'); return }
+            await loadBookPage(1, false, name)
+            return
+        }
+        if (source === 'all') {
+            toast('info', '想在全部里搜索，请先选一个具体来源（酷我/B站/网易云/Ting Reader）')
+            return
+        }
+        if (!name) { loadRecommend(); return }
         const grid = $('ab-book-grid')
         const empty = $('ab-empty')
         try {
             const data = await api(`/search?source=${encodeURIComponent(source)}&name=${encodeURIComponent(name)}&page=1`)
             state.books = data.list || []
+            state.bookAllPage = 1
             if (grid) {
                 grid.innerHTML = state.books.map((b, i) => bookCard(b, i)).join('')
             }
@@ -137,12 +392,22 @@
     }
 
     function bookCard(book, index) {
-        const cover = book.cover
-            ? `<img src="${esc(book.cover)}" class="w-full aspect-square object-cover rounded-lg t-bg-main" loading="lazy" onerror="this.style.display='none'">`
-            : `<div class="w-full aspect-square rounded-lg t-bg-main flex items-center justify-center"><i class="fas fa-headphones-alt text-3xl t-text-muted opacity-40"></i></div>`
+        const isTing = book.source === 'tingreader'
+        const coverHtml = isTing
+            // Ting Reader：失败显示耳机占位，不套默认封面（用户自行去 Ting Reader 重新匹配/上传）
+            ? `<img src="${esc(book.cover)}" class="w-full aspect-square object-cover rounded-lg t-bg-main" loading="lazy" onerror="window.AudiobookManager.onCoverError(this,'tingreader')">`
+              + `<div class="w-full aspect-square rounded-lg t-bg-main items-center justify-center" style="display:none;position:absolute;inset:0"><i class="fas fa-headphones-alt text-3xl t-text-muted opacity-40"></i></div>`
+            // 网络书：失败切统一默认封面
+            : `<img src="${esc(book.cover || DEFAULT_COVER)}" class="w-full aspect-square object-cover rounded-lg t-bg-main" loading="lazy" onerror="window.AudiobookManager.onCoverError(this,'${esc(book.source)}')">`
+        const cover = coverHtml
+        const label = book.sourceLabel || SOURCE_LABELS[book.source] || ''
+        const labelHtml = label
+            ? `<span class="absolute top-1 left-1 bg-emerald-600/85 text-white text-[10px] px-1.5 py-0.5 rounded max-w-[70%] truncate">${esc(label)}</span>`
+            : ''
         return `
             <div class="cursor-pointer group" onclick="window.AudiobookManager.openDetail(${index})">
                 <div class="relative">${cover}
+                    ${labelHtml}
                     ${book.chaptersCount ? `<span class="absolute bottom-1 right-1 bg-black/60 text-white text-[10px] px-1.5 py-0.5 rounded">${book.chaptersCount}集</span>` : ''}
                 </div>
                 <p class="mt-1.5 text-xs md:text-sm font-medium line-clamp-2 group-hover:text-emerald-500">${esc(book.title)}</p>
@@ -159,11 +424,15 @@
         $('ab-detail-author').textContent = book.author || SOURCE_LABELS[book.source] || ''
         $('ab-detail-count').textContent = book.chaptersCount ? `共 ${book.chaptersCount} 集` : ''
         const cover = $('ab-detail-cover')
-        if (cover) { if (book.cover) cover.src = book.cover; else cover.style.display = 'none' }
+        if (cover) {
+            cover.onerror = function () { onCoverError(this, book.source) }
+            cover.src = book.cover || (book.source === 'tingreader' ? '' : DEFAULT_COVER)
+            cover.style.display = ''
+        }
         const listEl = $('ab-chapter-list')
         if (listEl) listEl.innerHTML = '<div class="p-8 text-center t-text-muted">加载章节中…</div>'
         try {
-            const data = await api(`/detail?source=${encodeURIComponent(book.source)}&id=${encodeURIComponent(book.id)}&page=1`)
+            const data = await api(`/detail?source=${encodeURIComponent(book.source)}&id=${encodeURIComponent(book.id)}&page=1${nasParam()}`)
             state.detail = data.book || book
             state.chapters = data.chapters || []
             state.chapterOrder = 'asc'
@@ -233,11 +502,12 @@
 
     function orderedIndices() {
         const idx = state.chapters.map((_, i) => i)
-        // kw/bili 上游原生「最新在前」倒序；wy 已改为 asc=true「最早在前」分页（加载更多本身就是顺序）。
+        // kw/bili 上游原生「最新在前」倒序；wy / tingreader 原生升序（最早在前）。
         // 统一规则：asc=第一集在前，desc=最新在前。
         const ascending = state.chapterOrder === 'asc'
-        // 数组当前排列：wy 是升序，kw/bili 是降序；要让展示顺序 == 目标顺序，必要时整体反转
-        const needsReverse = ((state.detail && state.detail.source) || state.source) === 'wy' ? !ascending : ascending
+        const src = (state.detail && state.detail.source) || state.source
+        // 数组当前排列：wy/tingreader 是升序，kw/bili 是降序；要让展示顺序 == 目标顺序，必要时整体反转
+        const needsReverse = (src === 'wy' || src === 'tingreader') ? !ascending : ascending
         return needsReverse ? idx.reverse() : idx
     }
 
@@ -289,7 +559,7 @@
         const btn = listEl && listEl.querySelector('button')
         if (btn) btn.innerHTML = '<i class="fas fa-spinner fa-spin mr-1"></i>加载中…'
         try {
-            const data = await api(`/detail?source=${encodeURIComponent(book.source)}&id=${encodeURIComponent(book.id)}&page=${next}`)
+            const data = await api(`/detail?source=${encodeURIComponent(book.source)}&id=${encodeURIComponent(book.id)}&page=${next}${nasParam()}`)
             const more = data.chapters || []
             if (more.length) state.chapters = state.chapters.concat(more)
             state.page = next
@@ -316,28 +586,45 @@
         if (listEl) listEl.scrollTop = 0
     }
 
+    /** 构造整本书可播章节列表（按展示顺序），每项带 _abProgress；返回 {list, indexOf(chapterIdx)} */
+    function buildPlayableChapters() {
+        const book = state.detail || {}
+        const list = orderedIndices().map((i) => state.chapters[i]).filter((c) => !c.needPay).map((c) => ({
+            ...c.songInfo,
+            source: c.source || state.source,
+            _abProgress: {
+                source: book.source || state.source,
+                bookId: String(book.id || ''),
+                bookTitle: book.title || '',
+                chapterId: String(c.id || ''),
+                chapterTitle: c.title || '',
+                cover: book.cover || '',
+                nasId: state.nasId || c.songInfo?.nasId || '',
+            },
+        }))
+        return list
+    }
+
     function playChapter(index, resumeAt) {
         const chapter = state.chapters[index]
         if (!chapter || chapter.needPay) {
             if (chapter && chapter.needPay) toast('warning', '该章节需单独付费，仅展示不播放')
             return
         }
-        const song = { ...chapter.songInfo, source: chapter.source || state.source }
-        const book = state.detail || {}
-        song._abProgress = {
-            source: book.source || state.source,
-            bookId: String(book.id || ''),
-            bookTitle: book.title || '',
-            chapterId: String(chapter.id || ''),
-            chapterTitle: chapter.title || '',
-            cover: book.cover || '',
-        }
+        // 点单集 = 整本书入列表、从这集开始播（符合听书习惯：点第3集就从第3集一路听下去）。
+        // 用 _abProgress.chapterId 定位该集在可播列表中的位置作为 startIndex，前后集都能切。
+        const list = buildPlayableChapters()
+        if (!list.length) { toast('error', '没有可播放的章节'); return }
+        const targetId = String(chapter.id || '')
+        let startIndex = list.findIndex((s) => String(s._abProgress && s._abProgress.chapterId) === targetId)
+        if (startIndex < 0) startIndex = 0
+        const song = list[startIndex]
         // 断点续播：命中上次秒数则随本次 updatePlaylist 一并交给播放器的 loadedmetadata 定位逻辑
         if (typeof resumeAt === 'number' && resumeAt > 0) {
             window._resumeInfo = { time: resumeAt, song }
         }
         if (typeof window.updatePlaylist === 'function') {
-            window.updatePlaylist([song], 0, 'audiobook', true)
+            window.updatePlaylist(list, startIndex, 'audiobook', true)
         } else {
             toast('error', '播放器未就绪')
         }
@@ -355,23 +642,40 @@
     }
 
     function playAll() {
-        const book = state.detail || {}
-        const playable = orderedIndices().map((i) => state.chapters[i]).filter((c) => !c.needPay).map((c) => ({
-            ...c.songInfo,
-            source: c.source || state.source,
-            _abProgress: {
-                source: book.source || state.source,
-                bookId: String(book.id || ''),
-                bookTitle: book.title || '',
-                chapterId: String(c.id || ''),
-                chapterTitle: c.title || '',
-                cover: book.cover || '',
-            },
-        }))
+        const playable = buildPlayableChapters()
         if (!playable.length) { toast('warning', '没有可播放的免费章节'); return }
         if (typeof window.updatePlaylist === 'function') {
             window.updatePlaylist(playable, 0, 'audiobook', true)
             toast('success', `开始连播 ${playable.length} 集`)
+        }
+    }
+
+    /** 合集整组连播：一次拉齐合集内所有书的所有章节，按合集书序+章序入队 */
+    async function playSeries(seriesId) {
+        if (!seriesId) return
+        toast('info', '正在加载合集章节…')
+        try {
+            const data = await api(`/tingreader/series/chapters?id=${encodeURIComponent(seriesId)}`)
+            let list = data.list || []
+            if (!list.length) { toast('warning', '该合集没有可播放的章节'); return }
+            // 正序=合集书序+上游章序；倒序=整体反转（与单书 toggleOrder 语义一致）
+            if (state.chapterOrder === 'desc') list = list.slice().reverse()
+            // 按 nasId:chapterId 去重兜底，避免 updatePlaylist 的 id 去重误伤跨书章节
+            const seen = new Set()
+            list = list.filter((s) => {
+                const key = `${s.nasId || ''}:${s._abProgress && s._abProgress.chapterId || s.id || ''}`
+                if (seen.has(key)) return false
+                seen.add(key); return true
+            })
+            if (typeof window.updatePlaylist === 'function') {
+                const books = data.books || []
+                window.updatePlaylist(list, 0, 'audiobook', true)
+                toast('success', `连播《${books[0]?.title || '合集'}》等 ${books.length} 本，共 ${list.length} 集`)
+            } else {
+                toast('error', '播放器未就绪')
+            }
+        } catch (e) {
+            toast('error', '合集连播失败：' + (e.message || e))
         }
     }
 
@@ -386,8 +690,9 @@
     }
 
     // 从播放页「选集」直达：按 source+id 打开章节列表（无搜索结果时也能回）
-    async function openDetailById(source, id) {
+    async function openDetailById(source, id, nasId) {
         const book = { source: source || state.source, id: String(id || '') }
+        if (nasId) { state.nasId = String(nasId); state.source = source || state.source }
         const panel = $('ab-detail-panel')
         if (panel) panel.classList.remove('hidden')
         const titleEl = $('ab-detail-title')
@@ -397,7 +702,7 @@
         const listEl = $('ab-chapter-list')
         if (listEl) listEl.innerHTML = '<div class="p-8 text-center t-text-muted">加载章节中…</div>'
         try {
-            const data = await api(`/detail?source=${encodeURIComponent(book.source)}&id=${encodeURIComponent(book.id)}&page=1`)
+            const data = await api(`/detail?source=${encodeURIComponent(book.source)}&id=${encodeURIComponent(book.id)}&page=1${nasParam()}`)
             state.detail = data.book || book
             state.chapters = data.chapters || []
             state.chapterOrder = 'asc'
@@ -411,7 +716,7 @@
             const cnt = $('ab-detail-count')
             if (cnt) cnt.textContent = `共 ${data.total || state.chapters.length} 集`
             const c = $('ab-detail-cover')
-            if (c && data.book && data.book.cover) { c.src = data.book.cover; c.style.display = '' }
+            if (c && data.book && data.book.cover) { c.onerror = function () { onCoverError(this, book.source) }; c.src = data.book.cover; c.style.display = '' }
             const sortLabel = $('ab-sort-label')
             if (sortLabel) sortLabel.textContent = '正序'
             const payNote = $('ab-detail-paynote')
@@ -424,7 +729,7 @@
     }
 
     window.AudiobookManager = {
-        init, changeSource, search, openDetail, closeDetail, playChapter, playAll, toggleOrder, loadMore,
-        continuePlay, reportProgress, openDetailById, getState: () => state, ensureProgress,
+        init, changeSource, changeNas, search, openDetail, closeDetail, playChapter, playAll, playSeries, toggleOrder, loadMore, loadMoreBooks,
+        continuePlay, reportProgress, openDetailById, getState: () => state, ensureProgress, onCoverError,
     }
 })()
