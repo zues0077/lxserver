@@ -31,7 +31,7 @@
 [Documentation](https://zues0077.github.io/lxserver/) | [SyncServer](md/lxserver_EN.md) | [Changelog](changelog.md) | [中文版](README.md)
 
 ---
-**lxserver** turns a plain data-sync relay into a ready-to-use personal cloud music platform: a full-featured built-in **Web Player**, a multi-user **sync and permission system**, and stability governance for **custom music sources** (script self-check guard + platform availability probe). No extra client needed — just open it in a browser.
+**lxserver** turns a plain data-sync relay into a ready-to-use personal cloud music platform: a full-featured built-in **Web Player**, a multi-user **sync and permission system**, and stability governance for **custom music sources** (script self-check guard + platform availability probe), plus an **audiobook** module and the **Audius (au)** built-in platform. No extra client needed — just open it in a browser.
 
 > This project is a fork of [xcq0607/lxserver](https://github.com/xcq0607/lxserver), which in turn is based on [lyswhut/lx-music-sync-server](https://github.com/lyswhut/lx-music-sync-server). Thanks to the original authors. Released under Apache-2.0.
 
@@ -166,6 +166,23 @@ Three steps to get going:
 
 > No code change is needed when the client updates: the signer reports the detected version via `GET /config`, and lxserver **1.5.36+** uses it to build the UA. After a client upgrade, just replace `bdms.node` and restart the signer. Full steps and troubleshooting: [FAQ section 2](docs/en/guide/faq.md).
 
+### 11. Audiobooks (Ting Reader gateway + fused home shelves)
+
+A built-in audiobook module: backend adapter in `src/server/audiobook/` (`index.ts`, `tingreader.ts`, `audiobookProgress.ts`, `tingreaderAccounts.ts`), frontend in `public/music/js/audiobook_manager.js` and `audiobook_player.js`, with progress API in `src/server/audiobookProgress.ts`.
+
+- **Network audiobooks**: built-in online audiobook sources (Kuwo / NetEase / Bilibili …) and self-hosted Ting Reader gateways (`zues-ting`, the `search` / `chapters` / `audio` trio) are normalised into one search → chapters → playback → progress pipeline.
+- **Fused home shelves (two independent sections)**: the "Audiobooks → All" view splits sources into **Network Audiobooks** (platforms interleaved, badge = platform name) and **My Library · Ting Reader** (all NAS accounts interleaved, badge = NAS name). The source dropdown keeps each single-source option and adds "All" (default); under "All" search asks you to pick a concrete source first.
+- **Multi-NAS accounts**: several Ting Reader NAS servers can be configured (`src/server/tingreaderAccounts.ts`); recommendations traverse every NAS and dedupe. A book's `book.id` is `${nasId}:${bookId}`, which is how detail / playback / resume find their way back.
+- **Address fallback & token cache**: the adapter picks the internal or external base URL per visitor and falls back to the other on failure (10 s fast-fail); the token cache key is `nasId@baseUrl` (internal and external hosts use different JWT secrets, so tokens must not be shared). See [docs/guide/tingreader-fusion-home.md](docs/guide/tingreader-fusion-home.md) and [docs/guide/tingreader-integration-test.md](docs/guide/tingreader-integration-test.md) (Chinese).
+
+### 12. Audius (`au`) built-in platform (new)
+
+The 9th built-in source platform, `src/server/extraSources/audius.ts`, a peer of Bilibili: it talks directly to Audius' public REST API (`https://api.audius.co/v1`, anonymous with `app_name=LxSource`) — no account or API key needed.
+
+- **Capabilities**: search (`/v1/tracks/search`), stream links (`/v1/tracks/{id}` → checks `is_streamable` → `/stream` 302 to the CDN), artwork, artist search / detail / top tracks, playlists (recommended / search / detail), leaderboards (`week` / `month` / `allTime`, bangid `au_week` / `au_month` / `au_all`).
+- **Boundaries**: no lyrics endpoint (graceful degradation), no albums; no account sign-in (web login is wallet-signed, cookies carry no session) — it reads the anonymous public API.
+- **Verification**: `test/au.test.ts` and `test/aggregateEightSource.test.ts` unit-test pure functions offline; live connectivity: anonymous search 200 on `api.audius.co`, `/stream` 302 → 206 `audio/mpeg`. Details in [docs/guide/au-platform.md](docs/guide/au-platform.md) (Chinese).
+
 ## 🧩 Enhancements over Upstream
 
 | Area | Detail |
@@ -178,6 +195,8 @@ Three steps to get going:
 | **Platform accounts & Soda signer** | Dedicated account views for NetEase / QQ / WeChat / Kugou / Soda / Bilibili — QR or cookie sign-in, with a per-user allow-list; full / Hi-Res Soda playback is provided by an external signer (Windows `tools/qishui-signer/` or the [Wine container image](https://github.com/zues0077/lxserver-soda-signer) on your NAS), whose reported client version the server follows automatically |
 | **Hot-reload optimisation** | A single changed script reloads only that source instead of the whole space |
 | **Observability** | `/health` exposes guard and probe state, `?probeDetail=1` gives per-platform failure details, and destructive actions are logged to `probe-audit.log` |
+| **Audiobooks & Ting Reader fusion** | Built-in audiobook module (network audiobooks + self-hosted Ting Reader gateway); the home "All" view has Network Audiobooks / My Library sections with source badges; multi-NAS traversal, address fallback, `nasId@baseUrl` token cache, progress sync |
+| **Audius (`au`) platform** | 9th built-in platform: anonymous public API for search / stream / artists / playlists, leaderboards `au_week` / `au_month` / `au_all`; no lyrics, no albums |
 
 ## 🔒 Access Control & Security
 To protect your privacy, the Web Player supports password protection.
@@ -220,6 +239,8 @@ Settings, configuration, and how-to guides have their own docs and are not cramp
 - [**Deploying on fnOS (Step-by-Step)**](docs/en/guide/deploy-fnOS.md) — FeiNiu private cloud walkthrough: image mirror `ghcr.nju.edu.cn`, four mounts, verify with `/health`, built-in proxy for HTTPS, plus trim-cli commands and errno reference
 - [**Data Backup & Migration**](docs/en/guide/backup-migration.md) — Volume structure tree, what each file does (config.js / users / states.json / sources.json / music-accounts.json), WebDAV incremental backup and machine-migration steps
 - [**FAQ & Troubleshooting**](docs/en/guide/faq.md) — Soda scan "no change", how the signer works, popup won't close, cache vs music, capacity cleanup deleting songs, cover_cache mount, measured quality, XiaoAi casting, image/code version mismatch, and other frequent gotchas
+- [**Audius (au) source platform**](docs/guide/au-platform.md) — the 9th built-in platform: anonymous public API, leaderboards `au_week` / `au_month` / `au_all`, playlist recommendations, search and details; no lyrics / no albums (Chinese only)
+- [**Audiobook home fusion & Ting Reader multi-account**](docs/guide/tingreader-fusion-home.md) — the two home sections (Network Audiobooks / My Library · Ting Reader), `sourceLabel` badges, multi-NAS traversal and address fallback, `nasId@baseUrl` token cache key (Chinese only)
 
 ---
 
