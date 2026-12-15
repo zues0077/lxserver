@@ -538,6 +538,7 @@ class App {
                 break;
             case 'accounts':
                 this.refreshMusicAccounts();
+                void this.refreshTingNas();
                 break;
             case 'logs':
                 this.loadLogs();
