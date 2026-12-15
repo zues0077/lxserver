@@ -33,6 +33,7 @@ import { decodeSongText } from '@/utils/textDecode'
 import { searchAudiobooks, getAudiobookDetail, getRecommendBooks, getRecommendAll, getTingContext, getTingSeries, AUDIOBOOK_SOURCES, type AudiobookSource } from './audiobook'
 import * as tingAccounts from './tingreaderAccounts'
 import * as tingAdapter from './audiobook/tingreader'
+import * as gwAdapter from './audiobook/gateway'
 import { createMsg2call } from 'message2call'
 import { ElFinderConnector, getSystemRoot } from './elfinderConnector'
 import formidable from 'formidable'
@@ -10809,7 +10810,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             // 日志看起来像音源全挂了，其实是请求里根本没有 ID 可给。
             // 补不到就照旧走下去（换源那条路还能救），只是最终报错会点明原因。
             let songIdMissing = false
-            if (source !== 'tingreader' && !extraSources.isExtraSource(source) && !hasPlatformSongId(songInfo)) {
+            if (source !== 'tingreader' && source !== 'gateway' && !extraSources.isExtraSource(source) && !hasPlatformSongId(songInfo)) {
               songIdMissing = true
               const patched = await withHardBudget(
                 backfillPlatformSongId(songInfo, verifiedUsername),
@@ -10863,6 +10864,23 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                 }
               } catch (e: any) {
                 result = { error: `Ting Reader 取链失败: ${e?.message || e}` }
+              }
+            }
+            // zues-ting 网关章节：调自建网关 /audio 拿直链（现取现用，不缓存）。
+            // 网关地址/账号只在服务端环境变量里，前端无法覆盖（防 SSRF/凭证泄露）。
+            if (!result && source === 'gateway' && songInfo._gwChapterId) {
+              try {
+                const audio = await gwAdapter.gatewayAudio(String(songInfo._gwChapterId))
+                result = {
+                  url: audio.url,
+                  type: 'local',
+                  source,
+                  quality: '128k',
+                  sourceName: '懒人听书',
+                  attempts: [{ name: 'zues-ting 网关', status: 'success' }],
+                }
+              } catch (e: any) {
+                result = { error: `网关取链失败: ${e?.message || e}` }
               }
             }
             // 失败短缓存用的键：平台 + 曲目标识 + 音质（换音质/换平台视为新请求）

@@ -6,7 +6,7 @@
 (function () {
     'use strict'
     const API_BASE = '/api/music/audiobook'
-    const SOURCE_LABELS = { kw: '酷我', bili: 'B站', wy: '网易云', tingreader: 'Ting Reader' }
+    const SOURCE_LABELS = { kw: '酷我', bili: 'B站', wy: '网易云', tingreader: 'Ting Reader', gateway: '懒人听书' }
     // 统一默认封面（内嵌 SVG，无需额外文件）：封面缺失/加载失败时兜底（深色书卷风）
     const DEFAULT_COVER = 'data:image/svg+xml;utf8,' + encodeURIComponent(
         '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400" viewBox="0 0 400 400"><defs><linear' +
@@ -168,7 +168,7 @@
         }
         const flat = []
         let html = ''
-        const online = interleave(['kw', 'bili', 'wy'])
+        const online = interleave(['kw', 'bili', 'wy', 'gateway'])
         if (online.length) {
             html += `<div class="col-span-full flex items-center gap-2 mt-2 mb-1"><i class="fas fa-globe text-sky-400"></i><span class="text-sm font-semibold t-text-main">网络有声书</span><span class="text-xs t-text-muted">${online.length} 本</span></div>`
             for (const b of online) { html += bookCard(b, flat.length); flat.push(b) }
@@ -369,7 +369,7 @@
             return
         }
         if (source === 'all') {
-            toast('info', '想在全部里搜索，请先选一个具体来源（酷我/B站/网易云/Ting Reader）')
+            toast('info', '想在全部里搜索，请先选一个具体来源（酷我/B站/网易云/Ting Reader/懒人听书）')
             return
         }
         if (!name) { loadRecommend(); return }
@@ -502,12 +502,12 @@
 
     function orderedIndices() {
         const idx = state.chapters.map((_, i) => i)
-        // kw/bili 上游原生「最新在前」倒序；wy / tingreader 原生升序（最早在前）。
+        // kw/bili 上游原生「最新在前」倒序；wy / tingreader / gateway 原生升序（最早在前）。
         // 统一规则：asc=第一集在前，desc=最新在前。
         const ascending = state.chapterOrder === 'asc'
         const src = (state.detail && state.detail.source) || state.source
-        // 数组当前排列：wy/tingreader 是升序，kw/bili 是降序；要让展示顺序 == 目标顺序，必要时整体反转
-        const needsReverse = (src === 'wy' || src === 'tingreader') ? !ascending : ascending
+        // 数组当前排列：wy/tingreader/gateway 是升序，kw/bili 是降序；要让展示顺序 == 目标顺序，必要时整体反转
+        const needsReverse = (src === 'wy' || src === 'tingreader' || src === 'gateway') ? !ascending : ascending
         return needsReverse ? idx.reverse() : idx
     }
 

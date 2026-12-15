@@ -21,8 +21,9 @@ const kwSdk = require('../../modules/utils/musicSdk/kw').default || require('../
 const wySdkRaw = require('../../modules/utils/musicSdk/wy')
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const wySdk = wySdkRaw.default || wySdkRaw
+import * as gateway from './gateway'
 
-export type AudiobookSource = 'kw' | 'bili' | 'wy' | 'tingreader'
+export type AudiobookSource = 'kw' | 'bili' | 'wy' | 'tingreader' | 'gateway'
 
 /** tingreader 专用上下文：nasId + 按访问者网络解析好的 baseUrl */
 export interface TingContext { nasId: string; baseUrl: string }
@@ -58,7 +59,7 @@ export interface AudiobookDetail {
   allPage: number
 }
 
-export const AUDIOBOOK_SOURCES: AudiobookSource[] = ['kw', 'bili', 'wy', 'tingreader']
+export const AUDIOBOOK_SOURCES: AudiobookSource[] = ['kw', 'bili', 'wy', 'tingreader', 'gateway']
 
 /** 上游（尤其酷我）会把 & / 空格 等编成字面转义串，展示前统一还原 */
 function cleanText(raw: any): string {
@@ -257,6 +258,60 @@ async function detailTing(bookAndNas: string, page: number, ctx: TingContext): P
   return { book, chapters, total: chaptersData.total || chapters.length, allPage: chaptersData.allPage }
 }
 
+// ---------------- gateway（zues-ting 自建插件化网关）----------------
+const GATEWAY_SOURCE = 'lrts' // 当前网关只有懒人插件；后续多插件可按需要扩展
+// 网关 /chapters 只回章节不回书名/封面：搜索时把书目元数据记下来，详情页回填用
+const gwBookCache = new Map<string, Audiobook>()
+
+async function searchGateway(keyword: string, page: number): Promise<{ list: Audiobook[]; total: number; allPage: number }> {
+  if (!gateway.gatewayConfig().enabled) return { list: [], total: 0, allPage: 1 }
+  const data = await gateway.gatewaySearch(GATEWAY_SOURCE, keyword, page)
+  const list: Audiobook[] = (data.books || []).map((b: any) => normalizeAudiobook({
+    id: b.id, title: b.title, author: b.author || b.narrator, cover: b.cover,
+    chaptersCount: b.chaptersCount, description: b.description,
+  }, 'gateway'))
+  for (const b of list) {
+    gwBookCache.delete(b.id)
+    gwBookCache.set(b.id, b)
+  }
+  if (gwBookCache.size > 500) {
+    for (const k of gwBookCache.keys()) { if (gwBookCache.size <= 300) break; gwBookCache.delete(k) }
+  }
+  return { list, total: Number(data.total || list.length), allPage: 1 }
+}
+
+async function detailGateway(bookId: string, page: number): Promise<AudiobookDetail> {
+  // bookId 形如 lrts:24186919；网关章节接口要完整 book_id
+  const fullId = bookId.includes(':') ? bookId : `${GATEWAY_SOURCE}:${bookId}`
+  const data = await gateway.gatewayChapters(fullId)
+  const chapters: AudiobookChapter[] = (data.chapters || []).map((c: any) => ({
+    id: String(c.id),
+    title: cleanText(c.title),
+    duration: normalizeDuration(c.duration),
+    source: 'gateway' as const,
+    songInfo: {
+      id: String(c.id),
+      name: cleanText(c.title),
+      source: 'gateway',
+      // 网关章节 id 已含 source 前缀与复合引用，取链时原样透传给 /audio
+      _gwChapterId: String(c.id),
+      _gwDuration: c.duration,
+    },
+  }))
+  const cached = gwBookCache.get(fullId) || gwBookCache.get(bookId)
+  const book: Audiobook = {
+    id: fullId,
+    title: cached?.title || '',
+    author: cached?.author || '',
+    cover: cached?.cover || '',
+    chaptersCount: Number(data.total || chapters.length),
+    source: 'gateway',
+    sourceLabel: '懒人听书',
+    description: cached?.description,
+  }
+  return { book, chapters, total: Number(data.total || chapters.length), allPage: 1 }
+}
+
 // ---------------- 推荐 ----------------
 // 每个源用少量高热词各取前几本，拼成「进页即有」的推荐位；带内存缓存避免频繁打上游。
 const RECOMMEND_KEYWORDS: Record<AudiobookSource, string[]> = {
@@ -264,6 +319,7 @@ const RECOMMEND_KEYWORDS: Record<AudiobookSource, string[]> = {
   bili: ['有声书', '广播剧', '小说'],
   wy: ['有声书', '评书', '小说'],
   tingreader: ['有声', '小说', '评书'],
+  gateway: ['评书', '有声小说', '单田芳'],
 }
 const recommendCache = new Map<AudiobookSource, { at: number; list: Audiobook[] }>()
 const RECOMMEND_TTL = 5 * 60 * 1000
@@ -303,7 +359,7 @@ export async function getRecommendBooks(source: AudiobookSource, req?: any): Pro
   const results = await Promise.all(keywords.map((kw) => searchAudiobooks(source, kw, 1).catch(() => ({ list: [] as Audiobook[], total: 0, allPage: 1 }))))
   const seen = new Set<string>()
   const list: Audiobook[] = []
-  const srcLabel = { kw: '酷我', bili: 'B站', wy: '网易云' }[source] || ''
+  const srcLabel = { kw: '酷我', bili: 'B站', wy: '网易云', gateway: '懒人听书' }[source] || ''
   for (const r of results) {
     for (const b of r.list.slice(0, perKeyword)) {
       if (seen.has(b.id)) continue
@@ -426,6 +482,7 @@ export async function searchAudiobooks(source: AudiobookSource, keyword: string,
     case 'bili': return searchBili(keyword, page)
     case 'wy': return searchWy(keyword, page)
     case 'tingreader': return searchTing(keyword, page, ctx || getTingContext(''))
+    case 'gateway': return searchGateway(keyword, page)
     default: throw new Error(`不支持的有声书来源: ${source}`)
   }
 }
@@ -436,6 +493,7 @@ export async function getAudiobookDetail(source: AudiobookSource, bookId: string
     case 'bili': return detailBili(bookId, page)
     case 'wy': return detailWy(bookId, page, cookie)
     case 'tingreader': return detailTing(bookId, page, ctx || getTingContext(''))
+    case 'gateway': return detailGateway(bookId, page)
     default: throw new Error(`不支持的有声书来源: ${source}`)
   }
 }
