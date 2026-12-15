@@ -6,6 +6,7 @@
 
 - **`main`** = 自有资产主干。纯原生自研功能（如**沉浸歌词模式**，借鉴观感但自己重写、无上游 AGPL 代码）验证通过后可以合并进 `main`。
 - **`explore/folia-embed`** = Folia 嵌入实验分支。**永远不合并进 `main`**，也不合并任何主线分支。Folia 是 AGPL-3.0 上游代码搬来的，必须隔离在此分支；`main` 是 Apache-2.0，绝不能被污染。
+  - 现状（2026-12-15）：远程分支 `origin/explore/folia-embed` 已删除，只保留**本地分支备份** `explore/folia-embed`（提交 `23459c11`，未再推远端）。
 - 后续沉浸模式等自研功能，从 `main` 新开 `feat/xxx` 分支开发，做完再合回 `main`；不要在 Folia 分支上做自研功能，也不要把 `main` 合进 Folia 分支。
 
 红线：**任何情况下都不得把 `explore/folia-embed`（或任何 Folia 相关分支）合并进 `main`。**
