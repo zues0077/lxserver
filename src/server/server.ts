@@ -10876,7 +10876,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                   type: 'local',
                   source,
                   quality: '128k',
-                  sourceName: '懒人听书',
+                  sourceName: 'zues-ting',
                   attempts: [{ name: 'zues-ting 网关', status: 'success' }],
                 }
               } catch (e: any) {

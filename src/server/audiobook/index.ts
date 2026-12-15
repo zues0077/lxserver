@@ -306,7 +306,7 @@ async function detailGateway(bookId: string, page: number): Promise<AudiobookDet
     cover: cached?.cover || '',
     chaptersCount: Number(data.total || chapters.length),
     source: 'gateway',
-    sourceLabel: '懒人听书',
+    sourceLabel: 'zues-ting',
     description: cached?.description,
   }
   return { book, chapters, total: Number(data.total || chapters.length), allPage: 1 }
@@ -359,7 +359,7 @@ export async function getRecommendBooks(source: AudiobookSource, req?: any): Pro
   const results = await Promise.all(keywords.map((kw) => searchAudiobooks(source, kw, 1).catch(() => ({ list: [] as Audiobook[], total: 0, allPage: 1 }))))
   const seen = new Set<string>()
   const list: Audiobook[] = []
-  const srcLabel = { kw: '酷我', bili: 'B站', wy: '网易云', gateway: '懒人听书' }[source] || ''
+  const srcLabel = { kw: '酷我', bili: 'B站', wy: '网易云', gateway: 'zues-ting' }[source] || ''
   for (const r of results) {
     for (const b of r.list.slice(0, perKeyword)) {
       if (seen.has(b.id)) continue

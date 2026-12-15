@@ -6,7 +6,7 @@
 (function () {
     'use strict'
     const API_BASE = '/api/music/audiobook'
-    const SOURCE_LABELS = { kw: '酷我', bili: 'B站', wy: '网易云', tingreader: 'Ting Reader', gateway: '懒人听书' }
+    const SOURCE_LABELS = { kw: '酷我', bili: 'B站', wy: '网易云', tingreader: 'Ting Reader', gateway: 'zues-ting' }
     // 统一默认封面（内嵌 SVG，无需额外文件）：封面缺失/加载失败时兜底（深色书卷风）
     const DEFAULT_COVER = 'data:image/svg+xml;utf8,' + encodeURIComponent(
         '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400" viewBox="0 0 400 400"><defs><linear' +
@@ -369,7 +369,7 @@
             return
         }
         if (source === 'all') {
-            toast('info', '想在全部里搜索，请先选一个具体来源（酷我/B站/网易云/Ting Reader/懒人听书）')
+            toast('info', '想在全部里搜索，请先选一个具体来源（酷我/B站/网易云/Ting Reader/zues-ting）')
             return
         }
         if (!name) { loadRecommend(); return }
