@@ -21290,6 +21290,16 @@ window.CustomSelectManager = {
         select.style.display = 'none';
         select.parentNode.insertBefore(wrapper, select);
 
+        // 原 select 被 display:none 后，页面上看到的是 wrapper：代码里给 select 加/去 `hidden`
+        // 类（如 Ting Reader NAS 下拉、搜索页的 source/type 切换）只作用于原 select，wrapper 仍可见，
+        // 会出现「不该显示的空下拉框」。这里把原 select 的 hidden 状态镜像到 wrapper 上并持续跟随。
+        const syncHidden = () => wrapper.classList.toggle('hidden', select.classList.contains('hidden'));
+        syncHidden();
+        try {
+            const mo = new MutationObserver(syncHidden);
+            mo.observe(select, { attributes: true, attributeFilter: ['class'] });
+        } catch (_) { /* 老浏览器无 MutationObserver：仅首屏同步 */ }
+
         trigger.onclick = (e) => {
             e.stopPropagation();
             const isActive = wrapper.classList.contains('active');

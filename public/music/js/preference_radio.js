@@ -1,5 +1,5 @@
 /**
- * 喜好电台 + 首次喜好向导 (Preference Radio) — 阶段2
+ * 随心听 + 首次喜好向导 (Preference Radio) — 阶段2
  *
  * 首次打开弹向导：选曲风标签 + 选/填艺人种子（可跳过）。之后把这些当关键词搜真实歌单、
  * 取歌，混成候选池随机播放。阶段2增强：
@@ -152,7 +152,7 @@ window.PreferenceRadio = (function () {
             if (typeof window.setPlayMode === 'function') window.setPlayMode('random');
             return true;
         } catch (e) {
-            console.error('[喜好电台] 生成失败', e);
+            console.error('[随心听] 生成失败', e);
             return false;
         }
     }
@@ -300,7 +300,7 @@ window.PreferenceRadio = (function () {
         return wrap;
     }
 
-    /** 在侧栏动态插入「喜好电台」入口 */
+    /** 在侧栏动态插入「随心听」入口 */
     function injectMenu() {
         if (document.getElementById('tab-pref-radio')) return;
         const anchor = document.getElementById('tab-leaderboard');
@@ -312,7 +312,7 @@ window.PreferenceRadio = (function () {
             '<a href="#" id="tab-pref-radio" ' +
             'class="flex-1 flex items-center px-6 py-3 t-text-muted hover:t-bg-main transition-colors duration-200">' +
             '<i class="fas fa-magic w-6 text-center"></i>' +
-            '<span class="ml-3 font-medium">喜好电台</span></a>' +
+            '<span class="ml-3 font-medium">随心听</span></a>' +
             '<button id="tab-pref-radio-reset" title="重新选择喜好" ' +
             'class="pref-radio-reset text-xs t-text-muted hover:text-emerald-500 px-1">' +
             '<i class="fas fa-rotate"></i></button>' +
