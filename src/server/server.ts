@@ -87,6 +87,8 @@ import crypto from 'node:crypto'
 import needle from 'needle'
 import { getProxyAgent } from '../modules/utils/proxy.js'
 import { encodeRequestUrl } from '../utils/urlEncode'
+import { getOnlineFavStatus, getOnlineFavList, isOnlineFavSource, hasOnlineFavAccount } from './onlineFavorites'
+import { getRadioCategories, getRadioHot, getRadioPrograms, getRadioSubed, searchRadios } from './wyRadio'
 import * as musicAccount from './musicAccount'
 import { isUserAllowed, getAllowedUsers } from './musicAccount/permission'
 import * as extraSources from './extraSources'
@@ -1293,6 +1295,51 @@ const searchWithRetry = async <T>(label: string, fn: () => Promise<T>, retries =
     }
   }
   throw lastErr
+}
+
+/**
+ * 歌单维度搜索分发（type=playlist，供 /api/music/search 单平台与聚合共用）。
+ *
+ * 以前只有网易云的 extendSearch 实现了 searchPlaylist，其它源点「歌单」直接 400。
+ * 现在各平台用各自已有的歌单搜索接口补齐：
+ *   - wy：extendSearch.searchPlaylist（专用 /api/cloudsearch/pc type=1000）
+ *   - tx / kg / kw / mg：musicSdk[source].songList.search（各源 SDK 里本来就有，只是没接到搜索维度）
+ *   - kglite：没有独立歌单库，行为和歌单页一致——取酷狗公共歌单，标 source='kglite'（取链走概念版通道）
+ *   - bili / soda / au：不在 musicSdk 里，走 extraSources.searchSongList
+ */
+const searchPlaylistBySource = async (
+  source: string,
+  name: string,
+  page: number,
+  limit: number,
+): Promise<{ list: any[]; total: number; allPage: number; source: string }> => {
+  if (extraSources.isExtraSource(source)) {
+    const d: any = await extraSources.searchSongList(source, name, page, limit)
+    const list = (d?.list || []).map((it: any) => ({ ...it, source }))
+    const total = Number(d?.total) || list.length
+    return { list, total, allPage: Number(d?.allPage) || Math.ceil(total / limit) || 1, source }
+  }
+  if (source === 'kglite') {
+    const kgSongList = musicSdk.kg?.songList
+    if (!kgSongList || typeof kgSongList.search !== 'function') {
+      throw Object.assign(new Error('酷狗概念版暂不支持歌单搜索'), { statusCode: 400 })
+    }
+    const d: any = await kgSongList.search(name, page, limit)
+    const list = (d?.list || []).map((it: any) => ({ ...it, source: 'kglite' }))
+    const total = Number(d?.total) || list.length
+    return { list, total, allPage: Math.ceil(total / limit) || 1, source }
+  }
+  const ext = musicSdk[source]?.extendSearch
+  const songList = musicSdk[source]?.songList
+  const ownFn = typeof ext?.searchPlaylist === 'function' ? ext.searchPlaylist : null
+  const listFn = typeof songList?.search === 'function' ? songList.search : null
+  if (!ownFn && !listFn) {
+    throw Object.assign(new Error(`音源 ${source} 暂不支持歌单搜索`), { statusCode: 400 })
+  }
+  const d: any = ownFn ? await ownFn.call(ext, name, page, limit) : await listFn.call(songList, name, page, limit)
+  const list = (d?.list || []).map((it: any) => ({ ...it, source: it.source || source }))
+  const total = Number(d?.total) || list.length
+  return { list, total, allPage: Number(d?.allPage) || Math.ceil(total / limit) || 1, source }
 }
 
 /**
@@ -8686,10 +8733,27 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               return
             }
             if (type !== 'song') {
+              // 歌单维度：汽水/B站/Audius 都实现了歌单搜索（extraSources.searchSongList）
+              if (type === 'playlist') {
+                const pageSize = requestedLimit > 0 ? Math.min(requestedLimit, 50) : 20
+                const pageNo = Math.max(1, page)
+                const d = await searchPlaylistBySource(source, name, pageNo, pageSize)
+                sendSearchResult({
+                  list: d.list,
+                  total: d.total,
+                  allPage: d.allPage,
+                  pageSize,
+                  fetchedPages: pageNo,
+                  stopReason: 'extra-source',
+                  hasMore: pageNo < d.allPage,
+                  source,
+                })
+                return
+              }
               res.writeHead(400, { 'Content-Type': 'application/json' })
               res.end(JSON.stringify({
                 success: false,
-                error: `${extraSources.displayName(source)} 暂不支持${type === 'playlist' ? '歌单' : type}搜索，请切换到歌曲`,
+                error: `${extraSources.displayName(source)} 暂不支持${type}搜索，请切换到歌曲`,
               }))
               return
             }
@@ -8716,8 +8780,25 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           // 酷狗概念版：自带搜索实现（与取链同签名体系），不进 musicSdk
           if (source === 'kglite') {
             if (type === 'playlist') {
-              res.writeHead(400, { 'Content-Type': 'application/json' })
-              res.end(JSON.stringify({ success: false, error: '酷狗概念版暂不支持歌单搜索，请切换到歌曲' }))
+              // 概念版没有独立歌单库：和歌单页/榜单一致，数据来自酷狗公共歌单（取链仍走概念版通道）
+              const pageSize = requestedLimit > 0 ? Math.min(requestedLimit, 50) : 20
+              const pageNo = Math.max(1, page)
+              try {
+                const d = await searchPlaylistBySource('kglite', name, pageNo, pageSize)
+                sendSearchResult({
+                  list: d.list,
+                  total: d.total,
+                  allPage: d.allPage,
+                  pageSize,
+                  fetchedPages: pageNo,
+                  stopReason: 'kglite',
+                  hasMore: pageNo < d.allPage,
+                  source,
+                })
+              } catch (e: any) {
+                res.writeHead(Number(e?.statusCode) === 400 ? 400 : 500, { 'Content-Type': 'application/json' })
+                res.end(JSON.stringify({ success: false, error: e?.message || '酷狗概念版歌单搜索失败' }))
+              }
               return
             }
             const cookie = musicAccount.getCookie('kglite') || ''
@@ -8786,15 +8867,16 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               new Promise<null>(resolve => setTimeout(() => resolve(null), 3000)),
             ])
             const settled = await Promise.allSettled(sources.map(async (src) => {
-              // 歌单维度：只有实现了 searchPlaylist 的源（目前仅网易云）能参与聚合。
-              // 没有实现的源必须在这里直接跳过——以前掉进下面的歌曲搜索，
-              // 结果「聚合 + 歌单」返回的其实是一堆歌曲，歌单卡片上全是歌名当歌单名。
+              // 歌单维度：各平台用各自的歌单搜索（wy 专用 searchPlaylist，tx/kg/kw/mg 走 songList.search，
+              // soda/bili/au 走 extraSources，kglite 取酷狗公共歌单）。au 沿用聚合的 3s 软闸。
               if (type === 'playlist') {
-                const ext = musicSdk[src]?.extendSearch
-                const fn = ext?.searchPlaylist
-                if (typeof fn !== 'function') return []
-                const d = await fn.call(ext, name, pageNo, pageSize)
-                return (d.list || []).map((it: any) => ({ ...it, source: src }))
+                try {
+                  const p = searchPlaylistBySource(src, name, pageNo, pageSize)
+                  const d = src === 'au' ? await auSearch(p) : await p
+                  return d ? d.list : []
+                } catch (e) {
+                  return []
+                }
               }
               // 歌手/专辑维度：musicSdk 源走 extendSearch，kglite 走专用实现，soda 走 extraSources；bili 无此维度
               if (type === 'singer' || type === 'album') {
@@ -8970,11 +9052,8 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             const searchData: any = await searchWithRetry(`${source} 专辑搜索`, () => musicSdk[source].extendSearch.searchAlbum(name, page, limit))
             result = { list: searchData.list || [], total: searchData.total || 0, allPage: searchData.allPage || 1, pageSize: limit, fetchedPages: page, source }
           } else if (type === 'playlist') {
-            if (!musicSdk[source].extendSearch || !musicSdk[source].extendSearch.searchPlaylist) {
-              throw Object.assign(new Error(`音源 ${source} 暂不支持歌单搜索`), { statusCode: 400 })
-            }
-            const searchData = await musicSdk[source].extendSearch.searchPlaylist(name, page, limit)
-            result = { list: searchData.list || [], total: searchData.total || 0, allPage: searchData.allPage || 1, pageSize: limit, fetchedPages: page, source }
+            const searchData = await searchWithRetry(`${source} 歌单搜索`, () => searchPlaylistBySource(source, name, page, limit))
+            result = { list: searchData.list, total: searchData.total, allPage: searchData.allPage, pageSize: limit, fetchedPages: page, source }
           } else {
             throw Object.assign(new Error(`搜索类型不合法：${type}`), { statusCode: 400 })
           }
@@ -11900,6 +11979,145 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           console.error(`[歌单服务] 搜索歌单失败:`, err)
           res.writeHead(500, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ error: err.message || '搜索歌单失败' }))
+        }
+        return
+      }
+
+      // 在线收藏（登录账号的个人歌单）—— 2026-12 第一期
+      // 只回「该登录用户此刻是否有可用的平台账号」的布尔，前端据此决定整块显示/隐藏。
+      if (pathname === '/api/music/onlineFavorites/status' && req.method === 'GET') {
+        const username = verifyUserAuth(req)
+        const enabled = !!username && musicAccount.isEnabled()
+        const sources = getOnlineFavStatus((s) => enabled && musicAccount.isSupportedSource(s) && isUserAllowed(username))
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+        res.end(JSON.stringify({ success: true, loggedIn: !!username, enabled, sources }))
+        return
+      }
+
+      // 在线收藏 - 个人歌单列表（未登录 401；前端收到 401 整块隐藏）
+      if (pathname === '/api/music/onlineFavorites/list' && req.method === 'GET') {
+        const username = verifyUserAuth(req)
+        if (!username) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized', list: [] }))
+          return
+        }
+        const source = urlObj.searchParams.get('source') || ''
+        if (!isOnlineFavSource(source)) {
+          res.writeHead(400, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: '不支持的来源' }))
+          return
+        }
+        if (!musicAccount.isEnabled() || !musicAccount.isSupportedSource(source) || !isUserAllowed(username) || !hasOnlineFavAccount(source)) {
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+          res.end(JSON.stringify({ success: true, available: false, source, list: [] }))
+          return
+        }
+        try {
+          const data = await withRouteTimeout(getOnlineFavList(source), SONG_LIST_ROUTE_TIMEOUT_MS, `在线收藏 ${source}`)
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+          res.end(JSON.stringify({ success: true, available: true, ...data }))
+        } catch (err: any) {
+          console.error(`[在线收藏] 获取个人歌单失败 (${source}):`, err)
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, available: true, source, list: [], message: err?.message || '获取在线收藏失败' }))
+        }
+        return
+      }
+
+      // 网易云电台（djRadio）—— 2026-12 第一期
+      // 分类 / 分类下热门 / 电台节目列表：匿名可用（节目列表带账号 cookie 能多拿受限节目）。
+      if (pathname === '/api/music/radio/categories' && req.method === 'GET') {
+        try {
+          const data = await withRouteTimeout(getRadioCategories(), SONG_LIST_ROUTE_TIMEOUT_MS, '电台分类')
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: true, ...data }))
+        } catch (err: any) {
+          console.error('[电台] 获取分类失败:', err)
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, list: [], message: err?.message || '获取电台分类失败' }))
+        }
+        return
+      }
+      if (pathname === '/api/music/radio/hot' && req.method === 'GET') {
+        const categoryId = urlObj.searchParams.get('categoryId') || ''
+        const limit = Math.min(60, Math.max(1, parseInt(urlObj.searchParams.get('limit') || '24') || 24))
+        const offset = Math.max(0, parseInt(urlObj.searchParams.get('offset') || '0') || 0)
+        try {
+          const data = await withRouteTimeout(getRadioHot(categoryId, limit, offset), SONG_LIST_ROUTE_TIMEOUT_MS, '电台热门')
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: true, source: 'wy', ...data }))
+        } catch (err: any) {
+          console.error('[电台] 获取热门电台失败:', err)
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, source: 'wy', list: [], total: 0, message: err?.message || '获取热门电台失败' }))
+        }
+        return
+      }
+      if (pathname === '/api/music/radio/programs' && req.method === 'GET') {
+        const rid = urlObj.searchParams.get('id') || ''
+        if (!rid) {
+          res.writeHead(400, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Missing id' }))
+          return
+        }
+        const page = Math.max(1, parseInt(urlObj.searchParams.get('page') || '1') || 1)
+        const limit = Math.min(100, Math.max(1, parseInt(urlObj.searchParams.get('limit') || '50') || 50))
+        try {
+          const cookie = musicAccount.isEnabled() ? (musicAccount.getCookie('wy') || '') : ''
+          const data = await withRouteTimeout(getRadioPrograms(rid, page, limit, cookie), SONG_LIST_ROUTE_TIMEOUT_MS, '电台节目')
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: true, source: 'wy', ...data }))
+        } catch (err: any) {
+          console.error('[电台] 获取节目列表失败:', err)
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, source: 'wy', list: [], total: 0, message: err?.message || '获取节目列表失败' }))
+        }
+        return
+      }
+      if (pathname === '/api/music/radio/subed' && req.method === 'GET') {
+        // 我的订阅电台：未登录 401（前端据此隐藏整块）；登录但没配网易账号/没权限 → available:false
+        const username = verifyUserAuth(req)
+        if (!username) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized', list: [] }))
+          return
+        }
+        const enabled = musicAccount.isEnabled() && isUserAllowed(username) && musicAccount.isSupportedSource('wy')
+        const cookie = enabled ? (musicAccount.getCookie('wy') || '') : ''
+        if (!enabled || !cookie) {
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+          res.end(JSON.stringify({ success: true, available: false, source: 'wy', list: [], total: 0 }))
+          return
+        }
+        try {
+          const data = await withRouteTimeout(getRadioSubed(cookie), SONG_LIST_ROUTE_TIMEOUT_MS, '我的订阅电台')
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+          res.end(JSON.stringify({ success: true, available: true, source: 'wy', ...data }))
+        } catch (err: any) {
+          console.error('[电台] 获取订阅电台失败:', err)
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, available: true, source: 'wy', list: [], total: 0, message: err?.message || '获取订阅电台失败' }))
+        }
+        return
+      }
+      if (pathname === '/api/music/radio/search' && req.method === 'GET') {
+        const text = urlObj.searchParams.get('text') || ''
+        if (!text) {
+          res.writeHead(400, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Missing text' }))
+          return
+        }
+        const page = Math.max(1, parseInt(urlObj.searchParams.get('page') || '1') || 1)
+        const limit = Math.min(50, Math.max(1, parseInt(urlObj.searchParams.get('limit') || '20') || 20))
+        try {
+          const data = await withRouteTimeout(searchRadios(text, page, limit), SONG_LIST_ROUTE_TIMEOUT_MS, '电台搜索')
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: true, source: 'wy', ...data }))
+        } catch (err: any) {
+          console.error('[电台] 搜索电台失败:', err)
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, source: 'wy', list: [], total: 0, message: err?.message || '搜索电台失败' }))
         }
         return
       }

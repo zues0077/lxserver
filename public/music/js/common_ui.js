@@ -210,9 +210,12 @@ function sortSearchResults(list, keyword, isSong = true) {
     if (!keyword) return list;
 
     // 1. 去重 (歌曲基于 id / songmid / hash；歌单基于 id / playListId)
+    //    歌单/歌手这类实体卡片：id 只在各自平台内唯一（wy 的 123 和 kw 的 123 是两个歌单），
+    //    去重键带上 source，免得不同平台的歌单被当重复项吞掉。
     const seen = new Set();
     const uniqueList = list.filter(item => {
-        const key = item.id || item.songmid || item.hash || item.playListId || `${item.name}_${item.singer || item.author || ''}`;
+        const rawKey = item.id || item.songmid || item.hash || item.playListId || `${item.name}_${item.singer || item.author || ''}`;
+        const key = isSong ? rawKey : `${item.source || ''}_${rawKey}`;
         if (seen.has(key)) return false;
         seen.add(key);
         return true;

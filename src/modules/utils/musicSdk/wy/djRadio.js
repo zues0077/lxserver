@@ -59,9 +59,9 @@ export default {
         const mainSong = p.mainSong || {}
         // fee: 0=免费；1/4/8 等视为付费/受限，只展示不取链
         const fee = Number(p.fee ?? mainSong.fee ?? 0)
+        // 电台节目的 duration 与 mainSong.duration 都是毫秒（实测：节目 40437 ↔ /api/song/detail duration=40437ms）
         const rawDur = Number(mainSong.duration || p.duration) || 0
-        // 网易云电台部分节目时长是毫秒（如 860107 实为 860 秒），超过 1 天(86400s)的按毫秒换算
-        const durSec = rawDur > 86400 ? Math.round(rawDur / 1000) : rawDur
+        const durSec = rawDur > 0 ? Math.round(rawDur / 1000) : 0
         return {
           id: String(p.id ?? ''),
           name: p.name || mainSong.name || '',
@@ -77,8 +77,93 @@ export default {
           },
         }
       })
+      // 电台信息（首页/详情页头用）：weapi 返回里 radio 一般在顶层，少数在 data.radio
+      const r = body?.radio || body?.data?.radio || null
+      const radio = r
+        ? {
+            id: String(r.id ?? rid),
+            name: String(r.name || ''),
+            picUrl: String(r.picUrl || r.coverUrl || ''),
+            desc: String(r.desc || r.rcmdtext || ''),
+            programCount: Number(r.programCount) || 0,
+            subCount: Number(r.subCount) || 0,
+            djName: String(r.dj?.nickname || ''),
+            category: String(r.category || ''),
+          }
+        : null
       const total = Number(body?.count || body?.programCount || list.length) || list.length
-      return { list, total, allPage: Math.ceil(total / limit) || 1, name: '', singer: '', picUrl: '' }
+      return { list, total, allPage: Math.ceil(total / limit) || 1, name: radio?.name || '', singer: radio?.djName || '', picUrl: radio?.picUrl || '', radio }
+    })
+  },
+
+  // 电台分类（明文接口，匿名可用）：情感/音乐播客/有声书/脱口秀…（2026-12 电台栏目新增）
+  getCategories() {
+    return httpFetch('https://music.163.com/api/djradio/category/get', {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        Referer: 'https://music.163.com/',
+      },
+    }).promise.then(({ body }) => ({
+      list: (body?.categories || []).map((c) => ({
+        id: String(c.id ?? ''),
+        name: c.name || '',
+        picUrl: c.picWebUrl || c.pic96x96Url || '',
+      })),
+    }))
+  },
+
+  // 分类下的热门电台（明文接口，匿名可用）
+  getHotRadios(categoryId = '', limit = 24, offset = 0) {
+    const q = categoryId ? `categoryId=${encodeURIComponent(categoryId)}&` : ''
+    return httpFetch(`https://music.163.com/api/djradio/hot/v1?${q}limit=${limit}&offset=${offset}`, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        Referer: 'https://music.163.com/',
+      },
+    }).promise.then(({ body }) => {
+      const radios = (body?.djRadios || []).map((r) => ({
+        id: String(r.id ?? ''),
+        name: r.name || '',
+        picUrl: r.picUrl || r.coverUrl || '',
+        programCount: Number(r.programCount) || 0,
+        subCount: Number(r.subCount) || 0,
+        playCount: Number(r.playCount) || 0,
+        desc: r.rcmdtext || r.desc || '',
+        djName: r.dj?.nickname || '',
+        category: r.category || '',
+        source: 'wy',
+      }))
+      return { list: radios, total: radios.length, source: 'wy' }
+    })
+  },
+
+  // 我的订阅电台（需要登录 Cookie，weapi）
+  getSubedRadios(cookie = '', limit = 60, offset = 0) {
+    if (!cookie) return Promise.resolve({ list: [], total: 0, source: 'wy' })
+    const form = weapi({ limit, offset, total: true })
+    return httpFetch('https://music.163.com/weapi/djradio/get/subed', {
+      method: 'post',
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Referer: 'https://music.163.com/',
+        Cookie: cookie,
+      },
+      form,
+    }).promise.then(({ body }) => {
+      const radios = (body?.djRadios || []).map((r) => ({
+        id: String(r.id ?? ''),
+        name: r.name || '',
+        picUrl: r.picUrl || r.coverUrl || '',
+        programCount: Number(r.programCount) || 0,
+        subCount: Number(r.subCount) || 0,
+        playCount: Number(r.playCount) || 0,
+        desc: r.rcmdtext || r.desc || '',
+        djName: r.dj?.nickname || '',
+        category: r.category || '',
+        source: 'wy',
+      }))
+      return { list: radios, total: radios.length, source: 'wy' }
     })
   },
 }

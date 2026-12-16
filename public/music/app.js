@@ -1997,6 +1997,8 @@ function switchTab(tabId) {
                 renderSingerResults(state.list);
             } else if (state.type === 'album') {
                 renderAlbumResults(state.list);
+            } else if (state.type === 'playlist') {
+                renderPlaylistResults(state.list);
             } else {
                 renderResults(state.list);
             }
@@ -2013,6 +2015,10 @@ function switchTab(tabId) {
 
     if (tabId === 'songlist') {
         document.getElementById('page-title').innerText = "歌单";
+        // 在线收藏入口：登录 + 后台配了平台账号才显示（未登录整块隐藏）
+        if (window.OnlineFavorites && typeof window.OnlineFavorites.refresh === 'function') {
+            window.OnlineFavorites.refresh();
+        }
     }
 
     if (tabId === 'leaderboard') {
@@ -2027,6 +2033,14 @@ function switchTab(tabId) {
         if (window.AudiobookManager && !window.AudiobookManager.initialized) {
             window.AudiobookManager.initialized = true;
             window.AudiobookManager.init();
+        }
+    }
+
+    if (tabId === 'radio') {
+        document.getElementById('page-title').innerText = "电台";
+        if (window.RadioManager && !window.RadioManager.initialized) {
+            window.RadioManager.initialized = true;
+            window.RadioManager.init();
         }
     }
 
@@ -2459,13 +2473,13 @@ window.performSearch = performSearch;
 /**
  * 搜索维度能力表：和后端实际实现保持一致。
  * singer：wy/tx/kg/kw/mg/kglite/soda/bili/au 有实体（au 走 Audius /users/search）；album 维度 au 无专辑实体，不支持
- * playlist：只有网易云实现了 searchPlaylist，其余源一律 400 → 只留 wy 与聚合
+ * playlist：全部源都已放开（wy 专用 searchPlaylist；tx/kg/kw/mg 走 songList.search；soda/bili/au 走 extraSources；kglite 取酷狗公共歌单）
  */
 const SEARCH_CAPABLE_SOURCES = {
     song: ['all', 'wy', 'tx', 'kw', 'kg', 'mg', 'kglite', 'bili', 'soda', 'au'],
     singer: ['wy', 'tx', 'kg', 'kw', 'mg', 'kglite', 'soda', 'bili', 'au', 'all'],
     album: ['wy', 'tx', 'kg', 'kw', 'mg', 'kglite', 'soda', 'bili', 'all'],
-    playlist: ['wy', 'all'],
+    playlist: ['all', 'wy', 'tx', 'kg', 'kw', 'mg', 'kglite', 'bili', 'soda', 'au'],
 };
 
 /** 按当前搜索类型禁用不支持的源（只改 UI，不发请求） */
@@ -2493,6 +2507,16 @@ function handleSearchTypeChange() {
     // 能力过滤见 SEARCH_CAPABLE_SOURCES：切换类型时把不支持的源直接禁用，别等用户点了才报 400
     applySearchCapabilities();
     doSearch();
+}
+
+/**
+ * 搜索类型 → 结果渲染。歌手/专辑/歌单是实体卡片，歌曲是列表行。
+ */
+function renderSearchResultsByType(list, type) {
+    if (type === 'singer') renderSingerResults(list);
+    else if (type === 'album') renderAlbumResults(list);
+    else if (type === 'playlist') renderPlaylistResults(list);
+    else renderResults(list);
 }
 window.handleSearchTypeChange = handleSearchTypeChange;
 
@@ -2700,6 +2724,7 @@ async function doSearch(page = 1, append = false) {
                 // 「歌名全叫任素汐、歌手/专辑列全是 -」的怪列表（实机截图 2026-11-07）。
                 if (type === 'singer') renderSingerResults(sorted);
                 else if (type === 'album') renderAlbumResults(sorted);
+                else if (type === 'playlist') renderPlaylistResults(sorted);
                 else renderResults(sorted);
                 if (scroller && keepTop > 0) scroller.scrollTop = keepTop;
                 return sorted;
@@ -2838,7 +2863,7 @@ async function doSearch(page = 1, append = false) {
         }
 
         // 歌手/专辑/歌单仍支持 append 追加翻页
-        if (append && appendableServerSearch && (type === 'singer' || type === 'album')) {
+        if (append && appendableServerSearch && (type === 'singer' || type === 'album' || type === 'playlist')) {
             if (list && list.length > 0) {
                 list.forEach((item, idx) => {
                     if (!item.id || item.id === 'undefined') {
@@ -2854,6 +2879,7 @@ async function doSearch(page = 1, append = false) {
                 currentPage++;
                 if (type === 'singer') renderSingerResults(combinedList);
                 else if (type === 'album') renderAlbumResults(combinedList);
+                else if (type === 'playlist') renderPlaylistResults(combinedList);
                 else renderResults(combinedList);
                 window.savedNetworkSearchState = {
                     keyword: input,
@@ -2870,6 +2896,7 @@ async function doSearch(page = 1, append = false) {
         } else {
             if (type === 'singer') renderSingerResults(list);
             else if (type === 'album') renderAlbumResults(list);
+            else if (type === 'playlist') renderPlaylistResults(list);
             else renderResults(list);
             if (type === 'song' && window.lastSearchMeta && window.lastSearchMeta.hasMore) {
                 showInfo(`该平台报 ${window.lastSearchMeta.total} 条，本次取到 ${list.length} 条（受平台页数墙与取数预算限制，未全部取回）`);
@@ -3350,6 +3377,82 @@ function formatPlayCount(count) {
     if (count > 10000) return (count / 10000).toFixed(1) + '万';
     return count;
 }
+window.formatPlayCount = formatPlayCount;
+
+/**
+ * 全局搜索「歌单」结果：网格卡片，点开进歌单页并打开该歌单详情（复用 SongListManager）。
+ */
+function openPlaylistFromSearch(id, source) {
+    if (!id) return;
+    const src = source || 'wy';
+    switchTab('songlist');
+    const sel = document.getElementById('songlist-source');
+    if (sel && Array.from(sel.options).some(o => o.value === src)) {
+        sel.value = src;
+    }
+    if (window.SongListManager && typeof window.SongListManager.openDetail === 'function') {
+        window.SongListManager.openDetail(String(id), src);
+    }
+}
+window.openPlaylistFromSearch = openPlaylistFromSearch;
+
+function renderPlaylistResults(list) {
+    const container = document.getElementById('search-results');
+    const header = document.getElementById('search-results-header');
+    if (header) header.classList.add('hidden');
+    if (typeof hideAlbumDetailHeader === 'function') hideAlbumDetailHeader();
+    const paginationBar = document.getElementById('search-pagination-bar');
+    if (paginationBar) paginationBar.classList.add('hidden');
+
+    window.viewingPlaylist = list;
+
+    if (!list || list.length === 0) {
+        container.innerHTML = '<div class="flex flex-col items-center justify-center py-24 text-center t-text-muted"><i class="fas fa-list text-4xl mb-3 opacity-40"></i><p>未找到相关歌单</p></div>';
+        return;
+    }
+
+    container.innerHTML = '<div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3.5 md:gap-5 p-3 md:p-6"></div>';
+    const grid = container.querySelector('div');
+    const sourceNames = { kw: '酷我', kg: '酷狗', tx: 'QQ', wy: '网易', mg: '咪咕', bili: 'B站', soda: '汽水', kglite: '概念版', au: 'Audius' };
+
+    list.forEach((item) => {
+        const itemSource = item.source || (item.meta && item.meta.source) || 'wy';
+        const sourceLabel = sourceNames[itemSource] || itemSource;
+        const cover = item.img || item.picUrl || item.cover || '/music/assets/logo.svg';
+        const author = item.author || item.creator || '';
+        const total = item.total || item.trackCount || item.count || 0;
+        const playCount = item.play_count || item.playCount || 0;
+        const div = document.createElement('div');
+        div.className = 'group relative flex flex-col p-3 md:p-3.5 rounded-2xl t-bg-panel border t-border-main hover:border-emerald-500/40 shadow-sm hover:shadow-xl hover:-translate-y-1.5 transition-all duration-300 cursor-pointer overflow-hidden select-none';
+        div.onclick = () => openPlaylistFromSearch(String(item.id), itemSource);
+        div.innerHTML = `
+            <div class="relative aspect-square rounded-xl overflow-hidden shadow-md mb-3 group-hover:shadow-emerald-500/10 transition-all">
+                <img src="${escapeHtmlText(cover)}"
+                     onerror="this.src='/music/assets/logo.svg'"
+                     class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
+                <span class="absolute top-2 left-2 px-2 py-0.5 text-[10px] font-semibold bg-black/60 backdrop-blur-md text-white rounded-md shadow-sm z-10">${escapeHtmlText(sourceLabel)}</span>
+                <div class="absolute inset-0 bg-black/30 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
+                    <div class="w-10 h-10 bg-emerald-500 rounded-full flex items-center justify-center text-white shadow-lg transform scale-75 group-hover:scale-100 transition-transform duration-300">
+                        <i class="fas fa-play text-sm ml-0.5"></i>
+                    </div>
+                </div>
+            </div>
+            <h4 class="text-sm font-bold t-text-main line-clamp-2 group-hover:text-emerald-500 transition-colors leading-snug" title="${escapeHtmlText(item.name || '')}">
+                ${escapeHtmlText(item.name || '未命名歌单')}
+            </h4>
+            <div class="flex items-center justify-between mt-1.5 text-xs t-text-muted gap-2">
+                <span class="truncate flex items-center gap-1" title="${escapeHtmlText(author || '未知作者')}">
+                    <i class="far fa-user text-[10px] opacity-70"></i>
+                    ${escapeHtmlText(author || '未知作者')}
+                </span>
+                ${total ? `<span class="text-[11px] text-gray-400 flex-shrink-0">${total} 首</span>` : ''}
+            </div>
+            ${playCount ? `<div class="mt-1 text-[11px] text-gray-400 flex items-center gap-1"><i class="fas fa-headphones text-[10px]"></i>${escapeHtmlText(typeof playCount === 'number' ? formatPlayCount(playCount) : playCount)}</div>` : ''}
+        `;
+        grid.appendChild(div);
+    });
+}
+window.renderPlaylistResults = renderPlaylistResults;
 
 function searchBySinger(name) {
     const input = document.getElementById('search-input');
@@ -5122,6 +5225,8 @@ function goBackToSearch(fromPopState = false) {
             renderSingerResults(lastSearchResultList);
         } else if (lastSearchType === 'album') {
             renderAlbumResults(lastSearchResultList);
+        } else if (lastSearchType === 'playlist') {
+            renderPlaylistResults(lastSearchResultList);
         } else {
             renderResults(lastSearchResultList);
         }
@@ -5150,6 +5255,8 @@ function goBackToSearch(fromPopState = false) {
             renderSingerResults(state.list);
         } else if (state.type === 'album') {
             renderAlbumResults(state.list);
+        } else if (state.type === 'playlist') {
+            renderPlaylistResults(state.list);
         } else {
             renderResults(state.list);
         }
