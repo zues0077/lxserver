@@ -297,10 +297,53 @@ window.SongListManager = (function () {
         }
     }
 
+    // 歌单详情接口每页最多 1000 首（后端 limit=1000）。一页装不下的歌单要把剩余页补齐，
+    // 否则页面和播放队列都只有前 1000 首，播到末尾就没有下一首了。
+    let detailLoadSeq = 0;
+
+    function normalizeDetailSongs(rawList, offset = 0) {
+        return (rawList || []).map((song, idx) => {
+            if (!song.id || song.id === 'undefined') {
+                song.id = song.songmid || song.songId || song.hash || song.copyrightId || song.mid || song.mediaMid || `sl_${detailState.id}_${offset + idx}`;
+            }
+            return song;
+        });
+    }
+
+    /**
+     * 串行拉取第 2 页及以后的歌单歌曲，追加到 detailState.list。
+     * 只服务当前打开的歌单：中途换歌单（detailLoadSeq 变化）或重开同一歌单时丢弃旧结果。
+     * 全部页面拉完才重绘一次（每页上千行，逐页重绘会把页面卡住）。
+     */
+    async function loadRemainingDetailPages(id, source, seq) {
+        let page = 2;
+        while (detailState.list.length < (Number(detailState.total) || 0)) {
+            if (seq !== detailLoadSeq || detailState.id !== id) return;
+            let data;
+            try {
+                const res = await fetch(`${API_BASE}/songList/detail?source=${encodeURIComponent(source)}&id=${encodeURIComponent(id)}&page=${page}`);
+                data = await res.json();
+            } catch (e) {
+                console.warn('[SongList] 补页失败，保留已加载的歌曲:', e);
+                break;
+            }
+            const more = (data && Array.isArray(data.list)) ? data.list : [];
+            if (more.length === 0) break;
+            // await 期间用户可能换了歌单：回来再校验一次，过期页不往队列里塞
+            if (seq !== detailLoadSeq || detailState.id !== id) return;
+            detailState.list = detailState.list.concat(normalizeDetailSongs(more, detailState.list.length));
+            page++;
+        }
+        if (seq !== detailLoadSeq || detailState.id !== id) return;
+        window.viewingPlaylist = detailState.list; // Sync with global
+        renderDetail();
+    }
+
     async function loadDetail(id, source, page = 1) {
         detailState.id = id;
         detailState.source = source;
         detailState.page = page;
+        if (page === 1) detailLoadSeq++;
 
         const detailView = document.getElementById('songlist-detail-view');
         const listContainer = document.getElementById('sl-detail-list');
@@ -350,12 +393,7 @@ window.SongListManager = (function () {
             detailState.info = data.info;
 
             // Normalize IDs to ensure batch operations work correctly
-            const normalizedList = (data.list || []).map((song, idx) => {
-                if (!song.id || song.id === 'undefined') {
-                    song.id = song.songmid || song.songId || song.hash || song.copyrightId || song.mid || song.mediaMid || `sl_${detailState.id}_${idx}`;
-                }
-                return song;
-            });
+            const normalizedList = normalizeDetailSongs(data.list, page === 1 ? 0 : detailState.list.length);
 
             if (page === 1) {
                 detailState.list = normalizedList;
@@ -378,6 +416,13 @@ window.SongListManager = (function () {
             }
 
             renderDetail();
+
+            // 第一页装不下（>1000 首）时后台补页：先渲染首屏，再静默补齐其余页
+            if (page === 1 && detailState.list.length < (Number(detailState.total) || 0)) {
+                loadRemainingDetailPages(id, source, detailLoadSeq).catch(e => {
+                    console.warn('[SongList] 补页异常，保留已加载的歌曲:', e);
+                });
+            }
         } catch (e) {
             console.error('[SongList] Load detail failed:', e);
             if (page === 1) {

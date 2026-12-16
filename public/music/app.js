@@ -876,14 +876,37 @@ async function checkNetworkListUpdatesFallback(manual = false) {
     const changedLists = [];
     const failedLists = [];
 
+    /**
+     * 把在线歌单所有页都拉完：后端 /songList/detail 一页最多 1000 首，
+     * 只拉 page=1 会把上千首的歌单当成「远端完整列表」拿去覆盖本地，等于把尾巴截掉。
+     */
+    async function fetchAllRemoteDetail(source, id) {
+        const firstRes = await fetch(`${API_BASE}/songList/detail?source=${encodeURIComponent(source)}&id=${encodeURIComponent(id)}&page=1`);
+        const first = await firstRes.json();
+        if (!first || !Array.isArray(first.list)) throw new Error('远端歌单数据不完整');
+        let all = first.list;
+        const total = Number(first.total) || 0;
+        let page = 2;
+        while (all.length < total) {
+            let pageData;
+            try {
+                const res = await fetch(`${API_BASE}/songList/detail?source=${encodeURIComponent(source)}&id=${encodeURIComponent(id)}&page=${page}`);
+                pageData = await res.json();
+            } catch (e) {
+                break;
+            }
+            const more = (pageData && Array.isArray(pageData.list)) ? pageData.list : [];
+            if (more.length === 0) break;
+            all = all.concat(more);
+            page++;
+            if (page > 500) break; // 防御：极端大歌单别无限翻页
+        }
+        return { list: all, info: first.info };
+    }
+
     for (const list of targetLists) {
         try {
-            const url = `${API_BASE}/songList/detail?source=${encodeURIComponent(list.source)}&id=${encodeURIComponent(list.sourceListId)}&page=1`;
-            const res = await fetch(url);
-            const data = await res.json();
-            if (!data || !Array.isArray(data.list)) {
-                throw new Error('远端歌单数据不完整');
-            }
+            const data = await fetchAllRemoteDetail(list.source, list.sourceListId);
 
             const remoteList = data.list.map(item => {
                 const formatted = formatSongToLxMusicStandard(item);
