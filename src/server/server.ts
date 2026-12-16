@@ -3002,6 +3002,14 @@ const isDefinitelyUnplayable = (probe: { ok: boolean; reason?: string }) =>
     || String(probe.reason || '').startsWith('http-')
   )
 
+/**
+ * 临时性拒绝（playableProbe 的 rate-limited：567 EdgeOne WAF / 412 风控）。
+ * 链接本身没坏，只是这一跳的节点/风控拒了 —— 不能当「曲目不可播」判死，
+ * 也不该把被拒链接丢给前端（<audio> 播 567 → recovery 空转 6 轮）。
+ */
+const isProbeRateLimited = (probe: { ok: boolean; reason?: string }) =>
+  !probe.ok && probe.reason === 'rate-limited'
+
 const switchToOtherSource = async (
   originalSong: any,
   requestedQuality: string,
@@ -11447,7 +11455,48 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                 || needsBilibiliReferer(probeUrl)
                 || forbidsReferer(probeUrl)
               if (MUSIC_URL_PROBE_TIMEOUT_MS > 0 && fragileStream && /^https?:\/\//i.test(probeUrl)) {
-                const probe = await probePlayableUrl(result.url, MUSIC_URL_PROBE_TIMEOUT_MS)
+                let probe = await probePlayableUrl(result.url, MUSIC_URL_PROBE_TIMEOUT_MS)
+                // 3a. 备用镜像：B站 playurl 一次给多台 CDN（baseUrl + backupUrl），
+                //     单台节点 403/567 不代表这条音轨不能播（社区 mygo/listen1 通行做法）。
+                //     主链被拒时按 host 去重依次探备份，第一个能播的就换上去，不惊动换源。
+                if (!probe.ok && Array.isArray((result as any).backupUrls) && (result as any).backupUrls.length) {
+                  for (const mirror of (result as any).backupUrls as string[]) {
+                    if (!mirror || mirror === result.url) continue
+                    const mp = await probePlayableUrl(mirror, MUSIC_URL_PROBE_TIMEOUT_MS)
+                    if (mp.ok) {
+                      console.log(`[歌曲播放] 主链被 CDN 拒（${probe.reason} ${probe.status}），换备份镜像 ${new URL(mirror).hostname} 可播：${songInfo.name}`)
+                      result.url = mirror
+                      probe = mp
+                      break
+                    }
+                  }
+                }
+                // 3b. 临时性拒绝（567 EdgeOne WAF / 412 风控）不是「曲目不可播」：
+                //     链接本身没坏，只是这一次被节点/风控拒了；重取一次链（B站会分到新节点/新签名）往往就好。
+                //     只重取一次：社区实测硬刷 567 会升级成 403，不能无限重试。
+                if (!probe.ok && isProbeRateLimited(probe) && extraSources.isExtraSource(String(source))) {
+                  console.warn(`[歌曲播放] 地址被 CDN 限流（${probe.reason} ${probe.status}），原地重取一次链：${songInfo.name}`)
+                  try {
+                    const refetched: any = await withHardBudget(
+                      extraSources.getMusicUrl(String(source), songInfo, quality || '128k', verifiedUsername),
+                      Math.min(MUSIC_SWITCH_BUDGET_MS, 6000),
+                      '限流后重取链',
+                    )
+                    const refetchCandidates = [refetched?.url, ...((refetched?.backupUrls as string[]) || [])].filter(Boolean) as string[]
+                    for (const cand of refetchCandidates) {
+                      if (!/^https?:\/\//i.test(String(cand))) continue
+                      const rp = await probePlayableUrl(cand, MUSIC_URL_PROBE_TIMEOUT_MS)
+                      if (rp.ok) {
+                        console.log(`[歌曲播放] 限流后重取链可播：${songInfo.name} → ${new URL(cand).hostname}`)
+                        result.url = cand
+                        probe = rp
+                        break
+                      }
+                    }
+                  } catch (refetchErr: any) {
+                    console.warn(`[歌曲播放] 限流后重取链失败: ${refetchErr?.message || refetchErr}`)
+                  }
+                }
                 if (!probe.ok) {
                   const failedName = result.sourceName || sourceDisplayName(source)
                   console.warn(`[歌曲播放] 地址拉不动（${probe.reason} ${probe.status}）：${songInfo.name} via ${failedName}`)
@@ -11493,6 +11542,8 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                     //      这里直接抛错：前端走正常失败流程换平台/跳下一首，失败也会被记住，
                     //      下次重试收紧到 9 秒。
                     //   ② 超时 / 网络错误 / 5xx —— 仍不判死，照旧返回原地址（可能是慢 CDN 抽风）。
+                    //   ③ 限流（567/412）—— 重取一次仍被拒：明确告知「节点暂时拒绝，稍后重试」，
+                    //      并写失败短缓存让前端退避/换平台；不要再把被拒链接丢给 <audio> 空转。
                     if (isDefinitelyUnplayable(probe)) {
                       // 显式记一次失败：这条路径已经拿到 result 了，走不到下面按"没结果"记失败的 branch，
                       // 不记的话同一首歌会一直按首次点播的 25 秒宽预算重跑。
@@ -11502,6 +11553,13 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                         attempts,
                       )
                       throw new Error(`${failedName} 返回的地址不是音频（${probe.reason} ${probe.status}），已跳过该源`)
+                    }
+                    if (isProbeRateLimited(probe)) {
+                      const limitMsg = `${failedName} 的播放节点暂时拒绝访问（${probe.reason} ${probe.status}，限流/风控），请稍后重试或换其他平台`
+                      rememberMusicUrlFailure(failKey, limitMsg, attempts)
+                      const limitErr: any = new Error(limitMsg)
+                      limitErr.attempts = attempts
+                      throw limitErr
                     }
                     console.warn(`[歌曲播放] 地址探测不可用但换源也没命中，仍返回原地址：${songInfo.name}（${failedName}）`)
                   }

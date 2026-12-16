@@ -19,6 +19,7 @@ export async function resolve(songInfo: any, quality: string, cookie: string): P
       isVip: /\+vip/.test(result.via),
       via: result.via,
       ext: result.ext,
+      backupUrls: result.backupUrls,
     }
   } catch (e: any) {
     return { ok: false, error: e?.message || String(e) }

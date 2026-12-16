@@ -394,6 +394,8 @@ export async function getMusicUrl(source: string, songInfo: any, quality: string
   via?: string
   /** 汽水加密曲随取链下发的 AES 解密密钥（32 位十六进制）；非加密曲为空 */
   key?: string
+  /** 同音轨备用镜像（B站 playurl 的 backupUrl，按 host 去重）；主链被拒时可换一条再探 */
+  backupUrls?: string[]
 }> {
   const id = normalizeExtraSourceId(source)
   if (!id) throw new Error(`额外音源不支持：${source}`)
@@ -414,6 +416,7 @@ export async function getMusicUrl(source: string, songInfo: any, quality: string
     accountUsed: !!cookie,
     via: (result as any).via,
     key: (result as any).key,
+    backupUrls: (result as any).backupUrls,
   }
 }
 

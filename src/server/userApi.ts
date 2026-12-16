@@ -99,7 +99,7 @@ export function isExtraSourceId(source: string): boolean {
  */
 async function resolveViaExtraChannel(
     source: string, songInfo: any, quality: string, clientUsername?: string,
-): Promise<{ url: string; type: string; sourceName: string; via?: string; key?: string } | null> {
+): Promise<{ url: string; type: string; sourceName: string; via?: string; key?: string; backupUrls?: string[] } | null> {
     try {
         const extraSources = require('./extraSources')
         const extra = await extraSources.getMusicUrl(source, songInfo, quality, clientUsername)
@@ -2619,6 +2619,7 @@ export async function callUserApiGetMusicUrl(
                 // 曾在这里被丢弃，导致上层解密分支永远不触发、带钥加密流被当 DRM 拦掉
                 via: acct.via,
                 key: acct.key,
+                backupUrls: acct.backupUrls,
             } as any
         }
     }
@@ -2640,6 +2641,7 @@ export async function callUserApiGetMusicUrl(
                 hasMoreSources: isSourceSupported(source, clientUsername),
                 via: extra.via,
                 key: extra.key,
+                backupUrls: extra.backupUrls,
             } as any
         }
     }
@@ -2921,6 +2923,7 @@ export async function callUserApiGetMusicUrl(
                     // [R76 修复] 同上：透传汽水 CENC 解密密钥与通道名
                     via: acct.via,
                     key: acct.key,
+                    backupUrls: acct.backupUrls,
                 } as any
             }
         }
@@ -2941,6 +2944,7 @@ export async function callUserApiGetMusicUrl(
                     hasMoreSources: false,
                     via: extra.via,
                     key: extra.key,
+                    backupUrls: extra.backupUrls,
                 } as any
             }
         }
@@ -3259,6 +3263,7 @@ export async function callUserApiGetMusicUrl(
                 // [R76 修复] 同上：透传汽水 CENC 解密密钥与通道名
                 via: acct.via,
                 key: acct.key,
+                backupUrls: acct.backupUrls,
             } as any
         }
     }
@@ -3280,6 +3285,7 @@ export async function callUserApiGetMusicUrl(
                 hasMoreSources: false,
                 via: extra.via,
                 key: extra.key,
+                backupUrls: extra.backupUrls,
             } as any
         }
     }

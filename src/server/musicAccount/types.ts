@@ -19,6 +19,8 @@ export interface AccountResolveResult {
   ext?: string
   /** 汽水版权曲 CENC 加密流的解密密钥（32 位十六进制），仅汽水通道有，用于下载时就地解密 */
   key?: string
+  /** 同音轨的备用镜像（B站 playurl 的 backupUrl，按 host 去重）；主链被节点拒时可换一条再探 */
+  backupUrls?: string[]
   /** 失败原因（会展示给管理员，不要包含 Cookie） */
   error?: string
   /**

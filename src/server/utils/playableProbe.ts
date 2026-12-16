@@ -28,6 +28,14 @@ const REDIRECT_STATUS = new Set([301, 302, 303, 307, 308])
 const MAX_REDIRECTS = 3
 /** 明确表示「这条链现在拉不动」的状态码；5xx / 429 视作未知，不判死 */
 const DEFINITE_BAD = new Set([400, 401, 403, 404, 405, 410, 451])
+/**
+ * 临时性拒绝：链接本身没问题，只是这一次被 CDN 节点 / 风控拒了。
+ *  - 567：B站部分 CDN（腾讯 EdgeOne 前置）按节点拦截（与 403 同源的 WAF 拦页）
+ *  - 412：B站接口层风控的 HTTP 状态码
+ * 和 4xx「判死」不同：稍后重取链 / 换节点就能恢复，不能当「曲目不可播」投出去。
+ * 调用方按 reason === 'rate-limited' 识别（isDefinitelyUnplayable 不认它）。
+ */
+const RATE_LIMITED = new Set([412, 567])
 
 /**
  * 探测一个远程音频地址现在能不能拉到数据。
@@ -96,6 +104,10 @@ export function probePlayableUrl(url: string, timeoutMs = 3000): Promise<Playabl
         }
         if (DEFINITE_BAD.has(status)) {
           finish({ ok: false, status, contentType, reason: `http-${status}` })
+          return
+        }
+        if (RATE_LIMITED.has(status)) {
+          finish({ ok: false, status, contentType, reason: 'rate-limited' })
           return
         }
         // 5xx / 429 / 其它：可能是临时抖动，别据此判死

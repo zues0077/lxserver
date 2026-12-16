@@ -353,6 +353,10 @@ interface DashAudio {
   id?: number
   baseUrl?: string
   base_url?: string
+  backupUrl?: string | string[]
+  backup_url?: string | string[]
+  backupUrls?: string[]
+  backup_urls?: string[]
   bandwidth?: number
 }
 
@@ -361,6 +365,12 @@ export interface BilibiliStream {
   quality: string
   via: string
   ext?: string
+  /**
+   * 同一音轨的备用镜像（playurl 的 backupUrl，按 host 去重、排除 url 本身）。
+   * 主链被 CDN 节点拒（403/567）时上层可以换一条再试 —— 社区验证（mygo/listen1）：
+   * 同一次 playurl 返回的多条链有效期一致，换 host 常常能直接 206。
+   */
+  backupUrls?: string[]
 }
 
 /**
@@ -413,21 +423,35 @@ export async function getAudioUrl(songInfo: any, quality: string, cookie = ''): 
   }
 
   const dash = body.data?.dash || {}
-  const candidates: Array<{ tier: AudioTier; url: string }> = []
-  const pushTier = (tierId: number, url: string): void => {
+  const candidates: Array<{ tier: AudioTier; url: string; backups: string[] }> = []
+  const pushTier = (tierId: number, url: string, backups: string[] = []): void => {
     const tier = TIERS.find(t => t.id === tierId)
-    if (tier && url) candidates.push({ tier, url })
+    if (tier && url) candidates.push({ tier, url, backups })
+  }
+  // playurl 的备份镜像字段名随版本不同：backupUrl / backup_url 既可能是字符串也可能是数组，
+  // 另外还有 backupUrls / backup_urls（数组）。逐种取值、只留非空字符串。
+  const backupsOf = (item: DashAudio): string[] => {
+    const raw: string[] = []
+    const pushAny = (v: any) => {
+      if (typeof v === 'string' && v) raw.push(v)
+      else if (Array.isArray(v)) for (const x of v) if (typeof x === 'string' && x) raw.push(x)
+    }
+    pushAny(item?.backupUrl)
+    pushAny(item?.backup_url)
+    pushAny(item?.backupUrls)
+    pushAny(item?.backup_urls)
+    return raw
   }
 
   const flac: DashAudio | undefined = dash.flac?.audio
-  if (flac?.baseUrl || flac?.base_url) pushTier(30251, String(flac.baseUrl || flac.base_url))
+  if (flac?.baseUrl || flac?.base_url) pushTier(30251, String(flac.baseUrl || flac.base_url), backupsOf(flac))
   for (const item of (dash.dolby?.audio || []) as DashAudio[]) {
-    if (item?.baseUrl || item?.base_url) pushTier(30250, String(item.baseUrl || item.base_url))
+    if (item?.baseUrl || item?.base_url) pushTier(30250, String(item.baseUrl || item.base_url), backupsOf(item))
   }
   for (const item of (dash.audio || []) as DashAudio[]) {
     const id = Number(item?.id)
     const url = String(item?.baseUrl || item?.base_url || '')
-    if (url) pushTier(id, url)
+    if (url) pushTier(id, url, backupsOf(item))
   }
 
   if (!candidates.length) {
@@ -435,7 +459,8 @@ export async function getAudioUrl(songInfo: any, quality: string, cookie = ''): 
     const durl: any[] = body.data?.durl || []
     const url = String(durl[0]?.url || '')
     if (!url) throw new Error('B站未返回音频流（可能是互动视频或版权受限）')
-    return { url, quality: '128k', via: 'playurl:durl', ext: extFromUrl(url) || 'mp4' }
+    const durlBackups = backupsOf(durl[0] as DashAudio)
+    return { url, quality: '128k', via: 'playurl:durl', ext: extFromUrl(url) || 'mp4', ...(durlBackups.length ? { backupUrls: durlBackups } : {}) }
   }
 
   const wantRank = QUALITY_RANK[quality] ?? 3
@@ -444,11 +469,26 @@ export async function getAudioUrl(songInfo: any, quality: string, cookie = ''): 
   // 请求档以下没有可用档（例如非会员要 flac）→ 退回该账号能拿到的最高档
   const chosen = exact || candidates[candidates.length - 1]
 
+  // 备用镜像按 host 去重、排除主链自身；最多留 3 条（社区实测：同一次 playurl 的镜像
+  // 有效期一致，主链被拒时换 host 往往就能 206；留太多只会拖慢探测）
+  const seenHosts = new Set<string>()
+  try { seenHosts.add(new URL(chosen.url).hostname.toLowerCase()) } catch { /* 坏 URL：仍按原样返回 */ }
+  const backupUrls: string[] = []
+  for (const b of chosen.backups) {
+    let host = ''
+    try { host = new URL(b).hostname.toLowerCase() } catch { continue }
+    if (!host || seenHosts.has(host)) continue
+    seenHosts.add(host)
+    backupUrls.push(b)
+    if (backupUrls.length >= 3) break
+  }
+
   return {
     url: chosen.url,
     quality: chosen.tier.quality,
     via: `playurl:${chosen.tier.id}(${chosen.tier.label})${vip ? '+vip' : ''}`,
     ext: extFromUrl(chosen.url) || 'm4a',
+    ...(backupUrls.length ? { backupUrls } : {}),
   }
 }
 
@@ -1004,11 +1044,24 @@ async function fetchAudioStream(auid: string, quality: string, cookie: string): 
   const isPreview = Number(body.data?.type) === -1
   // 服务端忽略 quality：B站音频区实际最高 192k，高于此的请求如实降标
   const actualQuality = (QUALITY_RANK[quality] ?? 3) > (QUALITY_RANK['192k'] ?? 3) ? '192k' : quality
+  // web/url 的 cdns 本身就是一个镜像列表：主链用第一条，其余按 host 去重留作备份
+  const seenCdnHosts = new Set<string>()
+  try { seenCdnHosts.add(new URL(cdns[0]).hostname.toLowerCase()) } catch { /* 坏 URL */ }
+  const backupUrls: string[] = []
+  for (const c of cdns.slice(1)) {
+    let host = ''
+    try { host = new URL(c).hostname.toLowerCase() } catch { continue }
+    if (!host || seenCdnHosts.has(host)) continue
+    seenCdnHosts.add(host)
+    backupUrls.push(c)
+    if (backupUrls.length >= 3) break
+  }
   return {
     url: cdns[0],
     quality: actualQuality,
     via: `audio:q${qn}${isPreview ? '(试听)' : ''}`,
     ext: extFromUrl(cdns[0]) || 'm4a',
+    ...(backupUrls.length ? { backupUrls } : {}),
   }
 }
 
