@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert'
-import { buildStreamHeaders, needsBilibiliReferer, forbidsReferer } from '../src/server/utils/streamHeaders'
+import { buildStreamHeaders, needsBilibiliReferer, forbidsReferer, canAdoptRedirectTarget } from '../src/server/utils/streamHeaders'
 
 test('B站直链：带 bilibili Referer', () => {
   const h = buildStreamHeaders('https://upos-sz-mirrorbd.bilivideo.com/upgcxcode/a.m4s')
@@ -30,4 +30,26 @@ test('抖音系（汽水）任何一跳都不带 Referer', () => {
 test('普通 CDN 仍按自身域名给 Referer（保持原行为）', () => {
   const h = buildStreamHeaders('https://music.example.com/a.mp3')
   assert.equal(h.Referer, 'https://music.example.com')
+})
+
+test('B站直链 302 到未登记的第三方边缘：不可拿落地域替换原链（保留原链走 originUrl）', () => {
+  const origin = 'https://upos-sz-mirrorhw.bilivideo.com/upgcxcode/a.m4s'
+  // 未登记的第三方 PCDN 边缘（B站按调度随时换，名单枚举不完）→ 不能替换
+  assert.equal(canAdoptRedirectTarget(origin, 'https://zz12.unknown-pcdn.example/upgcxcode/a.m4s'), false)
+  assert.equal(canAdoptRedirectTarget(origin, 'https://cdn.example.net/upgcxcode/a.m4s'), false)
+  // 已登记的 PCDN 边缘（白名单里带 bilibili Referer）→ 可以替换
+  assert.equal(canAdoptRedirectTarget(origin, 'https://zz12.yirujs.com/upgcxcode/a.m4s'), true)
+  assert.equal(canAdoptRedirectTarget(origin, 'https://txl6.nexitech.cn/upgcxcode/a.m4s'), true)
+  // 同族（还是 bilivideo / smtcdns）可以替换
+  assert.equal(canAdoptRedirectTarget(origin, 'https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/a.m4s'), true)
+  assert.equal(canAdoptRedirectTarget(origin, 'https://ad0e.v.smtcdns.com/upgcxcode/a.m4s'), true)
+  // 非 B站系不受影响（保持原行为）
+  assert.equal(canAdoptRedirectTarget('https://music.example.com/a.mp3', 'https://cdn.example.net/a.mp3'), true)
+})
+
+test('已登记的第三方 PCDN 边缘：仍按 bilibili Referer 回源（不带就 403）', () => {
+  const h = buildStreamHeaders('https://zz12.yirujs.com/upgcxcode/a.m4s')
+  assert.equal(needsBilibiliReferer('https://zz12.yirujs.com/upgcxcode/a.m4s'), true)
+  assert.equal(h.Referer, 'https://www.bilibili.com/')
+  assert.equal(buildStreamHeaders('https://x.edge.mountaintoys.cn:4483/a.m4s').Referer, 'https://www.bilibili.com/')
 })

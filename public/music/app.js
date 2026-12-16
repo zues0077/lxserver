@@ -6915,9 +6915,10 @@ async function applyAutoProxy(url, song) {
         return url;
     }
 
-    // B站系 CDN（含 302 落地域名 *.v.smtcdns.com）必须带 bilibili Referer 才给流，
+    // B站系 CDN（含 302 落地域名 *.v.smtcdns.com，以及第三方 PCDN 边缘 yirujs/nexitech 等，
+    // 见 src/server/utils/streamHeaders.ts 的白名单）必须带 bilibili Referer 才给流，
     // 浏览器 <audio> 发不出自定义 Referer，只能走服务端回源代理；直接播必然 403。
-    if (/(^|\.)(bilivideo\.(com|cn|net)|bilibili\.com|hdslb\.com|smtcdns\.com|szbdyd\.com)$/i.test(safeHostOf(url))) {
+    if (/(^|\.)(bilivideo\.(com|cn|net)|bilibili\.com|hdslb\.com|smtcdns\.(com|net)|szbdyd\.com|yirujs\.com|nexitech\.cn|mountaintoys\.cn|solseed\.cn|nexusedgeio\.com|ahdohpiechei\.com|bvmlt\.top)$/i.test(safeHostOf(url))) {
         const filename = `${song.singer} - ${song.name}.mp3`;
         console.log(`[Proxy] B站防盗链，强制走服务端回源代理: ${song.name}`);
         return `/api/music/download?url=${encodeURIComponent(url)}&filename=${encodeURIComponent(filename)}&inline=1`;

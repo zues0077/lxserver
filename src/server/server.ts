@@ -18,7 +18,7 @@ import { getUserSpace, releaseUserSpace, getUserName, getServerId, getUserDirnam
 import { parseDislikeRules, splitSingers } from '@/modules/dislike/match'
 import { encodeAlbumRule } from '@/modules/dislike/utils'
 import { normalizeText } from '@/server/utils/songVersion'
-import { buildStreamHeaders, needsBilibiliReferer, forbidsReferer } from './utils/streamHeaders'
+import { buildStreamHeaders, needsBilibiliReferer, forbidsReferer, canAdoptRedirectTarget } from './utils/streamHeaders'
 import { probePlayableUrl } from './utils/playableProbe'
 import { isEncryptedRemoteStream } from './utils/streamEncryption'
 import { probeRemoteStream, parseIntervalSeconds } from './remoteStreamGate'
@@ -11394,6 +11394,13 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                         let nextUrl = resp.headers.location
                         if (!nextUrl.startsWith('http')) {
                           try { nextUrl = new URL(nextUrl, u).href } catch (e) { }
+                        }
+                        // B站直链 302 到第三方 PCDN 边缘（yirujs.com / nexitech.cn / mountaintoys.cn 等）时
+                        // 落地域仍只认 bilibili Referer：换成落地域后下游按落地域名生成 Referer → 403 →
+                        // 被误判成「不可播」。跨出原 Referer 归属域就不替换，保留原链让下游逐跳跟随。
+                        if (!canAdoptRedirectTarget(originUrl, nextUrl)) {
+                          console.log(`[歌曲播放] 重定向跳出租户域（${u.substring(0, 60)} → ${nextUrl.substring(0, 60)}），保留原始链接`)
+                          return originUrl
                         }
                         // console.log(`[歌曲播放] 解析重定向 [${resp.statusCode}]: ${u.substring(0, 50)}... -> ${nextUrl.substring(0, 50)}...`)
                         return checkRedirect(nextUrl, depth + 1, originUrl)
