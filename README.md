@@ -35,7 +35,7 @@
 
 ---
 
-**lxserver** 把一个单纯的数据同步中转站，扩展成了开箱即用的私人云音乐平台：内置功能完整的 **Web 播放器**、面向多用户的 **同步与权限体系**，以及围绕 **自定义音源** 的稳定性治理（脚本自检护栏 + 平台可用性巡检）。无需额外客户端，浏览器打开即可听歌、管理歌单、连接 Subsonic 客户端。
+**lxserver** 把一个单纯的数据同步中转站，扩展成了开箱即用的私人云音乐平台：内置功能完整的 **Web 播放器**、面向多用户的 **同步与权限体系**、**有声书**与 **Audius（au）** 内置平台，以及围绕 **自定义音源** 的稳定性治理（脚本自检护栏 + 平台可用性巡检）。无需额外客户端，浏览器打开即可听歌、听书、管理歌单、连接 Subsonic 客户端。
 
 > 本项目基于 [xcq0607/lxserver](https://github.com/xcq0607/lxserver) 二次开发，其上游为 [lyswhut/lx-music-sync-server](https://github.com/lyswhut/lx-music-sync-server)。感谢原作者的工作，本项目以 Apache-2.0 协议继续开源。
 
@@ -65,6 +65,9 @@
 - [**fnOS 部署实战（分步教程）**](docs/guide/deploy-fnOS.md) — 飞牛私有云分步图文：镜像源 `ghcr.nju.edu.cn`、四挂载、用 `/health` 验证、内置反代做 HTTPS，附 trim-cli 命令行与 errno 速查
 - [**数据备份与迁移**](docs/guide/backup-migration.md) — 卷结构树、各文件作用（config.js / users / states.json / sources.json / music-accounts.json）、WebDAV 增量备份与换机迁移步骤
 - [**常见问题与排错（FAQ）**](docs/guide/faq.md) — 汽水扫码「没变化」、签名器怎么用、弹窗关不掉、cache/music 区别、容量清理误删歌、cover_cache 挂载、音质实测值、小爱投播、镜像版本对不上等高频踩坑
+- [**Audius（au）音源平台**](docs/guide/au-platform.md) — 第 9 个内置平台：匿名公开 API、榜单 `au_week`/`au_month`/`au_all`、歌单推荐/搜索/详情，无歌词无专辑的能力边界与实测记录
+- [**有声书首页融合 + Ting Reader 多账号**](docs/guide/tingreader-fusion-home.md) — 「网络有声书」与「我的书库 · Ting Reader」两个大区、`sourceLabel` 来源角标、多 NAS 遍历与地址回退、`nasId@baseUrl` token 缓存键、验证记录
+- [**Ting Reader 对接测试**](docs/guide/tingreader-integration-test.md) — 有声书网关接入 lxserver 的集成测试记录
 
 ---
 
@@ -203,6 +206,24 @@
 
 > 客户端版本**不需要跟着改代码**：签名器把识别到的版本经 `GET /config` 上报，lxserver **1.5.36+** 直接采用它拼 UA；客户端大版本升级后只需替换 `bdms.node` 并重启签名器。完整步骤与排错见 [FAQ 第二节](docs/guide/faq.md)。
 
+### 11. 有声书（Ting Reader 对接 + 融合书墙）
+
+后台/播放器内置有声书模块，后端适配器在 `src/server/audiobook/`（`index.ts`、`tingreader.ts`、`audiobookProgress.ts`、`tingreaderAccounts.ts`），前端在 `public/music/js/audiobook_manager.js`、`audiobook_player.js`，进度接口 `src/server/audiobookProgress.ts`。
+
+- **网络有声书**：内置在线有声书源（酷我 / 网易云 / B站 等）与自建 Ting Reader 网关（`zues-ting`，`search/chapters/audio` 三接口）统一成一套搜索/章节/播放/进度。
+- **首页融合书墙（两个独立大区）**：「有声书 → 全部」视图把来源分成两个大区——**网络有声书**（各平台融在一起交错混排，角标为平台名）与**我的书库 · Ting Reader**（所有 NAS 账号融在一起交错混排，角标为 NAS 名）。顶部来源下拉保留各单源选项并新增「全部」（默认）；「全部」视图下搜索会提示先选具体来源。
+- **多 NAS 账号**：Ting Reader 可配多台 NAS（`src/server/tingreaderAccounts.ts`），推荐按全部 NAS 遍历、去重合并；单本 `book.id` 为 `${nasId}:${bookId}`，详情/播放/续播都靠它认路。
+- **地址回退与 token 缓存**：adapter 按访问者内外网选主地址，失败自动换另一个地址重试（10 秒超时快速失败）；token 缓存键为 `nasId@baseUrl`（内外网地址 JWT 密钥不同，不能串用）。
+- 实现与验证记录见 [docs/guide/tingreader-fusion-home.md](docs/guide/tingreader-fusion-home.md)、[docs/guide/tingreader-integration-test.md](docs/guide/tingreader-integration-test.md)。
+
+### 12. Audius（au）内置平台（新增）
+
+第 9 个内置音源平台，`src/server/extraSources/audius.ts`，与 B站 同级：直连 Audius 公开 REST API（`https://api.audius.co/v1`，匿名带 `app_name=LxSource`），无需账号或 API key。
+
+- **能力**：搜索（`/v1/tracks/search`）、取播放链接（`/v1/tracks/{id}` 校验 `is_streamable`、`/stream` 跟随 302 到 CDN）、封面、歌手搜索/详情/热门曲目、歌单（推荐/搜索/详情）、榜单（`week`/`month`/`allTime`，bangid 为 `au_week`/`au_month`/`au_all`）。
+- **边界**：无歌词接口（优雅降级）、无独立专辑；不接账号（网页登录是钱包签名、cookie 无登录态），按公开 API 匿名可读。
+- **实测**：`test/au.test.ts`、`test/aggregateEightSource.test.ts` 单测纯函数不触网；连通性 `api.audius.co` 匿名搜索 200、`/stream` 302→206 `audio/mpeg`。详见 [docs/guide/au-platform.md](docs/guide/au-platform.md)。
+
 ## 🧩 相对上游的主要增强
 
 | 方向 | 内容 |
@@ -215,6 +236,8 @@
 | **平台账号与汽水签名器** | 网易 / QQ / 微信 / 酷狗 / 汽水 / B站 独立账号视图，扫码或填 Cookie 登录取链（汽水无网页登录，只能取 PC 客户端 Cookie），可按用户白名单控制可用范围；汽水整曲 / 无损由独立签名器提供（Windows 端 `tools/qishui-signer/` 或 NAS 上的 [Wine 容器镜像](https://github.com/zues0077/lxserver-soda-signer)），客户端版本由签名器自动上报、服务端跟随 |
 | **音源热重载优化** | 单文件变动只增量重载该音源，不再全量重载整个空间 |
 | **观测能力** | `/health` 暴露护栏与巡检状态，`?probeDetail=1` 查看逐平台失败明细；破坏性动作写入 `probe-audit.log` |
+| **有声书与 Ting Reader 融合** | 内置有声书模块（网络有声书 + 自建 Ting Reader 网关）；首页「全部」分网络有声书 / 我的书库两大区，带来源角标；多 NAS 遍历与地址回退、`nasId@baseUrl` token 缓存；进度同步 |
+| **Audius（`au`）平台** | 第 9 个内置平台，匿名直连公开 API：搜索/取链/歌手/歌单，榜单 `au_week`/`au_month`/`au_all`；无歌词无专辑 |
 
 ## 🐳 Docker 部署
 
