@@ -97,7 +97,9 @@ function normalizeAudiobook(raw: any, source: AudiobookSource): Audiobook {
     title: cleanText(raw.title ?? raw.name ?? ''),
     author: cleanText(raw.author ?? raw.artistName ?? raw.singer ?? ''),
     cover: String(raw.cover ?? raw.picUrl ?? raw.img ?? ''),
-    chaptersCount: Number(raw.chaptersCount ?? raw.size ?? raw.total ?? 0) || 0,
+    // `songCount` 是 B站合集/多P 卡片带的集数字段（bilibili.ts 的 searchAlbums/getArtistAlbums），
+    // 漏了它 bili 的卡片恒显示 0 集（kw 走 size、网关走 chaptersCount、wy 走 total）。
+    chaptersCount: Number(raw.chaptersCount ?? raw.size ?? raw.songCount ?? raw.total ?? 0) || 0,
     source,
     description: raw.description ? String(raw.description) : undefined,
   }
@@ -136,9 +138,18 @@ async function detailKw(bookId: string, page: number): Promise<AudiobookDetail> 
 // ---------------- bili B站 ----------------
 async function searchBili(keyword: string, page: number): Promise<{ list: Audiobook[]; total: number; allPage: number }> {
   const data = await bili.searchAlbums(keyword, page, 20)
+  const rawList: any[] = data.list || []
+  // 只留「真合集」：`meta.collection === true` 的才是 B站 的合集(season)/系列/多P 视频，
+  // 点进去是这本书的章节；`bili-kw|` 是「拿关键词搜视频」包装出来的假专辑，
+  // 点进去是一堆无关视频（每个视频当一集）——在有声书栏目里是误导，直接滤掉。
+  // 搜不到真合集时宁可是空列表（前端有"暂无结果"），也不拿视频列表冒充一本书。
+  const real = rawList.filter((it: any) => it?.meta?.collection === true)
+  if (rawList.length && !real.length) {
+    console.log(`[有声书] B站「${keyword}」只解析到虚拟专辑 bili-kw|，有声书栏目已过滤（点进去是视频列表，不是书）`)
+  }
   return {
-    list: (data.list || []).map((it: any) => normalizeAudiobook(it, 'bili')),
-    total: Number(data.total) || 0,
+    list: real.map((it: any) => normalizeAudiobook(it, 'bili')),
+    total: real.length,
     allPage: Number(data.allPage) || 1,
   }
 }
@@ -355,7 +366,10 @@ async function detailGateway(source: string, bookId: string, page: number): Prom
 // 每个源用少量高热词各取前几本，拼成「进页即有」的推荐位；带内存缓存避免频繁打上游。
 const RECOMMEND_KEYWORDS: Record<string, string[]> = {
   kw: ['有声小说', '评书', '盗墓笔记', '三体'],
-  bili: ['有声书', '广播剧', '小说'],
+  // bili 每次搜索都会实打一次上游 search 接口（WBI 签名 + ≥1.8s 串行间隔，见 bilibili.ts），
+  // 而 B站 对一个关键词的合集解析本身还要探最多 20 次 wbi/view；3 个词并发 = 3 倍风控暴露，
+  // 实测 3 词齐发时整页经常空。降到 1 个高热词，且推荐结果 5 分钟内存缓存 + 专辑搜索自带缓存，足够。
+  bili: ['单田芳 评书'],
   wy: ['有声书', '评书', '小说'],
   tingreader: ['有声', '小说', '评书'],
   gateway: ['评书', '有声小说', '单田芳'],

@@ -162,25 +162,94 @@ export function isBilibiliId(id: string): boolean {
   return /^BV[0-9A-Za-z]{8,}$/.test(String(id || '').trim())
 }
 
-/** 搜索歌曲（视频）。不需要 Cookie，匿名即可。 */
+// ---- 搜索接口：WBI 签名 + 同出口限速 + 风控熔断 ----
+//
+// 实测（2026-12-16，本机直连）：`/x/web-interface/search/type` 免签也能 200，
+// 但**无间隔连打几次就会吃 412**（返回 HTML 风控页），老实现的报错文案里写着「匿名指纹获取失败」，
+// 其实真正的原因是连发 —— 有声书推荐一次要打好几个关键词，3 个词并发直打就整页空。
+// 所以这里三管齐下：
+//   1) 改走 WBI 签名的 `/x/web-interface/wbi/search/type`（与 wbi/view 共用同一份 mixin key，1 小时缓存）；
+//      实测同一个词 wbi 版 200/code=0，results=20，与免签版结果一致。
+//   2) 所有搜索请求在模块级**串行排队**，相邻两次至少间隔 SEARCH_MIN_INTERVAL_MS（1.8s）。
+//   3) 连续 2 次 412 / -799（请求过于频繁）/ -352（风控校验失败）就熔断 SEARCH_COOLDOWN_MS，
+//      期间直接抛错、不再碰上游（参照投稿接口 arc 熔断，见 arcBlockedUntil）。
+
+const WBI_SEARCH_API = 'https://api.bilibili.com/x/web-interface/wbi/search/type'
+/** 同出口两次搜索请求的最小间隔（毫秒） */
+const SEARCH_MIN_INTERVAL_MS = 1800
+/** 连续风控失败后的冷却时长 */
+const SEARCH_COOLDOWN_MS = 5 * 60 * 1000
+
+let searchQueue: Promise<void> = Promise.resolve()
+let searchLastAt = 0
+let searchFailStreak = 0
+let searchBlockedUntil = 0
+
+/** 排队拿一个「可以发请求」的时隙：串行 + 与上一次至少间隔 SEARCH_MIN_INTERVAL_MS */
+async function takeSearchSlot(): Promise<void> {
+  const prev = searchQueue
+  let release!: () => void
+  searchQueue = new Promise<void>(resolve => { release = resolve })
+  await prev
+  try {
+    const wait = SEARCH_MIN_INTERVAL_MS - (Date.now() - searchLastAt)
+    if (wait > 0) await new Promise<void>(resolve => { setTimeout(resolve, wait) })
+    searchLastAt = Date.now()
+  } finally {
+    release()
+  }
+}
+
+/** 搜索接口还剩多少毫秒冷却（0 = 可用） */
+export function searchCooldownLeftMs(): number {
+  return Math.max(0, searchBlockedUntil - Date.now())
+}
+
+/**
+ * 打一次 search 接口：WBI 签名 + 限速 + 熔断。
+ * `search_type=video` 拿歌曲/视频，`bili_user` 拿 UP 主 —— 同一个端点。
+ * 412 / -799 / -352 时抛错并累计失败次数，连续 2 次进入冷却。
+ */
+async function searchTypeRequest(params: Record<string, string | number>): Promise<{ statusCode: number; body: any }> {
+  const left = searchCooldownLeftMs()
+  if (left > 0) {
+    throw new Error(`B站搜索接口处于风控冷却中（连续失败熔断），约 ${Math.ceil(left / 60000)} 分钟后自动恢复`)
+  }
+  const mixin = await wbiMixinKey('').catch(() => '')
+  const query = mixin
+    ? wbiSign(params, mixin)
+    : new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)])).toString()
+  const url = `${mixin ? WBI_SEARCH_API : SEARCH_API}?${query}`
+  await takeSearchSlot()
+  const resp = await request<any>(url, { headers: await headersWithCookie(''), timeout: 15000 })
+  if (resp.statusCode === 412) {
+    searchFailStreak += 1
+    if (searchFailStreak >= 2) searchBlockedUntil = Date.now() + SEARCH_COOLDOWN_MS
+    throw new Error('B站搜索被风控拦截（HTTP 412）：匿名指纹获取失败或 IP 被限，请稍后重试或配置服务器代理')
+  }
+  const code = Number(resp.body?.code)
+  // -799 请求过于频繁 / -352、-412 风控：再打只会更糟，累计到 2 次就熔断
+  if (code === -799 || code === -352 || code === -412) {
+    searchFailStreak += 1
+    if (searchFailStreak >= 2) searchBlockedUntil = Date.now() + SEARCH_COOLDOWN_MS
+  } else if (code === 0) {
+    searchFailStreak = 0
+  }
+  return resp
+}
+
+/** 搜索歌曲（视频）。WBI 签名 + 限速，匿名即可。 */
 export async function searchSongs(keyword: string, page = 1, pageSize = 20): Promise<{
   list: any[]
   total: number
   allPage: number
 }> {
-  const params = new URLSearchParams({
+  const resp = await searchTypeRequest({
     search_type: 'video',
     keyword,
-    page: String(page),
-    page_size: String(pageSize),
+    page,
+    page_size: pageSize,
   })
-  const resp = await request<any>(`${SEARCH_API}?${params.toString()}`, {
-    headers: await headersWithCookie(''),
-    timeout: 15000,
-  })
-  if (resp.statusCode === 412) {
-    throw new Error('B站搜索被风控拦截（HTTP 412）：匿名指纹获取失败或 IP 被限，请稍后重试或配置服务器代理')
-  }
   const body: any = resp.body || {}
   if (Number(body.code) !== 0) {
     throw new Error(`B站搜索失败（code=${body.code ?? '-'}，${body.message || '无返回'}）`)
@@ -1122,6 +1191,25 @@ export function albumMatchScore(keyword: string, albumName: string): number {
   return best
 }
 
+/**
+ * 标题 vs 关键词的匹配分（用于「视频标题直接当书名」的多P/虚拟专辑通道）。
+ *
+ * `albumMatchScore` 是给「合集名」比 keyword 用的：合集名通常比关键词长很多，
+ * 所以有长度惩罚。而多P 视频的标题就是书名本身（「【400回全本】长篇评书《白眉大侠》，单田芳播讲」），
+ * 用户搜「单田芳 评书」这种两段词时整串比只有 0.24 —— 其实标题里两个词都在，应该算命中。
+ * 所以这里：整串分 与「按空格/标点拆词后各词分的最小值」取大者。
+ */
+export function titleAlbumScore(keyword: string, title: string): number {
+  const whole = albumMatchScore(keyword, title)
+  const parts = String(keyword || '')
+    .split(/[\s　,，、;；|丨/\\]+/)
+    .map(s => s.trim())
+    .filter(s => s.length >= 2)
+  if (parts.length < 2) return whole
+  const each = parts.map(part => albumMatchScore(part, title))
+  return Math.max(whole, Math.min(...each))
+}
+
 /** 挑最贴近关键词的一条；同分保留靠前的（B站综合排序本身就是从相关到不相关） */
 export function pickClosestVideo<T extends { name?: string }>(hits: T[], keyword: string): { item: T | null, score: number } {
   let item: T | null = null
@@ -1332,9 +1420,13 @@ async function listCollectionArchives(
   pageSize = 50,
   uname = '',
 ): Promise<{ list: any[]; total: number }> {
+  // 系列(`x/series/archives`)默认按投稿时间倒序（sort=desc → 最新在前），
+  // 实测同一系列 sort=asc 就是「最早在前」。有声书/歌单章节要的是第 1 集在前，
+  // 所以统一取 asc，和合集(pagelist/手动序多为正序)保持同一方向 ——
+  // 前端 audiobook_manager.js 因此把 bili 当成「原生升序」，不再整体 reverse。
   const url = kind === 'season'
     ? `${SEASON_ARCHIVES_API}?mid=${encodeURIComponent(mid)}&season_id=${encodeURIComponent(cid)}&page_num=${pageNum}&page_size=${pageSize}`
-    : `${SERIES_ARCHIVES_API}?mid=${encodeURIComponent(mid)}&series_id=${encodeURIComponent(cid)}&only_normal=true&sort=desc&pn=${pageNum}&ps=${pageSize}`
+    : `${SERIES_ARCHIVES_API}?mid=${encodeURIComponent(mid)}&series_id=${encodeURIComponent(cid)}&only_normal=true&sort=asc&pn=${pageNum}&ps=${pageSize}`
   const resp = await request<any>(url, { headers: await headersWithCookie(''), timeout: 12000 })
   const body: any = resp.body || {}
   if (Number(body.code) !== 0) return { list: [], total: 0 }
@@ -1392,19 +1484,12 @@ export async function searchUsers(keyword: string, page = 1, pageSize = 20): Pro
   total: number
   allPage: number
 }> {
-  const params = new URLSearchParams({
+  const resp = await searchTypeRequest({
     search_type: 'bili_user',
     keyword,
-    page: String(page),
-    page_size: String(pageSize),
+    page,
+    page_size: pageSize,
   })
-  const resp = await request<any>(`${SEARCH_API}?${params.toString()}`, {
-    headers: await headersWithCookie(''),
-    timeout: 15000,
-  })
-  if (resp.statusCode === 412) {
-    throw new Error('B站 UP 主搜索被风控拦截（HTTP 412）：请稍后重试或配置服务器代理')
-  }
   const body: any = resp.body || {}
   if (Number(body.code) !== 0) {
     throw new Error(`B站 UP 主搜索失败（code=${body.code ?? '-'}，${body.message || '无返回'}）`)
@@ -1623,6 +1708,22 @@ export async function getAlbumSongs(id: string): Promise<{
   artistId?: string
   picUrl?: string
 }> {
+  const mpBvid = parseBiliMpId(id)
+  if (mpBvid) {
+    // 多P 视频当合集（`bili-mp|<bvid>`）：有声书栏目搜到的「一本书」多数就是一条 N 百 P 的视频。
+    // 复用歌单侧同一份 getMultipartPlaylistDetail（pagelist 拿全部分P + wbi/view 补 UP 名/封面），
+    // 再把 {info} 的 name/img/author 映射到 detailBili 读的 name/picUrl/singer。
+    const d = await getMultipartPlaylistDetail(mpBvid)
+    return {
+      source: 'bili',
+      list: d.list || [],
+      total: Number(d.total) || (d.list || []).length,
+      name: String(d.info?.name || ''),
+      singer: String(d.info?.author || ''),
+      artistId: String(d.list?.[0]?.meta?.mid || ''),
+      picUrl: String(d.info?.picUrl || d.info?.img || ''),
+    }
+  }
   const parsed = parseBiliVideoId(id)
   if (parsed) {
     // 合集/系列的稿件不一定带作者名，用 UP 名片补上，否则专辑页会显示「未知歌手」
@@ -1854,18 +1955,90 @@ export async function searchAlbums(keyword: string, page = 1, _pageSize = 20): P
     return { found, ups: candidates.length, colsOk }
   }
 
-  let attempt = await collectFromHits(hits, deadline)
+  // ---- 2.5) 多P 合集（有声书的主力形态）----
+  //
+  // 有声书在 B站上几乎都是「一条视频 N 个分P」（实测搜「单田芳 评书」前 9 条里 8 条是多P：
+  // 60P / 100P / 150P / 180P / 200P），而上面的 UP 合集通道只看 seasons/series ——
+  // 这些 UP（如 39970344 进球狂人）根本没有建合集，于是整页 0 命中，
+  // 一路回落到 `bili-kw|` 假专辑（点进去是关键词视频列表，不是一本书）。
+  // 这里补一条通道：对搜索命中的视频做 wbi/view 探测，`pages.length > 1` 的
+  // 直接产出 `bili-mp|<bvid>` 真合集卡片（getAlbumSongs 已认这个前缀）。
+  // 探测并发/条数沿用歌单侧常量（PL_VIEW_CONCURRENCY=5），最多探前 12 条（实测前 10 条里
+  // 已有 8~9 条命中多P，再多探只是徒增风控暴露），
+  // 卡片按「标题与关键词的匹配分」排序，过不了 ALBUM_MATCH_MIN 的一律丢掉，
+  // 免得把整页不相关的多P 视频也塞进「书」的搜索结果。
+  const MP_PROBE_LIMIT = 12
+  async function collectMultipart(runHits: any[], runDeadline: number): Promise<AlbumHit[]> {
+    const mixin = await wbiMixinKey('').catch(() => '')
+    if (!mixin) return []
+    const targets = runHits
+      .filter((h: any) => /^BV[0-9A-Za-z]{8,}$/.test(String(h?.id || '')))
+      .slice(0, MP_PROBE_LIMIT)
+    if (!targets.length) return []
+    const views = new Map<string, any | null>()
+    await runWithConcurrency(targets, PL_VIEW_CONCURRENCY, async (hit: any) => {
+      if (Date.now() > runDeadline) return
+      const view = await fetchWbiViewOnce(String(hit.id), mixin)
+      if (view) views.set(String(hit.id), view)
+    })
+    const out: AlbumHit[] = []
+    for (const hit of targets) {
+      const view = views.get(String(hit.id))
+      if (!view) continue
+      // 已经是合集(ugc_season)的由 season 通道负责，这里只收真多P
+      if (view.ugc_season && view.ugc_season.id) continue
+      const pages: any[] = Array.isArray(view.pages) ? view.pages : []
+      if (pages.length <= 1) continue
+      const card = multipartToPlaylistCard(view, hit)
+      if (!card) continue
+      const score = titleAlbumScore(kw, String(card.name || ''))
+      if (score < ALBUM_MATCH_MIN) continue
+      out.push({
+        score,
+        album: {
+          source: 'bili',
+          id: card.id,
+          name: card.name,
+          picUrl: normalizeCover(String(card.img || '')),
+          singer: card.author,
+          artistName: card.author,
+          artistId: String(card.meta?.mid || ''),
+          // 分P 数 = 这本书的集数 → normalizeAudiobook 会读成 chaptersCount
+          songCount: Number(card.total) || pages.length,
+          publishTime: '',
+          // 真合集：点进去是这本书的分P 章节。`collection: true` 让调用方能把
+          // 它和「关键词虚拟专辑(bili-kw|)` 区分开（有声书栏目只收真合集）
+          meta: { ...card.meta, collection: true, matchScore: Number(score.toFixed(3)) },
+        },
+      })
+    }
+    // 卡片按分数降序（同分保持 B站 综合排序，因为 out 是按 targets 顺序 push 的）
+    out.sort((a, b) => b.score - a.score)
+    return out
+  }
+
+  // 一条通道跑完（UP 合集 → 多P）：多P 探测只在 UP 合集一无所获时才做，
+  // 正常「音乐合集」的关键词不该白白多打 20 次 wbi/view（B站 风控很敏感）。
+  const runChannels = async (runHits: any[], runDeadline: number): Promise<{ found: AlbumHit[]; ups: number; colsOk: number; via: 'collection' | 'multipart' | '' }> => {
+    const cols = await collectFromHits(runHits, runDeadline)
+    if (cols.found.length) return { ...cols, via: 'collection' }
+    const mp = await collectMultipart(runHits, runDeadline).catch(() => [] as AlbumHit[])
+    return { ...cols, found: mp, via: mp.length ? 'multipart' : '' }
+  }
+
+  let attempt = await runChannels(hits, deadline)
   let retried = false
-  // 一次没命中且预算还够 → 重搜一次再解析（B站搜索召回抖动，重搜通常能换一批候选 UP）
+  // 一条都没命中且预算还够 → 重搜一次再解析（B站搜索召回抖动，重搜通常能换一批候选）
   if (!attempt.found.length && shouldRetryAlbumResolve(attempt.found.length, deadline - Date.now())) {
     retried = true
     await new Promise<void>(resolve => { setTimeout(resolve, 400) })
     const again = await searchSongs(kw, 1, 50).catch(() => null)
     const againHits = again?.list || []
     if (againHits.length) {
-      const second = await collectFromHits(againHits, Math.max(deadline, Date.now() + 3000))
-      if (second.found.length) attempt = second
-      else attempt = { found: [], ups: second.ups, colsOk: Math.max(attempt.colsOk, second.colsOk) }
+      const second = await runChannels(againHits, Math.max(deadline, Date.now() + 3000))
+      attempt = second.found.length
+        ? second
+        : { found: [], ups: second.ups, colsOk: Math.max(attempt.colsOk, second.colsOk), via: '' }
     }
   }
   const found = attempt.found
@@ -1875,7 +2048,7 @@ export async function searchAlbums(keyword: string, page = 1, _pageSize = 20): P
     const list = found.slice(0, ALBUM_RESULT_LIMIT).map(h => h.album)
     const result = { list, total: list.length, allPage: 1 }
     putAlbumCache(kw, result)
-    console.log(`[B站] 专辑搜索「${raw}」→ 清洗「${kw}」，命中 ${list.length} 个合集/系列${retried ? '（重试一次后）' : ''}`)
+    console.log(`[B站] 专辑搜索「${raw}」→ 清洗「${kw}」，命中 ${list.length} 个${attempt.via === 'multipart' ? '多P 视频合集' : '合集/系列'}${retried ? '（重试一次后）' : ''}`)
     return result
   }
 
@@ -1967,15 +2140,11 @@ async function fetchAid(bvid: string, cookie: string, title = ''): Promise<numbe
   const keyword = String(title || '').trim()
   if (keyword) {
     try {
-      const params = new URLSearchParams({
+      const resp = await searchTypeRequest({
         search_type: 'video',
         keyword: keyword.slice(0, 40),
-        page: '1',
-        page_size: '20',
-      })
-      const resp = await request<any>(`${SEARCH_API}?${params.toString()}`, {
-        headers: await headersWithCookie(''),
-        timeout: 12000,
+        page: 1,
+        page_size: 20,
       })
       const list: any[] = Array.isArray((resp?.body as any)?.data?.result) ? (resp.body as any).data.result : []
       const hit = list.find((it: any) => String(it?.bvid || '') === bvid)

@@ -538,12 +538,17 @@
 
     function orderedIndices() {
         const idx = state.chapters.map((_, i) => i)
-        // kw/bili 上游原生「最新在前」倒序；wy / tingreader / gateway 原生升序（最早在前）。
+        // kw 上游原生「最新在前」倒序；bili / wy / tingreader / gateway 原生升序（最早在前）。
+        // bili 实测（2026-12-16）：
+        //   多P  video  → player/pagelist 的 page 字段 1,2,3…（正序）
+        //   合集 season → seasons_archives_list 按合集内手动序（多为正序）
+        //   系列 series → x/series/archives 已改 sort=asc（最早在前）
+        // 所以以前把 bili 归到「上游倒序」是错的：asc 时会 reverse 成「最后一集在前」。
         // 统一规则：asc=第一集在前，desc=最新在前。
         const ascending = state.chapterOrder === 'asc'
         const src = state.source
-        // 数组当前排列：wy/tingreader/gateway 是升序，kw/bili 是降序；要让展示顺序 == 目标顺序，必要时整体反转
-        const needsReverse = (isGatewaySrc(src) || src === 'wy' || src === 'tingreader') ? !ascending : ascending
+        // 数组当前排列：bili/wy/tingreader/gateway 是升序，kw 是降序；要让展示顺序 == 目标顺序，必要时整体反转
+        const needsReverse = (isGatewaySrc(src) || src === 'bili' || src === 'wy' || src === 'tingreader') ? !ascending : ascending
         return needsReverse ? idx.reverse() : idx
     }
 
