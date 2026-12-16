@@ -377,6 +377,12 @@ const RECOMMEND_KEYWORDS: Record<string, string[]> = {
   gateway: ['评书', '有声小说', '单田芳'],
 }
 const recommendCache = new Map<string, { at: number; list: Audiobook[] }>()
+// 同源推荐并发合并：启动预热（scheduleAudiobookWarmOnStartup）和用户首次进页可能同时到，
+// 各算一轮就会把同一批关键词打两遍
+const recommendInflight = new Map<string, Promise<Audiobook[]>>()
+// 网关子源推荐关键词之间的间隔：每个词 = 一次网关 /search = 一次上游插件请求，
+// 而番茄这类上游同刻 ≥2 并发就整批回空响应（2026-12-16 实测）→ 必须串行 + 留间隔
+const GATEWAY_RECOMMEND_GAP_MS = 400
 // 推荐是「进页即有」的展示位，内容本身几分钟内不会变；TTL 太短会让「每次进有声书都重新打一轮上游」
 // （bili 那条最慢：1.8s 串行搜索 + 20 次 wbi/view 探测，实测 1.2~5.7s）。放宽到 30 分钟。
 const RECOMMEND_TTL = 30 * 60 * 1000
@@ -413,21 +419,39 @@ export async function getRecommendBooks(source: string, req?: any): Promise<Audi
   if (cached && Date.now() - cached.at < RECOMMEND_TTL) return cached.list
   // 网关子源（gateway:fanqie 等）：用插件自己的展示名做标签
   if (isGatewaySource(source)) {
-    const { plugin, name } = await resolveGatewaySource(source)
-    const gk = `gateway:${plugin}`
-    const keywords = RECOMMEND_KEYWORDS[gk] || ['评书', '有声小说', '单田芳']
-    const results = await Promise.all(keywords.map((kw) => searchGateway(source, kw, 1).catch(() => ({ list: [] as Audiobook[], total: 0, allPage: 1 }))))
-    const seen = new Set<string>()
-    const list: Audiobook[] = []
-    for (const r of results) {
-      for (const b of r.list.slice(0, 6)) {
-        if (seen.has(b.id)) continue
-        seen.add(b.id)
-        list.push({ ...b, sourceLabel: b.sourceLabel || name })
+    const running = recommendInflight.get(source)
+    if (running) return running
+    const task = (async () => {
+      const { plugin, name } = await resolveGatewaySource(source)
+      const gk = `gateway:${plugin}`
+      const keywords = RECOMMEND_KEYWORDS[gk] || ['评书', '有声小说', '单田芳']
+      // 串行 + 间隔：一次并发 3 个关键词 = 同时 3 条网关 /search，上游插件要串行排队，
+      // 番茄还会整批回空（同刻 ≥2 并发）；串行后单次进页/预热只占一条链，失败也各自独立
+      const results: { list: Audiobook[] }[] = []
+      for (let i = 0; i < keywords.length; i++) {
+        if (i > 0) await new Promise((r) => setTimeout(r, GATEWAY_RECOMMEND_GAP_MS))
+        try {
+          results.push(await searchGateway(source, keywords[i], 1))
+        } catch {
+          results.push({ list: [] as Audiobook[] })
+        }
       }
-    }
-    recommendCache.set(source, { at: Date.now(), list })
-    return list
+      const seen = new Set<string>()
+      const list: Audiobook[] = []
+      for (const r of results) {
+        for (const b of r.list.slice(0, 6)) {
+          if (seen.has(b.id)) continue
+          seen.add(b.id)
+          list.push({ ...b, sourceLabel: b.sourceLabel || name })
+        }
+      }
+      // 一条都没拿到（全部失败/上游限流回空）时不写缓存：否则一次抖动会把推荐位空着锁 30 分钟，
+      // 与详情缓存「只缓成功」的口径一致；拿到部分结果仍照常缓存（30 分钟内不再打上游）
+      if (list.length > 0) recommendCache.set(source, { at: Date.now(), list })
+      return list
+    })().finally(() => { recommendInflight.delete(source) })
+    recommendInflight.set(source, task)
+    return task
   }
   const keywords = RECOMMEND_KEYWORDS[source] || []
   const perKeyword = 6

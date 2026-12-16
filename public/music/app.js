@@ -7383,6 +7383,13 @@ function getNextIndex() {
     return nextIndex;
 }
 
+// 网关（zues-ting）章节标记：番茄这类上游对并发极敏感，预读这类「提前一步」的请求不能当普通歌连发
+function isGatewayAudiobookSong(song) {
+    if (!song) return false;
+    const src = String(song.source || '');
+    return src === 'gateway' || src.startsWith('gateway:') || !!song._gwChapterId;
+}
+
 // Prefetch next song helper (Recursive Discovery)
 async function prefetchNextSong(startFromIndex = null, depth = 0) {
     if (settings.enablePreloader === false || depth > 5) return;
@@ -7402,6 +7409,9 @@ async function prefetchNextSong(startFromIndex = null, depth = 0) {
 
     // 如果这首已经被标记为不可播放（且未启用“禁用预读跳过”），拉下一首
     if (nextSong._unplayable && !settings.disablePreloadSkip) {
+        // 网关源（番茄听书等）：预读递归每多跳一首就多打一次上游取链（网关插件串行排队），
+        // 失败时再探下去只会把上游打成风控 → 网关源不在这里连环跳过
+        if (isGatewayAudiobookSong(nextSong)) return;
         const followingIndex = (targetIndex + 1) >= currentPlaylist.length ? 0 : targetIndex + 1;
         return prefetchNextSong(followingIndex, depth + 1);
     }
@@ -7437,9 +7447,14 @@ async function prefetchNextSong(startFromIndex = null, depth = 0) {
         }
 
         // 递归探测
-        const followingIndex = (targetIndex + 1) >= currentPlaylist.length ? 0 : targetIndex + 1;
-        if (followingIndex !== currentIndex) {
-            return prefetchNextSong(followingIndex, depth + 1);
+        // 网关源（zues-ting 番茄/懒人等）：预读失败不再往下跳着试。
+        // 每次跳一首 = 一次 POST /api/music/url = 网关插件一次上游取链；插件自身是串行队列，
+        // 前面失败（上游空响应）时后面几首也会被一路连锁判死，反而把上游打成风控
+        if (!isGatewayAudiobookSong(nextSong)) {
+            const followingIndex = (targetIndex + 1) >= currentPlaylist.length ? 0 : targetIndex + 1;
+            if (followingIndex !== currentIndex) {
+                return prefetchNextSong(followingIndex, depth + 1);
+            }
         }
     }
 }
