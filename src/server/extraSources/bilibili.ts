@@ -23,6 +23,7 @@
 import { createHash } from 'node:crypto'
 import { request, extFromUrl } from '../musicAccount/http'
 import * as store from '../musicAccount/store'
+import { runWithConcurrency } from '../utils/concurrency'
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
 const REFERER = 'https://www.bilibili.com/'
@@ -508,31 +509,74 @@ export async function getLeaderboardList(bangid: string): Promise<any> {
 }
 
 export async function getSongListTags(): Promise<any> {
-  // B站音频无官方分类目录，用「官方推荐歌单」一个分类承载 menu/rank
+  // B站音频区没有官方分类目录 → 三个分类都用真实存在的数据源：
+  //   rank = 官方音频歌单（menu/rank + menu/hit 合并，十几到二十来个）
+  //   hot  = 音乐分区排行榜里的「合集 / 多P」视频（社区把视频当歌单的做法）
+  //   new  = 音乐分区最新投稿里的合集 / 多P
   return {
-    tags: [{ name: '官方推荐', list: [{ id: 'rank', name: '官方推荐歌单' }] }],
+    tags: [{
+      name: 'B站歌单',
+      list: [
+        { id: 'rank', name: '官方推荐歌单' },
+        { id: 'hot', name: '音乐区热门合集' },
+        { id: 'new', name: '音乐区新投稿合集' },
+      ],
+    }],
     hotTag: { id: 'rank', name: '官方推荐歌单' },
   }
 }
 
 export async function getSongListList(tagId: string, page = 1, pageSize = 20): Promise<any> {
-  // 目前只实现官方推荐（menu/rank），tagId 暂忽略
-  const resp = await request<any>(`${MENU_API}/menu/rank?pn=${page}&ps=${pageSize}`, {
-    headers: await headersWithCookie(''),
-    timeout: 15000,
-  })
-  const body: any = resp.body || {}
-  if (Number(body.code) !== 0) throw new Error(`B站歌单列表获取失败（code=${body.code}）`)
-  const menus: any[] = Array.isArray(body.data?.data) ? body.data.data : []
-  const list = menus.map(mapMenuCard)
-  const total = Number(body.data?.totalSize || list.length)
-  const allPage = Number(body.data?.pageCount || page)
-  return { list, total, allPage }
+  const tag = String(tagId || '').trim() || 'rank'
+  const pn = Math.max(1, page)
+  const size = Math.max(1, Math.min(100, Number(pageSize) || 20))
+  let cards: any[]
+  if (tag === 'hot' || tag === 'new') {
+    cards = await fetchRegionPlaylistCards(tag)
+  } else {
+    // 官方推荐：menu/rank 与 menu/hit 合并去重（原先只用 rank，实际只回 12 条）
+    cards = (await fetchOfficialMenus()).map(mapMenuCard)
+  }
+  const start = (pn - 1) * size
+  return {
+    list: cards.slice(start, start + size),
+    total: cards.length,
+    allPage: Math.max(1, Math.ceil(cards.length / size)),
+    // 前端 loadList 用 data.limit 算页数（缺省 30）；这里如实回传，否则 22 条被按 30/页算成 1 页只显示 20 条
+    limit: size,
+  }
 }
 
 export async function getSongListDetail(id: string): Promise<any> {
   const sid = String(id || '').trim()
   if (!sid) throw new Error('缺少歌单 ID')
+  // 1) 多P 视频当歌单（`bili-mp|BV...`；直接按 BV 号点进来也当多P 视频处理）
+  const mpBvid = parseBiliMpId(sid) || (isBilibiliId(sid) ? sid : '')
+  if (mpBvid) return getMultipartPlaylistDetail(mpBvid)
+  // 2) 合集/系列当歌单（复用专辑侧的全量翻页逻辑）
+  if (parseBiliVideoId(sid)) {
+    const d = await getAlbumSongs(sid)
+    const cover = normalizeCover(String(d.picUrl || ''))
+    return {
+      info: {
+        id: sid,
+        name: String(d.name || '合集'),
+        img: cover,
+        picUrl: cover,
+        author: String(d.singer || ''),
+        desc: '',
+        total: Number(d.total) || d.list.length,
+        source: 'bili',
+      },
+      list: d.list,
+      total: Number(d.total) || d.list.length,
+    }
+  }
+  return getOfficialMenuDetail(sid)
+}
+
+/** 官方音频区菜单详情（MA 歌单，sid 为纯数字 menuId） */
+async function getOfficialMenuDetail(sid: string): Promise<any> {
   // 原 PC 端 /web/song/of-menu 已被 B站下线（恒 404），歌单详情恒空。
   // 改用移动端 H5 接口 h5/menus/{sid}：一次返回元数据 + 全量 songsList，无分页、无需登录。
   // 依据：B站音频移动端 bundle 里 fetch `/audio/music-service-c/h5/menus/{sid}`；实测 12 个歌单 songNum == 条数。
@@ -570,24 +614,305 @@ export async function getSongListDetail(id: string): Promise<any> {
   }
 }
 
-export async function searchPlaylists(keyword: string, page = 1): Promise<any> {
-  // B站音频无歌单搜索接口，退回按「官方推荐歌单」标题/简介过滤
-  const text = String(keyword || '').trim().toLowerCase()
-  const resp = await request<any>(`${MENU_API}/menu/rank?pn=1&ps=50`, {
-    headers: await headersWithCookie(''),
-    timeout: 15000,
-  })
-  const body: any = resp.body || {}
-  let menus: any[] = Array.isArray(body.data?.data) ? body.data.data : []
-  if (text) {
-    menus = menus.filter(m => `${m?.title || ''} ${m?.intro || ''}`.toLowerCase().includes(text))
+// ---- 歌单（视频 → 合集/多P 路线，与官方音频区菜单并行） ----
+//：B站音频区没有「歌单搜索」接口——menu/rank 与 menu/hit 合计只有 21 个
+// 官方歌单，按标题过滤关键词不命中就空列表。社区做法（azusa-player / music-lib 等）是把
+// **视频当歌单**：搜索视频 → `wbi/view` 看这条视频是否属于合集(ugc_season) 或是多P(pages>1)
+// → 合集用 `seasons_archives_list` 取全量稿件、多P 用 `player/pagelist` 取全部分P。
+//
+// 实测（2026-12，匿名）：
+//   - `x/web-interface/wbi/view` 带 WBI 签名匿名 200，一次返回 pages / ugc_season / owner / stat；
+//     普通 `x/web-interface/view` 常 412，走 WBI 稳定。
+//   - 20 条视频搜结果 + 5 并发 wbi/view ≈ 1.3~1.8s（合集字段 ep_count、sections[].episodes 都在）。
+//   - 搜「古风」20 条里 17 条是合集或多P（season 9 + 多P 8）；搜「周杰伦 合集」10 条里 2 合集、3 多P。
+//   - 大合集（745 集）wbi/view 一次返回全量 episodes、体积 1.2MB，走 seasons_archives_list 翻页更省。
+
+const WBI_VIEW_API = 'https://api.bilibili.com/x/web-interface/wbi/view'
+const MP_ID_PREFIX = 'bili-mp|'
+/** 多P 视频当歌单时的 id 前缀（`bili-mp|<bvid>`） */
+export const isBiliMpId = (id: string): boolean => String(id || '').startsWith(MP_ID_PREFIX)
+export const parseBiliMpId = (id: string): string => {
+  const text = String(id || '')
+  return text.startsWith(MP_ID_PREFIX) ? text.slice(MP_ID_PREFIX.length).trim() : ''
+}
+
+/** 视频搜结果 → wbi/view 探测容器：并发 5，单个 8s 超时，失败静默跳过 */
+const PL_VIEW_CONCURRENCY = 5
+const PL_VIEW_TIMEOUT = 8000
+const PL_VIEW_LIMIT = 20
+
+const PL_INFLIGHT_VIEW = new Map<string, Promise<any | null>>()
+async function fetchWbiViewOnce(bvid: string, mixin: string): Promise<any | null> {
+  const hit = PL_INFLIGHT_VIEW.get(bvid)
+  if (hit) return hit
+  const task = (async () => {
+    try {
+      const resp = await request<any>(`${WBI_VIEW_API}?${wbiSign({ bvid }, mixin)}`, {
+        headers: await headersWithCookie(''),
+        timeout: PL_VIEW_TIMEOUT,
+      })
+      const body: any = resp.body || {}
+      if (Number(body.code) !== 0) return null
+      return body.data || null
+    } catch {
+      return null
+    }
+  })().then(v => v)
+  PL_INFLIGHT_VIEW.set(bvid, task)
+  task.finally(() => PL_INFLIGHT_VIEW.delete(bvid)).catch(() => {})
+  return task
+}
+
+/** wbi/view 的 ugc_season → 歌单卡片（id 沿用专辑侧的 `bili-season|<mid>|<season_id>`） */
+function seasonToPlaylistCard(ugcSeason: any, hit: any): any | null {
+  const sid = String(ugcSeason?.id || '').trim()
+  const mid = String(ugcSeason?.mid || hit?._mid || '').trim()
+  if (!sid || !mid) return null
+  const cover = normalizeCover(String(ugcSeason.cover || hit?.img || ''))
+  const ep = Array.isArray(ugcSeason.sections)
+    ? ugcSeason.sections.reduce((n: number, s: any) => n + (Array.isArray(s?.episodes) ? s.episodes.length : 0), 0)
+    : 0
+  return {
+    source: 'bili',
+    id: `${SEASON_ID_PREFIX}${mid}|${sid}`,
+    name: decodeEntities(String(ugcSeason.title || hit?.name || '合集')),
+    img: cover,
+    picUrl: cover,
+    author: decodeEntities(String(hit?.singer || '')),
+    total: Number(ugcSeason.ep_count) || ep,
+    play_count: Number(ugcSeason?.stat?.view || 0) || undefined,
+    desc: decodeEntities(String(ugcSeason.intro || '')),
+    meta: { kind: 'season', mid, collectionId: sid, bvid: String(hit?.id || '') },
   }
-  const pageSize = 20
-  const start = (page - 1) * pageSize
-  const list = menus.slice(start, start + pageSize).map(mapMenuCard)
-  const total = menus.length
-  const allPage = Math.max(1, Math.ceil(total / pageSize))
-  return { list, total, allPage }
+}
+
+/** 多P 视频 → 歌单卡片（id = `bili-mp|<bvid>`） */
+function multipartToPlaylistCard(view: any, hit: any): any | null {
+  const bvid = String(view?.bvid || hit?.id || '').trim()
+  const pages: any[] = Array.isArray(view?.pages) ? view.pages : []
+  if (!bvid || pages.length <= 1) return null
+  const cover = normalizeCover(String(view.pic || hit?.img || ''))
+  const owner = view.owner || {}
+  return {
+    source: 'bili',
+    id: `${MP_ID_PREFIX}${bvid}`,
+    name: decodeEntities(String(view.title || hit?.name || bvid)),
+    img: cover,
+    picUrl: cover,
+    author: decodeEntities(String(owner.name || hit?.singer || '')),
+    total: pages.length,
+    play_count: Number(view?.stat?.view || 0) || undefined,
+    desc: decodeEntities(String(view.desc || '').slice(0, 140)),
+    meta: { kind: 'multipart', bvid, mid: String(owner.mid || ''), cid: String(view.cid || pages[0]?.cid || '') },
+  }
+}
+
+/** 官方音频区菜单（menu/rank + menu/hit 合并去重，共 21~22 个） */
+let officialMenuCache: { at: number; menus: any[] } | null = null
+const OFFICIAL_MENU_TTL = 10 * 60 * 1000
+async function fetchOfficialMenus(): Promise<any[]> {
+  if (officialMenuCache && Date.now() - officialMenuCache.at < OFFICIAL_MENU_TTL) return officialMenuCache.menus
+  const [rank, hit] = await Promise.allSettled([
+    request<any>(`${MENU_API}/menu/rank?pn=1&ps=50`, { headers: await headersWithCookie(''), timeout: 12000 }),
+    request<any>(`${MENU_API}/menu/hit?pn=1&ps=50`, { headers: await headersWithCookie(''), timeout: 12000 }),
+  ])
+  const seen = new Set<string>()
+  const list: any[] = []
+  for (const r of [rank, hit]) {
+    if (r.status !== 'fulfilled') continue
+    const menus: any[] = Array.isArray(r.value?.body?.data?.data) ? r.value.body.data.data : []
+    for (const m of menus) {
+      const id = String(m?.menuId ?? '')
+      if (!id || seen.has(id)) continue
+      seen.add(id)
+      list.push(m)
+    }
+  }
+  if (list.length) officialMenuCache = { at: Date.now(), menus: list }
+  return list
+}
+
+/** 音乐分区榜单 / 新投稿 → 视频当歌单卡片（合集 + 多P） */
+const REGION_CACHE = new Map<string, { at: number; cards: any[] }>()
+const REGION_TTL = 10 * 60 * 1000
+const REGION_RANKING_API = 'https://api.bilibili.com/x/web-interface/ranking/v2?rid=3&type=all'
+const REGION_NEWLIST_API = 'https://api.bilibili.com/x/web-interface/newlist?rid=3&pn=1&ps=50'
+/** 榜单/新投稿里最多探多少条 wbi/view 判合集（每条一次上游，控量防风控） */
+const REGION_PROBE_LIMIT = 40
+
+async function fetchRegionPlaylistCards(tag: 'hot' | 'new'): Promise<any[]> {
+  const cached = REGION_CACHE.get(tag)
+  if (cached && Date.now() - cached.at < REGION_TTL) return cached.cards
+  const url = tag === 'new' ? REGION_NEWLIST_API : REGION_RANKING_API
+  const resp = await request<any>(url, { headers: await headersWithCookie(''), timeout: 15000 })
+  const data: any = resp.body?.data || {}
+  const raw: any[] = Array.isArray(data.list) ? data.list : (Array.isArray(data.archives) ? data.archives : [])
+  const rows = raw
+    .map((it: any) => ({
+      _bvid: String(it?.bvid || it?.aid || ''),
+      source: 'bili',
+      id: String(it?.bvid || ''),
+      name: decodeEntities(String(it?.title || '')),
+      singer: decodeEntities(String(it?.owner?.name || '')),
+      img: normalizeCover(String(it?.pic || '')),
+      meta: { mid: String(it?.owner?.mid || '') },
+      _videos: Number(it?.videos || 0),
+    }))
+    .filter((it: any) => /^BV[0-9A-Za-z]{8,}$/.test(it.id))
+  // 「videos > 1」的直接是多P（省掉 wbi/view 判断）；videos == 1 的还要查 view 判合集，
+  // 因为合集(UGC season)在列表接口里看不出来，只有 wbi/view 的 ugc_season 有。
+  //
+  // 榜单有 97 条、其中 95 条 videos==1：逐条 wbi/view 会打 95 次上游（~95/5 批 ≈ 6s 且吃风控）。
+  // 所以只探前 REGION_PROBE_LIMIT 条（实测 40 条里 16 合集 + 1 多P，命中率 ~42%，
+  // 前 30 条足够凑一页 20 张卡），多P 那几条不占名额、照样探。
+  const mixin = await wbiMixinKey('').catch(() => '')
+  const views = new Map<string, any | null>()
+  if (mixin) {
+    const multi = rows.filter((it: any) => it._videos > 1)
+    const singles = rows.filter((it: any) => it._videos <= 1).slice(0, REGION_PROBE_LIMIT)
+    await runWithConcurrency([...multi, ...singles], PL_VIEW_CONCURRENCY, async (hit: any) => {
+      const view = await fetchWbiViewOnce(hit.id, mixin)
+      views.set(hit.id, view)
+    })
+  }
+  const cards: any[] = []
+  const seen = new Set<string>()
+  for (const hit of rows) {
+    const view = views.get(hit.id)
+    const season = view?.ugc_season
+    let card: any = null
+    if (season && season.id) {
+      card = seasonToPlaylistCard(season, { ...hit, _mid: hit.meta?.mid || String(view?.owner?.mid || '') })
+    } else if (hit._videos > 1 || (Array.isArray(view?.pages) && view!.pages.length > 1)) {
+      card = multipartToPlaylistCard(view, hit)
+    }
+    if (!card || seen.has(card.id)) continue
+    seen.add(card.id)
+    cards.push(card)
+  }
+  if (REGION_CACHE.size >= 20 && !REGION_CACHE.has(tag)) {
+    const oldest = REGION_CACHE.keys().next().value
+    if (oldest !== undefined) REGION_CACHE.delete(oldest)
+  }
+  REGION_CACHE.set(tag, { at: Date.now(), cards })
+  return cards
+}
+
+/**
+ * 歌单搜索：视频当歌单（合集 / 多P）+ 官方菜单标题过滤兜底。
+ * 空关键词 = 官方菜单全量；关键词命中官方菜单的附在第一页视频歌单后面。
+ *
+ * 翻页语义：视频搜索自带 page，每一页各自探测、各自返回（不能拿第 2 页结果再按
+ * `(page-1)*pageSize` 切片 —— 那样第 2 页永远是空的）。
+ */
+export async function searchPlaylists(keyword: string, page = 1, pageSize = 20): Promise<any> {
+  const text = String(keyword || '').trim()
+  const pn = Math.max(1, page)
+  const size = Math.max(1, Math.min(100, Number(pageSize) || 20))
+  const officialRaw = await fetchOfficialMenus().catch(() => [] as any[])
+  const officialMatched = text
+    ? officialRaw.filter(m => `${m?.title || ''} ${m?.intro || ''}`.toLowerCase().includes(text.toLowerCase()))
+    : officialRaw
+  const officialCards = officialMatched.map(mapMenuCard)
+
+  if (!text) {
+    const start = (pn - 1) * size
+    const list = officialCards.slice(start, start + size)
+    return { list, total: officialCards.length, allPage: Math.max(1, Math.ceil(officialCards.length / size)) }
+  }
+
+  // 视频当歌单：先搜视频，再并发 wbi/view 判合集/多P
+  const cards: any[] = []
+  const seen = new Set<string>()
+  const pushCard = (card: any): void => {
+    if (!card || !card.id || seen.has(card.id)) return
+    seen.add(card.id)
+    cards.push(card)
+  }
+
+  let allPage = pn
+  try {
+    const mixin = await wbiMixinKey('')
+    if (mixin) {
+      const data = await searchSongs(text, pn, 20)
+      const hits = (data.list || []).slice(0, PL_VIEW_LIMIT)
+      allPage = Math.max(pn, Number(data.allPage) || pn)
+      const views = new Map<string, any | null>()
+      await runWithConcurrency(hits, PL_VIEW_CONCURRENCY, async (hit: any) => {
+        const bvid = String(hit?.id || '').trim()
+        if (!bvid) return
+        const view = await fetchWbiViewOnce(bvid, mixin)
+        views.set(bvid, view)
+      })
+      for (const hit of hits) {
+        const view = views.get(String(hit?.id || ''))
+        if (!view) continue
+        const season = view.ugc_season
+        if (season && season.id) {
+          pushCard(seasonToPlaylistCard(season, { ...hit, _mid: String(view.owner?.mid || hit?.meta?.mid || '') }))
+          continue
+        }
+        const pages: any[] = Array.isArray(view.pages) ? view.pages : []
+        if (pages.length > 1) pushCard(multipartToPlaylistCard(view, hit))
+      }
+    }
+  } catch (e: any) {
+    console.warn(`[B站歌单] 视频当歌单解析失败（${text}）：${String(e?.message || e).slice(0, 100)}`)
+  }
+
+  // 官方菜单命中只在第一页补在后面，避免翻页时重复出现
+  if (pn === 1) for (const card of officialCards) pushCard(card)
+
+  const list = cards.slice(0, size)
+  const total = cards.length
+  return { list, total, allPage: Math.max(allPage, pn) }
+}
+
+/** 多P 视频详情：pagelist 取全部分P（标题/时长），wbi/view 补 UP 名与封面 */
+async function getMultipartPlaylistDetail(bvid: string): Promise<any> {
+  const mixin = await wbiMixinKey('').catch(() => '')
+  const [viewRes, pageRes] = await Promise.all([
+    mixin ? fetchWbiViewOnce(bvid, mixin) : Promise.resolve(null),
+    request<any>(`${PAGELIST_API}?bvid=${encodeURIComponent(bvid)}`, {
+      headers: await headersWithCookie(''),
+      timeout: 12000,
+    }).catch(() => null),
+  ])
+  const pagesRaw: any[] = Array.isArray(pageRes?.body?.data) ? pageRes.body.data : []
+  const viewPages: any[] = Array.isArray(viewRes?.pages) ? viewRes.pages : []
+  const pages = pagesRaw.length ? pagesRaw : viewPages
+  if (!pages.length) throw new Error('B站视频没有可用的分P')
+  const ownerName = decodeEntities(String(viewRes?.owner?.name || ''))
+  const mid = String(viewRes?.owner?.mid || '')
+  const rootTitle = decodeEntities(String(viewRes?.title || bvid))
+  const cover = normalizeCover(String(viewRes?.pic || pages[0]?.first_frame || ''))
+  const list = pages.map((p: any) => {
+    const part = decodeEntities(String(p?.part || ''))
+    const name = part && part !== rootTitle ? part : rootTitle
+    return toBiliSong({
+      bvid,
+      title: name,
+      author: ownerName,
+      pic: normalizeCover(String(p?.first_frame || viewRes?.pic || '')),
+      duration: p?.duration,
+      mid,
+      cid: String(p?.cid || ''),
+    })
+  }).filter(Boolean)
+  return {
+    info: {
+      id: `${MP_ID_PREFIX}${bvid}`,
+      name: rootTitle,
+      img: cover,
+      picUrl: cover,
+      author: ownerName,
+      desc: decodeEntities(String(viewRes?.desc || '').slice(0, 200)),
+      total: list.length,
+      source: 'bili',
+    },
+    list,
+    total: list.length,
+  }
 }
 
 /** 音频流（MAID）→ 直链，优先级高于视频（bvid）路径 */
@@ -880,6 +1205,8 @@ function toBiliSong(o: {
   duration?: number | string
   /** UP 主 mid：带上它前端点作者名就能进 UP 主页 */
   mid?: string
+  /** 分P 的 cid：多P 歌单里每首都不同，播放时 pickIds 直接用它，不再查 pagelist */
+  cid?: string
 }): any | null {
   const bvid = String(o.bvid || '').trim()
   if (!bvid) return null
@@ -893,10 +1220,14 @@ function toBiliSong(o: {
   }
   const upMid = String(o.mid || '').trim()
   const upName = decodeEntities(String(o.author || ''))
+  // 多P 歌单里每首对应一个分P：id 带上 cid（`BVxxx|123`），pickIds 会直接拿这个 cid 取流，
+  // 避免 132P 视频的每首都在播放时回查 pagelist（而且 pagelist 首条永远是 P1，会串到第一首）
+  const cid = String(o.cid || '').trim()
+  const songId = cid ? `${bvid}|${cid}` : bvid
   return {
     source: 'bili',
-    id: bvid,
-    songmid: bvid,
+    id: songId,
+    songmid: songId,
     name: decodeEntities(String(o.title || '')) || bvid,
     singer: upName,
     albumName: '',
@@ -909,7 +1240,7 @@ function toBiliSong(o: {
     artistId: upMid || undefined,
     artistName: upName || undefined,
     singerId: upMid || undefined,
-    meta: { bvid, mid: upMid },
+    meta: { bvid, mid: upMid, ...(cid ? { cid } : {}) },
   }
 }
 

@@ -344,18 +344,53 @@ export async function getSongListDetail(id: string): Promise<any> {
   return { info: { ...(info || {}), total: list.length }, list, total: list.length }
 }
 
+/**
+ * Audius 歌单搜索 → 标题/描述过滤。
+ *
+ * 官方 `/playlists/search?query=` 对中文词与部分大词直接 **403 Forbidden**（实测
+ * query=周杰伦 / chill / jay chou 都 403，lofi / lofi / electronic 200 回 20 条），
+ * 原先非 200 直接抛错 → 前端只看到「搜索失败」。现在失败时退回 `/playlists/trending`
+ * （200 稳定）再按标题/描述本地过滤，中文词至少能拿到一份可用候选，不是白屏。
+ */
 export async function searchSongList(text: string, page = 1, pageSize = 20): Promise<any> {
+  const kw = String(text || '').trim()
+  const size = Math.max(1, Math.min(100, pageSize))
   const params = new URLSearchParams({
-    query: String(text || ''),
+    query: kw,
     app_name: APP_NAME,
-    limit: String(Math.max(1, Math.min(100, pageSize))),
-    offset: String(Math.max(0, (page - 1) * pageSize)),
+    limit: String(size),
+    offset: String(Math.max(0, (page - 1) * size)),
   })
-  const resp = await request<any>(`${API_BASE}/playlists/search?${params.toString()}`, {
-    timeout: SEARCH_TIMEOUT,
-  })
-  if (resp.statusCode !== 200) throw new Error(`Audius 歌单搜索失败（HTTP ${resp.statusCode}）`)
-  const raw: any[] = Array.isArray(resp.body?.data) ? resp.body.data : []
-  const list = raw.map(adaptPlaylist).filter(Boolean)
-  return { list, total: raw.length, allPage: raw.length >= pageSize ? page + 1 : page }
+  // null = 上游非 200（403 等），需要走 trending 兜底
+  let raw: any[] | null = null
+  try {
+    const resp = await request<any>(`${API_BASE}/playlists/search?${params.toString()}`, {
+      timeout: SEARCH_TIMEOUT,
+    })
+    if (resp.statusCode === 200 && Array.isArray(resp.body?.data)) raw = resp.body.data
+  } catch {
+    raw = null
+  }
+
+  // null = 上游非 200（403 等），empty = 200 但 0 条（大词常见）。两种都该走 trending 兜底首屏。
+  const needFallback = raw === null || (raw.length === 0 && page === 1)
+  if (needFallback) {
+    // 兜底只服务第一页：翻页再打一次 trending 没有新内容
+    if (page > 1) return { list: [], total: 0, allPage: page - 1, degraded: true }
+    const { resp, degraded } = await listRequest(
+      `${API_BASE}/playlists/trending?app_name=${APP_NAME}&limit=100&offset=0`,
+      'Audius 歌单搜索兜底',
+    )
+    if (degraded || resp.statusCode !== 200) return { list: [], total: 0, allPage: 1, degraded: true }
+    const pool: any[] = Array.isArray(resp.body?.data) ? resp.body.data : []
+    const needle = kw.toLowerCase()
+    const matched = needle
+      ? pool.filter((p: any) => `${p?.playlist_name || p?.title || ''} ${p?.description || ''}`.toLowerCase().includes(needle))
+      : pool
+    const list = matched.slice(0, size).map(adaptPlaylist).filter(Boolean)
+    return { list, total: matched.length, allPage: Math.max(1, Math.ceil(matched.length / size)), degraded: true }
+  }
+
+  const list = (raw || []).map(adaptPlaylist).filter(Boolean)
+  return { list, total: raw?.length || 0, allPage: raw && raw.length >= size ? page + 1 : page }
 }

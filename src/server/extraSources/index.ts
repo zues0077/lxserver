@@ -293,7 +293,7 @@ export async function searchSongList(source: string, text: string, page = 1, pag
   }
   if (id === 'bili') {
     return cachedSearch(searchCacheKey('bili', 'playlist', text, page, pageSize, ''), () =>
-      bilibili.searchPlaylists(text, page))
+      bilibili.searchPlaylists(text, page, pageSize))
   }
   if (id === 'au') {
     return cachedSearch(searchCacheKey('au', 'playlist', text, page, pageSize, ''), () =>

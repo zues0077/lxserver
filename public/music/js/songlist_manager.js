@@ -100,8 +100,13 @@ window.SongListManager = (function () {
                 content.classList.remove('scale-95', 'opacity-0');
                 content.classList.add('scale-100', 'opacity-100');
             }, 10);
-            // Default select current source
-            document.getElementById('external-list-source').value = currentState.source;
+            // Default select current source（聚合/概念版在下拉里没有对应项，回退到网易）
+            const extSel = document.getElementById('external-list-source');
+            if (extSel) {
+                const wanted = currentState.source;
+                extSel.value = Array.from(extSel.options).some(o => o.value === wanted) ? wanted : 'wy';
+                if (!extSel.value) extSel.value = 'wy';
+            }
             // Trigger entry check
             window.SongListManager.onExternalSourceChange();
         } else {
@@ -183,6 +188,57 @@ window.SongListManager = (function () {
         }
     }
 
+    /**
+     * 外部歌单弹窗的输入归一：用户粘链接也能用，各源只留后端认的 ID/链接。
+     * 后端 songList/detail 本身对 wy/tx/kg/kw/mg 的链接多有解析，但 bili/soda/au 只认纯 ID，
+     * 所以这里统一：链接里抽得出 ID 就抽 ID，抽不出原样交给后端（由后端决定报错）。
+     */
+    function resolveExternalId(rawInput, source) {
+        const input = String(rawInput || '').trim();
+        if (!input) return input;
+        const pick = (patterns) => {
+            for (const re of patterns) {
+                const m = input.match(re);
+                if (m && m[1]) return m[1];
+            }
+            return '';
+        };
+        if (/^https?:\/\//i.test(input)) {
+            if (source === 'bili') {
+                // 多P 视频（视频页 /video/BVxxx）：当歌单用 → bili-mp|BVxxx
+                const video = pick([/\/(BV[0-9A-Za-z]{8,})/, /[?&]bvid=(BV[0-9A-Za-z]{8,})/i]);
+                if (video) return `bili-mp|${video}`;
+                // 频道合集（/video/BVxxx 的合集页有 season_id=xx & mid=xx）→ bili-season|mid|season_id
+                const seasonId = pick([/[?&]season_id=(\d+)/i]);
+                const upMid = pick([/[?&]mid=(\d+)/i]);
+                if (seasonId && upMid) return `bili-season|${upMid}|${seasonId}`;
+                // 音频区歌单：menuId 或 h5/menus/{id}
+                return pick([/[?&]menuId=(\d+)/i, /menuId\/(\d+)/i, /menus\/(\d+)/i, /\/(\d{4,})(?:[/?#]|$)/]) || input;
+            }
+            if (source === 'soda') {
+                return pick([/[?&]playlist_id=(\d+)/i, /playlist\/(\d+)/i, /[?&]id=(\d+)/i, /\/(\d{6,})(?:[/?#]|$)/]) || input;
+            }
+            if (source === 'au') {
+                return pick([/\/playlists?\/([0-9a-zA-Z_-]{8,})/i, /[?&]id=([0-9a-zA-Z_-]{8,})/i]) || input;
+            }
+            if (source === 'kg') {
+                return pick([/special\/single\/(\w+)/i, /[?&]id=(\w+)/i]) || input;
+            }
+        }
+        return input;
+    }
+
+    /**
+     * 聚合模式（source==='all'）要并发拉哪些源：跟着「来源」下拉里可选的源走，
+     * 不再写死五源 —— 下拉加了 B站/汽水/Audius 就直接进聚合，去掉某个源也自动少一路。
+     * 概念版（kglite）的数据就是酷狗公共歌单（后端映射 kg），由 kg 代表，排除掉避免同名歌单出现两遍。
+     */
+    function getAggregateSources() {
+        const sel = document.getElementById('songlist-source');
+        const fromSelect = sel ? Array.from(sel.options).map(o => o.value).filter(v => v && v !== 'all' && v !== 'kglite') : [];
+        return fromSelect.length ? fromSelect : ['wy', 'tx', 'kg', 'kw', 'mg'];
+    }
+
     async function loadList(page = 1) {
         currentState.page = page;
         const { source, tagId, sortId } = currentState;
@@ -197,7 +253,7 @@ window.SongListManager = (function () {
 
         try {
             if (source === 'all') {
-                const sources = ['wy', 'tx', 'kg', 'kw', 'mg'];
+                const sources = getAggregateSources();
                 const promises = sources.map(s =>
                     fetch(`${API_BASE}/songList/list?source=${s}&tagId=${encodeURIComponent(tagId)}&sortId=${encodeURIComponent(sortId || 'hot')}&page=${page}`)
                         .then(r => r.json())
@@ -379,7 +435,10 @@ window.SongListManager = (function () {
         kg: '酷狗',
         kw: '酷我',
         mg: '咪咕',
-        kglite: '概念版'
+        kglite: '概念版',
+        bili: 'B站',
+        soda: '汽水',
+        au: 'Audius'
     };
 
     /**
@@ -553,7 +612,7 @@ window.SongListManager = (function () {
             if (miniCover) miniCover.src = coverUrl;
         }
 
-        const sourceNames = { kw: '酷我音乐', kg: '酷狗音乐', tx: 'QQ音乐', wy: '网易云音乐', mg: '咪咕音乐', kglite: '酷狗概念版' };
+        const sourceNames = { kw: '酷我音乐', kg: '酷狗音乐', tx: 'QQ音乐', wy: '网易云音乐', mg: '咪咕音乐', kglite: '酷狗概念版', bili: 'B站音频', soda: '汽水音乐', au: 'Audius' };
         const sourceLabel = detailState.source === 'kglite'
             ? '酷狗概念版（数据来自酷狗公共歌单）'
             : (sourceNames[detailState.source] || (detailState.source ? detailState.source.toUpperCase() : '歌单推荐'));
@@ -925,7 +984,7 @@ window.SongListManager = (function () {
 
             try {
                 if (currentState.source === 'all') {
-                    const sources = ['wy', 'tx', 'kg', 'kw', 'mg'];
+                    const sources = getAggregateSources();
                     const promises = sources.map(s =>
                         fetch(`${API_BASE}/songList/search?source=${s}&text=${encodeURIComponent(text)}&page=1`)
                             .then(r => r.json())
@@ -981,7 +1040,7 @@ window.SongListManager = (function () {
                 if (window.showToast) window.showToast('info', '请输入歌单链接或 ID');
                 return;
             }
-            this.openDetail(input, source);
+            this.openDetail(resolveExternalId(input, source), source);
             this.closeExternalListModal();
             // Clear input for next time
             document.getElementById('external-list-input').value = '';
@@ -997,10 +1056,22 @@ window.SongListManager = (function () {
         onExternalSourceChange: function () {
             const source = document.getElementById('external-list-source').value;
             const entry = document.getElementById('tx-user-playlist-entry');
-            if (source === 'tx') {
-                entry.classList.remove('hidden');
-            } else {
-                entry.classList.add('hidden');
+            if (entry) {
+                if (source === 'tx') {
+                    entry.classList.remove('hidden');
+                } else {
+                    entry.classList.add('hidden');
+                }
+            }
+            // 占位文案跟着源变：B站要 menuId、汽水要 playlist_id、Audius 要歌单 UUID
+            const input = document.getElementById('external-list-input');
+            if (input) {
+                const hints = {
+                    bili: '输入 B 站音频歌单链接或 menuId',
+                    soda: '输入汽水歌单链接或歌单 ID',
+                    au: '输入 Audius 歌单链接或歌单 ID',
+                };
+                input.placeholder = hints[source] || '输入歌单链接或歌单 ID';
             }
         },
         openQQInputModal: function () {
