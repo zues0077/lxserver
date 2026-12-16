@@ -7009,6 +7009,42 @@ const RESOLVE_BACKOFF_BASE_MS = 4000;
 const RESOLVE_BACKOFF_MAX_MS = 20000;
 const RESOLVE_FAILURE_FORGET_MS = 60000;
 
+/**
+ * 前端链接缓存（localStorage `lx_url_*`）的有效期。
+ *
+ * 服务端每次 `/api/music/url` 都现取链、不缓存成功结果（地址有时效）；但前端把链接
+ * 一条条钉在 localStorage 里永不过期，隔天再播同一首会把早已失效的直链直接丢给
+ * <audio>，白吃一次播放失败（B站直链有效期约 120 分钟）。这里给缓存加个 60 分钟
+ * 上限（比最短的 120 分钟留足余量）：过期就当未命中，正常走一次服务端取链。
+ * 时间戳单独存 `lx_url_ts_*`——`lx_url_*` 的值必须保持纯字符串（旧缓存里也是纯字符串）。
+ */
+const LINK_CACHE_TTL_MS = 60 * 60 * 1000;
+
+function linkCacheTsKey(cacheKey) {
+    return cacheKey.replace(/^lx_url_/, 'lx_url_ts_');
+}
+
+function writeLinkCacheTs(cacheKey) {
+    try { localStorage.setItem(linkCacheTsKey(cacheKey), String(Date.now())); } catch (e) { }
+}
+
+/** 无时间戳（加 TTL 之前的旧缓存）一律按过期处理：重取一次链的代价远小于一次播放失败 */
+function isLinkCacheFresh(cacheKey) {
+    try {
+        const ts = Number(localStorage.getItem(linkCacheTsKey(cacheKey)) || 0);
+        return ts > 0 && (Date.now() - ts) < LINK_CACHE_TTL_MS;
+    } catch (e) {
+        return false;
+    }
+}
+
+function clearLinkCache(cacheKey) {
+    try {
+        localStorage.removeItem(cacheKey);
+        localStorage.removeItem(linkCacheTsKey(cacheKey));
+    } catch (e) { }
+}
+
 function resolveFailKey(song, quality) {
     let id = '';
     try { id = (typeof cleanSongData === 'function' ? cleanSongData(song)?.id : '') || song?.songmid || song?.id || song?.name || ''; }
@@ -7095,6 +7131,13 @@ async function fetchSongUrl(song, quality, isRetry = false, isSilent = false, op
     const allowLinkCache = !isRetry && settings.enableSongUrlCache !== false;
     if (allowLinkCache) {
         let cachedUrl = localStorage.getItem(cacheKey);
+        // 过期缓存（或加 TTL 前的旧缓存）直接丢掉：继续用只会把失效直链丢给 <audio>
+        if (cachedUrl && !isLinkCacheFresh(cacheKey)) {
+            console.log(`[Cache] Link Expired: ${cleanedSong.name} (${quality})`);
+            clearLinkCache(cacheKey);
+            try { localStorage.removeItem(`lx_url_preview_${cleanedSong.id}_${quality}`); } catch (e) { }
+            cachedUrl = null;
+        }
         if (cachedUrl) {
             console.log(`[Cache] Link Hit: ${cleanedSong.name} (${quality})`);
             // 核心修复：命中本地缓存时也必须应用代理逻辑，否则 HTTPS 下无法播放 HTTP 缓存链接
@@ -7239,6 +7282,7 @@ async function fetchSongUrl(song, quality, isRetry = false, isSilent = false, op
             if (settings.enableSongUrlCache !== false) {
                 try {
                     localStorage.setItem(cacheKey, finalUrl);
+                    writeLinkCacheTs(cacheKey);
                     // 试听 URL 单独记一份元数据；原 lx_url_* 仍存纯字符串，避免旧缓存解析炸掉
                     const isPreviewUrl = result.isPreview === true || /^soda-preview-/i.test(String(result.sourceId || ''));
                     const previewKey = `lx_url_preview_${cleanedSong.id}_${quality}`;
@@ -7377,7 +7421,7 @@ async function prefetchNextSong(startFromIndex = null, depth = 0) {
 
         // 3. 探活获取到的链接
         if (!(await probeUrl(result.url))) {
-            localStorage.removeItem(`lx_url_${cleanSongData(nextSong).id}_${targetQual}`);
+            clearLinkCache(`lx_url_${cleanSongData(nextSong).id}_${targetQual}`);
             try { localStorage.removeItem(`lx_url_preview_${cleanSongData(nextSong).id}_${targetQual}`); } catch (e) { }
             result = await resolveSongUrl(nextSong, targetQual, true, true);
         }
@@ -8065,13 +8109,16 @@ async function runRecoveryFlow(error, savedResumeTime, state = currentRecoverySt
     state.savedResumeTime = effectiveResumeTime;
 
     // 失败类型决定先做什么（只在第一次进入时重排一次，避免来回跳）：
-    //   播放中失败（已出声后卡住/解码错/断流）→ 先降音质：同曲同平台最保真，且只多一次取链；
+    //   播放中失败（已出声后卡住/解码错/断流）→ 先原地同音质重取一次链（直链过期是这种
+    //   「播到一半断掉」最常见的原因，例如 B 站直链有效期约 120 分钟），仍不行再降音质/换源；
     //   取链阶段失败（版权/下架/未找到支持平台）→ 降音质对它没用，先换平台。
     if (!state.stageAdjusted && Array.isArray(state.steps)) {
         state.stageAdjusted = true;
-        if (state.failureStage === 'playback' && state.steps.includes('degrade')) {
-            state.steps = ['degrade', ...state.steps.filter(s => s !== 'degrade')];
-            console.log('[Recovery] 播放中失败 → 先降音质，再换平台');
+        if (state.failureStage === 'playback') {
+            // 续上原来的「先降音质」偏好，只是在它前面多插一次原地重取链
+            const rest = state.steps.filter(s => s !== 'degrade' && s !== 'refresh');
+            state.steps = state.steps.includes('degrade') ? ['refresh', 'degrade', ...rest] : ['refresh', ...rest];
+            console.log('[Recovery] 播放中失败 → 先按原音质重取一次链，再降音质/换源');
         } else if (state.failureStage === 'resolve') {
             console.log('[Recovery] 取链阶段失败 → 直接换平台（降音质无效）');
         }
@@ -8171,7 +8218,27 @@ async function runRecoveryFlow(error, savedResumeTime, state = currentRecoverySt
     const currentStep = steps[currentStepIndex];
     console.log(`[Recovery] Executing recovery step: ${currentStep} (${currentStepIndex + 1}/${steps.length})`);
 
-    if (currentStep === 'degrade') {
+    if (currentStep === 'refresh') {
+        state.currentStepIndex++;
+        // 只有在线直链才谈得上「过期重取」：本地文件/服务端缓存失败不适用，直接走下一条
+        if (currentSourceType === 'normal' || currentSourceType === 'cache') {
+            RecoveryToast.show(state.currentSong, '链接可能已过期，正在重新获取播放链接...', {
+                triedPlatform: state.currentSong.source,
+                quality: state.currentQuality,
+                status: 'trying'
+            });
+            if (effectiveResumeTime > 0) {
+                window._resumeInfo = {
+                    time: effectiveResumeTime,
+                    song: state.currentSong
+                };
+            }
+            // isRetry = true：绕开 localStorage 链接缓存与服务端缓存，让服务端现取一条新链
+            playSong(state.currentSong, state.currentIndex, state.currentQuality, false, true);
+        } else {
+            await runRecoveryFlow(error, effectiveResumeTime, state);
+        }
+    } else if (currentStep === 'degrade') {
         const nextQuality = window.QualityManager.getNextLowerQuality(state.currentQuality, state.currentSong);
         if (nextQuality && !state.triedQualities.includes(nextQuality)) {
             state.currentQuality = nextQuality;
@@ -8672,7 +8739,7 @@ async function playSong(song, index, forceQuality = null, noPlay = false, isRetr
                 shouldAutoRecoverPlayback = false;
                 console.warn(`[Player] ${currentSourceType} link failed, retrying online...`);
                 if (currentSourceType === 'cache') {
-                    localStorage.removeItem(`lx_url_${cleanSongData(playbackSong).id}_${currentQuality || targetQuality}`);
+                    clearLinkCache(`lx_url_${cleanSongData(playbackSong).id}_${currentQuality || targetQuality}`);
                     try { localStorage.removeItem(`lx_url_preview_${cleanSongData(playbackSong).id}_${currentQuality || targetQuality}`); } catch (e) { }
                 }
                 playSong(playbackSong, index, targetQuality, noPlay, currentSourceType === 'server_cache' ? 'local_retry' : true);
@@ -8682,7 +8749,7 @@ async function playSong(song, index, forceQuality = null, noPlay = false, isRetr
             playbackRecoveryTriggeredForRequestId = thisRequestId;
             shouldAutoRecoverPlayback = false;
             try {
-                localStorage.removeItem(`lx_url_${cleanSongData(playbackSong).id}_${currentQuality || targetQuality}`);
+                clearLinkCache(`lx_url_${cleanSongData(playbackSong).id}_${currentQuality || targetQuality}`);
                 localStorage.removeItem(`lx_url_preview_${cleanSongData(playbackSong).id}_${currentQuality || targetQuality}`);
             } catch (e) { }
             const mediaError = audio.error || new Error('媒体播放失败');
@@ -11006,6 +11073,7 @@ async function clearCache(type) {
             keysToRemove.push(key);
         } else if (type === 'url' && (key.startsWith('lx_url_') || key.startsWith('lx_url_preview_'))) {
             // lx_url_preview_* 本身也以 lx_url_ 开头；此处显式列出只为可读性，仍是单个 if，不会重复入列
+            // lx_url_ts_* 是链接缓存的写入时间戳（见 writeLinkCacheTs），同样以 lx_url_ 开头，随链接一起清
             keysToRemove.push(key);
         }
     }
