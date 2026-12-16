@@ -22,6 +22,7 @@ const wySdkRaw = require('../../modules/utils/musicSdk/wy')
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const wySdk = wySdkRaw.default || wySdkRaw
 import * as gateway from './gateway'
+import { readDetailDiskCache, writeDetailDiskCache } from './detailDiskCache'
 
 export type AudiobookSource = 'kw' | 'bili' | 'wy' | 'tingreader' | 'gateway' | `gateway:${string}`
 
@@ -306,7 +307,8 @@ async function searchGateway(source: string, keyword: string, page: number): Pro
   if (!gateway.gatewayConfig().enabled) return { list: [], total: 0, allPage: 1 }
   const { plugin, name } = await resolveGatewaySource(source)
   const data = await gateway.gatewaySearch(plugin, keyword, page)
-  const label = `zues-ting·${name}`
+  // 来源标签直接用插件展示名（番茄听书/荔枝FM…），不带网关代号 zues-ting（用户视角无意义）
+  const label = name || plugin
   const list: Audiobook[] = (data.books || []).map((b: any) => ({
     ...normalizeAudiobook({
       id: b.id, title: b.title, author: b.author || b.narrator, cover: gateway.normalizeCoverUrl(b.cover),
@@ -356,7 +358,7 @@ async function detailGateway(source: string, bookId: string, page: number): Prom
     cover: gateway.normalizeCoverUrl(cached?.book.cover || ''),
     chaptersCount: Number(data.total || chapters.length),
     source: 'gateway',
-    sourceLabel: pluginName ? `zues-ting·${pluginName}` : name || 'zues-ting',
+    sourceLabel: pluginName || name || '网关',
     description: cached?.book.description,
   }
   return { book, chapters, total: Number(data.total || chapters.length), allPage: 1 }
@@ -421,7 +423,7 @@ export async function getRecommendBooks(source: string, req?: any): Promise<Audi
       for (const b of r.list.slice(0, 6)) {
         if (seen.has(b.id)) continue
         seen.add(b.id)
-        list.push({ ...b, sourceLabel: b.sourceLabel || `zues-ting·${name}` })
+        list.push({ ...b, sourceLabel: b.sourceLabel || name })
       }
     }
     recommendCache.set(source, { at: Date.now(), list })
@@ -432,7 +434,7 @@ export async function getRecommendBooks(source: string, req?: any): Promise<Audi
   const results = await Promise.all(keywords.map((kw) => searchAudiobooks(source as AudiobookSource, kw, 1).catch(() => ({ list: [] as Audiobook[], total: 0, allPage: 1 }))))
   const seen = new Set<string>()
   const list: Audiobook[] = []
-  const srcLabel: Record<string, string> = { kw: '酷我', bili: 'B站', wy: '网易云', gateway: 'zues-ting' }
+  const srcLabel: Record<string, string> = { kw: '酷我', bili: 'B站', wy: '网易云', gateway: '网关' }
   for (const r of results) {
     for (const b of r.list.slice(0, perKeyword)) {
       if (seen.has(b.id)) continue
@@ -576,24 +578,50 @@ export async function getTingSeries(req?: any, nasIdFilter = ''): Promise<{ grou
 // 网关 /chapters 每次都要逐页向上游重翻整本目录（lrts pageSize=10、每页 sleep 220ms；
 // lizhi pageSize=200、每页 ~1.5s 且串行排队），320 回实测 9s、4000 集实测 45s，而且
 // **完全没有缓存**——同一本书每点开一次就重等一遍，慢到让人以为卡死。
-// 目录本身几乎不变（新书上线最多多几章），这里加一层内存缓存：
-//   - 成功结果缓存 30 分钟（DETAIL_TTL）；
-//   - 同一本书并发点开只打一次上游（inflight 去重，「加载中…」连点不会重复翻页）；
+// 目录本身几乎不变（新书上线最多多几章），这里做两层缓存：
+//   - 内存 30 分钟（DETAIL_TTL，热路径），同一本书并发点开只打一次上游（inflight 去重）；
+//   - 磁盘 24 小时（detailDiskCache.ts，重启不丢）：进程重启或内存过期后，
+//     优先命中磁盘，避免再次等 9~50 秒；
 //   - 只缓成功，失败照旧抛给前端（避免把一次限流当永久结论）。
 const GATEWAY_DETAIL_TTL = 30 * 60 * 1000
+// 缓存键用 bookId（本身已带 `lrts:6522` 这种插件前缀，与插件一一对应）；
+// 同一本书从 `gateway`（历史默认=lrts）或 `gateway:lrts` 进来都命中同一份，不会重复向上游翻页。
 const gatewayDetailCache = new Map<string, { at: number; data: AudiobookDetail }>()
 const gatewayDetailInflight = new Map<string, Promise<AudiobookDetail>>()
 const GATEWAY_DETAIL_CACHE_MAX = 40
 
+/** 仅测试用：清空内存与磁盘缓存（重置 inflight 不影响进行中请求） */
+export function __clearGatewayDetailCacheForTest(): void {
+  gatewayDetailCache.clear()
+  gatewayDetailInflight.clear()
+}
+
 async function detailGatewayCached(source: string, bookId: string, page: number): Promise<AudiobookDetail> {
-  const key = `${source}|${bookId}`
+  const key = bookId
   const hit = gatewayDetailCache.get(key)
   if (hit && Date.now() - hit.at < GATEWAY_DETAIL_TTL) return hit.data
+  // 内存未命中（过期/重启）：磁盘里还有就先用，省掉一次逐页翻上游
+  const disk = readDetailDiskCache<AudiobookDetail>('gw', bookId)
+  if (disk) {
+    gatewayDetailCache.delete(key)
+    gatewayDetailCache.set(key, { at: Date.now(), data: disk })
+    while (gatewayDetailCache.size > GATEWAY_DETAIL_CACHE_MAX) {
+      const oldest = gatewayDetailCache.keys().next().value
+      if (oldest === undefined) break
+      gatewayDetailCache.delete(oldest)
+    }
+    return disk
+  }
   const running = gatewayDetailInflight.get(key)
   if (running) return running
   const task = detailGateway(source, bookId, page).then((data) => {
-    gatewayDetailCache.delete(key)
-    gatewayDetailCache.set(key, { at: Date.now(), data })
+    // 空章节（上游限流/瞬断也会 200 但 0 集）不进缓存：否则一次抖动会把这本书锁死 30 分钟/24 小时
+    const cacheable = Array.isArray(data.chapters) && data.chapters.length > 0
+    if (cacheable) {
+      gatewayDetailCache.delete(key)
+      gatewayDetailCache.set(key, { at: Date.now(), data })
+      writeDetailDiskCache('gw', bookId, data)
+    }
     // 简单 LRU：超上限时按插入序淘汰最旧的（每本书目录几百 KB，不能无限存）
     while (gatewayDetailCache.size > GATEWAY_DETAIL_CACHE_MAX) {
       const oldest = gatewayDetailCache.keys().next().value

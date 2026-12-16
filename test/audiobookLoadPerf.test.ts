@@ -24,11 +24,13 @@ test('网关详情必须有缓存：TTL 30 分钟 + 并发去重 + 只缓成功'
   const fn = src.match(/async function detailGatewayCached[\s\S]*?\n\}/)![0]
   assert.match(fn, /Date\.now\(\) - hit\.at < GATEWAY_DETAIL_TTL/, '命中且未过期必须直接返回缓存')
   assert.match(fn, /gatewayDetailInflight\.get\(key\)/, '同一本书并发请求必须共用同一个 Promise（连点不重复翻页）')
-  assert.match(fn, /\.catch|\bthen\(/, '必须走 then 链而不是把失败也塞进缓存')
-  // 缓存写入必须发生在成功回调里（.then 内部），失败不应进 cache
-  const cacheSet = fn.indexOf('gatewayDetailCache.set(key')
+  assert.match(fn, /\.then\(/, '必须走 then 链而不是把失败也塞进缓存')
+  // 缓存写入必须发生在成功回调里（.then 内部），失败/空章节不应进 cache
   const thenPos = fn.indexOf('.then(')
-  assert.ok(cacheSet > thenPos && thenPos >= 0, '缓存写入必须在 .then(成功) 内，失败不得缓存')
+  const successSet = fn.indexOf('gatewayDetailCache.set(key, { at: Date.now(), data })')
+  assert.ok(thenPos >= 0 && successSet > thenPos, '缓存写入必须在 .then(成功) 内，失败不得缓存')
+  assert.match(fn, /const cacheable = Array\.isArray\(data\.chapters\) && data\.chapters\.length > 0/, '空章节不进缓存（避免一次瞬断锁死 30 分钟/24 小时）')
+  assert.ok(fn.indexOf('if (cacheable)') < successSet, '写入必须包在 cacheable 判定内')
   assert.match(fn, /gatewayDetailCache\.size > GATEWAY_DETAIL_CACHE_MAX/, '必须有容量上限（每本目录几百 KB）')
   // 两个入口都要走缓存版
   const detail = src.match(/export async function getAudiobookDetail[\s\S]*?\n\}/)![0]

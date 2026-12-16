@@ -259,14 +259,16 @@
             const data = await api('/sources')
             const list = (data && data.sources) || []
             if (!list.length) return
-            const GATEWAY_LABEL = { fanqie: '番茄听书', qtfm: '蜻蜓FM', lrts: '懒人听书' }
+            // 下拉里不放网关代号：zues-ting·番茄听书 对用户没意义，直接显示插件名（番茄听书/荔枝FM…），
+            // 与酷我、B站平级；代号只留在 URL 的 source 参数里（gateway:fanqie）。
+            const GATEWAY_LABEL = { fanqie: '番茄听书', qtfm: '蜻蜓FM', lrts: '懒人听书', lizhi: '荔枝FM', bookan: '博看听书', ximalaya: '喜马拉雅' }
             const cur = sel.value
             const opts = ['<option value="all">全部</option>']
             const extraVals = []
             for (const s of list) {
                 if (s === 'gateway') continue // 裸 gateway 由下面的子源替代；拿不到插件列表时才显示
                 const isGw = typeof s === 'string' && s.startsWith('gateway:')
-                const label = isGw ? `zues-ting·${GATEWAY_LABEL[s.slice(8)] || s.slice(8)}` : sourceLabelOf(s)
+                const label = isGw ? (GATEWAY_LABEL[s.slice(8)] || s.slice(8)) : sourceLabelOf(s)
                 if (isGw) extraVals.push(s)
                 opts.push(`<option value="${esc(s)}">${esc(label || s)}</option>`)
             }

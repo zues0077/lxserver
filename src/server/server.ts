@@ -11037,7 +11037,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                   type: 'local',
                   source,
                   quality: '128k',
-                  sourceName: gwName ? `zues-ting·${gwName}` : 'zues-ting',
+                  sourceName: gwName || '网关',
                   attempts: [{ name: 'zues-ting 网关', status: 'success' }],
                 }
               } catch (e: any) {
