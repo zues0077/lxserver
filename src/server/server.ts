@@ -9490,6 +9490,14 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         return
       }
 
+      // zues-ting 网关上游音频代理（/audio/proxy?...）：上游只认特定 UA（荔枝 FM CDN 只放行 okhttp UA）时，
+      // 由网关带插件 headers 回源并透传 Range/206；这里再由 lxserver 同源转一次（浏览器访问不到网关）。
+      if (pathname === '/api/music/audiobook/gateway/proxy-audio' && (req.method === 'GET' || req.method === 'HEAD')) {
+        const upstreamPath = urlObj.searchParams.get('u') || ''
+        gwAdapter.proxyGatewayProxyAudio(req, res, upstreamPath)
+        return
+      }
+
       // [有声书-断点续播] 分用户进度（仅登录用户；未登录前端降级）
       if (pathname === '/api/music/audiobook/progress') {
         const username = verifyUserAuth(req)

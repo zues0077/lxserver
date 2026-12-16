@@ -87,26 +87,29 @@ export async function gatewayAudio(chapterId: string): Promise<{ url: string; he
   const q = `/audio?chapter_id=${encodeURIComponent(chapterId)}`
   const r = await gwRequest(q, 20000)
   if (r.status !== 200 || !r.body?.url) throw new Error('网关取链失败: HTTP ' + r.status + ' ' + (r.body?.error || ''))
-  // 网关本地流（/audio/stream?...，如番茄解密缓存）：浏览器访问不到网关，包装成 lxserver 代理地址
-  return { url: normalizeAudioUrl(String(r.body.url)), headers: r.body.headers }
+  // 网关本地流（/audio/stream?...，如番茄解密缓存）或上游 UA 代理（/audio/proxy?...，如荔枝 CDN 只认 okhttp UA）：
+  // 浏览器访问不到网关 / 不能带自定义 UA，统一包装成 lxserver 同源代理地址
+  return { url: normalizeAudioUrl(String(r.body.proxyUrl || r.body.url)), headers: r.body.headers }
 }
 
 /**
  * 把网关返回的 url 归一成浏览器可访问地址：
  * - http(s):// 直链：原样返回
  * - /audio/stream?...（网关本地解密缓存流）：包装成 lxserver 代理端点，保留签名参数
+ * - /audio/proxy?...（网关带插件 headers 回源的上游代理）：包装成 lxserver 代理端点
  */
 export function normalizeAudioUrl(rawUrl: string): string {
   const url = String(rawUrl || '')
   if (!url) return url
   if (/^https?:\/\//i.test(url) || url.startsWith('/api/music/')) return url
   if (url.startsWith('/audio/stream')) return `/api/music/audiobook/gateway/local-audio?u=${encodeURIComponent(url)}`
+  if (url.startsWith('/audio/proxy')) return `/api/music/audiobook/gateway/proxy-audio?u=${encodeURIComponent(url)}`
   return url
 }
 
 // 封面域名白名单（与网关 src/cover.js 一致）：番茄 HEIC 封面 Chrome 不解码、部分图床有防盗链，
 // 统一改写成 lxserver 同源代理 /api/music/audiobook/gateway/cover?u=<原URL>，由它转网关 /cover 转码/缓存。
-const GATEWAY_COVER_HOSTS = /(^|\.)(fqnovelpic\.com|qtfm\.cn|lrts\.me)$/i
+const GATEWAY_COVER_HOSTS = /(^|\.)(fqnovelpic\.com|qtfm\.cn|lrts\.me|gzlzfm\.com|bookan\.com\.cn)$/i
 
 export function normalizeCoverUrl(rawUrl: string): string {
   const url = String(rawUrl || '')
@@ -161,11 +164,20 @@ export function proxyGatewayCover(req: any, res: any, rawUrl: string, timeoutMs 
 
 /** 代理网关本地流（/audio/stream?...）：透传 Range，返回 206/200；只允许代理网关的 /audio/stream 路径（防开放代理） */
 export function proxyGatewayLocalAudio(req: any, res: any, upstreamPath: string, timeoutMs = 180000) {
+  return proxyGatewayAudioStream(req, res, upstreamPath, /^\/audio\/stream(\?|$)/, '/audio/stream', timeoutMs)
+}
+
+/** 代理网关上游音频代理（/audio/proxy?...，如荔枝 FM 的 CDN 只认特定 UA，由网关带 headers 回源）：透传 Range，返回 206/200 */
+export function proxyGatewayProxyAudio(req: any, res: any, upstreamPath: string, timeoutMs = 180000) {
+  return proxyGatewayAudioStream(req, res, upstreamPath, /^\/audio\/proxy(\?|$)/, '/audio/proxy', timeoutMs)
+}
+
+function proxyGatewayAudioStream(req: any, res: any, upstreamPath: string, allowRe: RegExp, allowLabel: string, timeoutMs: number) {
   const cfg = gatewayConfig()
   if (!cfg.baseUrl) { res.writeHead(503, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: '未配置 AUDIOBOOK_GATEWAY_URL' })); return }
-  if (!upstreamPath || !/^\/audio\/stream(\?|$)/.test(upstreamPath)) {
+  if (!upstreamPath || !allowRe.test(upstreamPath)) {
     res.writeHead(400, { 'Content-Type': 'application/json' })
-    res.end(JSON.stringify({ error: '只允许代理网关 /audio/stream' }))
+    res.end(JSON.stringify({ error: `只允许代理网关 ${allowLabel}` }))
     return
   }
   let target: URL
