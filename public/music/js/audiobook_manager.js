@@ -142,11 +142,15 @@
 
     let recommendLoaded = false
     const REC_CACHE_KEY = 'ab_recommend_all'
-    const REC_CACHE_TTL = 5 * 60 * 1000
+    // 与后端 recommendCache / seriesCache 的 TTL 对齐（30 分钟）：书墙数据本就不常变，
+    // 5 分钟太短会让「进有声书」频繁退化成等一轮上游（bili 那条尤其慢，实测 1~6s）。
+    const REC_CACHE_TTL = 30 * 60 * 1000
 
+    // 缓存放 localStorage 而不是 sessionStorage：sessionStorage 关标签页就丢，
+    // 用户隔一会儿重新打开要重新等一遍。书墙数据 ~100KB，占 localStorage 无压力。
     function readRecCache() {
         try {
-            const raw = sessionStorage.getItem(REC_CACHE_KEY)
+            const raw = localStorage.getItem(REC_CACHE_KEY)
             if (!raw) return null
             const c = JSON.parse(raw)
             if (!c || Date.now() - c.at > REC_CACHE_TTL) return null
@@ -154,7 +158,7 @@
         } catch (_) { return null }
     }
     function writeRecCache(groups) {
-        try { sessionStorage.setItem(REC_CACHE_KEY, JSON.stringify({ at: Date.now(), groups })) } catch (_) {}
+        try { localStorage.setItem(REC_CACHE_KEY, JSON.stringify({ at: Date.now(), groups })) } catch (_) {}
     }
 
     /** 把四组推荐渲染成「网络 / 我的书库」两区书墙，返回 {flat, html}；flat 供 openDetail 按索引取书 */

@@ -375,7 +375,9 @@ const RECOMMEND_KEYWORDS: Record<string, string[]> = {
   gateway: ['评书', '有声小说', '单田芳'],
 }
 const recommendCache = new Map<string, { at: number; list: Audiobook[] }>()
-const RECOMMEND_TTL = 5 * 60 * 1000
+// 推荐是「进页即有」的展示位，内容本身几分钟内不会变；TTL 太短会让「每次进有声书都重新打一轮上游」
+// （bili 那条最慢：1.8s 串行搜索 + 20 次 wbi/view 探测，实测 1.2~5.7s）。放宽到 30 分钟。
+const RECOMMEND_TTL = 30 * 60 * 1000
 
 export async function getRecommendBooks(source: string, req?: any): Promise<Audiobook[]> {
   // tingreader 推荐：遍历所有 NAS，各取关键词命中书，去重后合并（每本已带 sourceLabel=NAS 名）
@@ -487,7 +489,7 @@ export interface TingSeriesGroup {
 }
 
 /** 把 ting 层归一后的 TingBook 转成聚合层 Audiobook（带 nasId 前缀），供 search/series 共用 */
-function normalizeTingBook(b: ting.TingBook, ctx: TingContext, nasName: string): Audiobook {
+function normalizeTingBook(b: ting.TingBook, ctx: TingContext, nasName: string, withDescription = true): Audiobook {
   return {
     id: `${ctx.nasId}:${b.id}`,
     title: cleanText(b.title),
@@ -495,13 +497,14 @@ function normalizeTingBook(b: ting.TingBook, ctx: TingContext, nasName: string):
     cover: b.cover,
     chaptersCount: b.chaptersCount,
     source: 'tingreader' as const,
-    description: b.description,
+    description: withDescription ? b.description : undefined,
     sourceLabel: nasName || 'Ting Reader',
   }
 }
 
 const seriesCache = new Map<string, { at: number; data: any }>()
-const SERIES_TTL = 5 * 60 * 1000
+// 与推荐同一套理由：合集归属也是「很少变」的展示数据，放宽到 30 分钟免得每次进页重拉全库
+const SERIES_TTL = 30 * 60 * 1000
 
 /**
  * 遍历所有 Ting Reader NAS，拉合集并按 NAS 融合；同时反查算出未进任何合集的书（孤儿书）。
@@ -531,7 +534,9 @@ export async function getTingSeries(req?: any, nasIdFilter = ''): Promise<{ grou
       for (const s of seriesList) {
         const books: Audiobook[] = s.books.map((b) => {
           groupedKeys.add(`${ctx.nasId}:${b.id}`)
-          return normalizeTingBook(b as any, ctx, name)
+          // 书墙只展示标题/作者/集数/封面，前端不读 description；全库 774 本的简介约 100KB，
+          // 全部丢掉能让 series 响应瘦一圈（配合 gzip 更小）。
+          return normalizeTingBook(b as any, ctx, name, false)
         })
         groups.push({
           id: `${ctx.nasId}:${s.id}`,
@@ -539,7 +544,6 @@ export async function getTingSeries(req?: any, nasIdFilter = ''): Promise<{ grou
           title: cleanText(s.title),
           sourceLabel: name,
           cover: s.cover,
-          description: s.description,
           books,
         })
       }
@@ -553,7 +557,7 @@ export async function getTingSeries(req?: any, nasIdFilter = ''): Promise<{ grou
       for (const b of all.list) {
         const key = `${ctx.nasId}:${b.id}`
         if (groupedKeys.has(key)) continue
-        orphansRaw.push(normalizeTingBook(b, ctx, name))
+        orphansRaw.push(normalizeTingBook(b, ctx, name, false))
       }
     } catch (e) {
       console.error('[ting series] 拉全量书失败', ctx.nasId, (e as any)?.message)
@@ -566,6 +570,40 @@ export async function getTingSeries(req?: any, nasIdFilter = ''): Promise<{ grou
   const data = { groups, orphans, totalSeries: groups.length, totalBooks }
   seriesCache.set(cacheKey, { at: Date.now(), data })
   return data
+}
+
+// ---------------- gateway 章节缓存 ----------------
+// 网关 /chapters 每次都要逐页向上游重翻整本目录（lrts pageSize=10、每页 sleep 220ms；
+// lizhi pageSize=200、每页 ~1.5s 且串行排队），320 回实测 9s、4000 集实测 45s，而且
+// **完全没有缓存**——同一本书每点开一次就重等一遍，慢到让人以为卡死。
+// 目录本身几乎不变（新书上线最多多几章），这里加一层内存缓存：
+//   - 成功结果缓存 30 分钟（DETAIL_TTL）；
+//   - 同一本书并发点开只打一次上游（inflight 去重，「加载中…」连点不会重复翻页）；
+//   - 只缓成功，失败照旧抛给前端（避免把一次限流当永久结论）。
+const GATEWAY_DETAIL_TTL = 30 * 60 * 1000
+const gatewayDetailCache = new Map<string, { at: number; data: AudiobookDetail }>()
+const gatewayDetailInflight = new Map<string, Promise<AudiobookDetail>>()
+const GATEWAY_DETAIL_CACHE_MAX = 40
+
+async function detailGatewayCached(source: string, bookId: string, page: number): Promise<AudiobookDetail> {
+  const key = `${source}|${bookId}`
+  const hit = gatewayDetailCache.get(key)
+  if (hit && Date.now() - hit.at < GATEWAY_DETAIL_TTL) return hit.data
+  const running = gatewayDetailInflight.get(key)
+  if (running) return running
+  const task = detailGateway(source, bookId, page).then((data) => {
+    gatewayDetailCache.delete(key)
+    gatewayDetailCache.set(key, { at: Date.now(), data })
+    // 简单 LRU：超上限时按插入序淘汰最旧的（每本书目录几百 KB，不能无限存）
+    while (gatewayDetailCache.size > GATEWAY_DETAIL_CACHE_MAX) {
+      const oldest = gatewayDetailCache.keys().next().value
+      if (oldest === undefined) break
+      gatewayDetailCache.delete(oldest)
+    }
+    return data
+  }).finally(() => { gatewayDetailInflight.delete(key) })
+  gatewayDetailInflight.set(key, task)
+  return task
 }
 
 // ---------------- 统一出口 ----------------
@@ -582,13 +620,13 @@ export async function searchAudiobooks(source: string, keyword: string, page = 1
 }
 
 export async function getAudiobookDetail(source: string, bookId: string, page = 1, cookie = '', ctx?: TingContext): Promise<AudiobookDetail> {
-  if (isGatewaySource(source)) return detailGateway(source, bookId, page)
+  if (isGatewaySource(source)) return detailGatewayCached(source, bookId, page)
   switch (source) {
     case 'kw': return detailKw(bookId, page)
     case 'bili': return detailBili(bookId, page)
     case 'wy': return detailWy(bookId, page, cookie)
     case 'tingreader': return detailTing(bookId, page, ctx || getTingContext(''))
-    case 'gateway': return detailGateway(source, bookId, page)
+    case 'gateway': return detailGatewayCached(source, bookId, page)
     default: throw new Error(`不支持的有声书来源: ${source}`)
   }
 }

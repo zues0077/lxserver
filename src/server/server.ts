@@ -1,4 +1,5 @@
 import http, { type IncomingMessage } from 'node:http'
+import zlib from 'node:zlib'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -2086,6 +2087,30 @@ let lastCacheAudit: { at: number; report: any } | null = null
 let cacheAuditRunning = false
 
 /**
+ * 启动后预热有声书推荐缓存。
+ *
+ * 冷启动时第一次点「有声书」要现打一轮上游（bili 那条 1.8s 串行搜索 + 多P 探测，
+ * 实测 1.2~5.7s，首次甚至有 14s 的离群值），用户体感就是「打开有声书要转半天」。
+ * 推荐结果本身有 30 分钟内存缓存，所以在服务起来后趁没人点就先填上，
+ * 之后任何一次进页都是命中缓存（实测 3ms）。
+ * 只预热、不阻塞启动；失败只是让第一次点击回到原来的耗时，不影响功能。
+ */
+const scheduleAudiobookWarmOnStartup = () => {
+  const timer = setTimeout(() => {
+    void (async () => {
+      try {
+        const t0 = Date.now()
+        await getRecommendAll()
+        startupLog.info(`[有声书] 启动预热完成：推荐缓存已填充（${Date.now() - t0}ms）`)
+      } catch (error: any) {
+        startupLog.warn(`[有声书] 启动预热失败（不影响服务）：${error?.message || error}`)
+      }
+    })()
+  }, 5000)
+  timer.unref?.()
+}
+
+/**
  * 启动后台体检（dry-run，只出清单不删文件）。
  *
  * 1.5.27 之前写入的缓存没有来源核验标记，里面可能混着「音源对失效 ID 兜底返回的别曲」——
@@ -3261,6 +3286,31 @@ const isPathInside = (child: string, parent: string): boolean => {
   if (resolvedChild === resolvedParent) return true
   const withSep = resolvedParent.endsWith(path.sep) ? resolvedParent : resolvedParent + path.sep
   return resolvedChild.startsWith(withSep)
+}
+
+/**
+ * 发送 JSON 响应；客户端支持 gzip 且体积够大时压缩。
+ *
+ * 为什么需要：有声书的 tingreader/series 单次响应就是 900KB 未压缩（774 本书的全量元数据），
+ * 走局域网还好，走公网/远程时纯传输就要好几秒——前端「加载半天」里这块是实打实的时间。
+ * 只压 JSON、且只在 >1KB 且客户端明确接受 gzip 时压，避免给小响应白付一次压缩开销。
+ */
+const sendJson = (req: IncomingMessage, res: http.ServerResponse, status: number, payload: any) => {
+  const body = Buffer.from(JSON.stringify(payload), 'utf-8')
+  const acceptEncoding = String(req.headers['accept-encoding'] || '')
+  if (body.length > 1024 && /\bgzip\b/i.test(acceptEncoding)) {
+    const gz = zlib.gzipSync(body, { level: 6 })
+    res.writeHead(status, {
+      'Content-Type': 'application/json',
+      'Content-Encoding': 'gzip',
+      'Content-Length': String(gz.length),
+      Vary: 'Accept-Encoding',
+    })
+    res.end(gz)
+    return
+  }
+  res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': String(body.length) })
+  res.end(body)
 }
 
 const serveStatic = (req: IncomingMessage, res: http.ServerResponse, filePath: string) => {
@@ -9575,12 +9625,10 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         try {
           const nasId = urlObj.searchParams.get('nasId') || ''
           const data = await getTingSeries(req, nasId)
-          res.writeHead(200, { 'Content-Type': 'application/json' })
-          res.end(JSON.stringify(data))
+          sendJson(req, res, 200, data)
         } catch (err: any) {
           console.error('[有声书] Ting Reader 合集加载失败:', err)
-          res.writeHead(500, { 'Content-Type': 'application/json' })
-          res.end(JSON.stringify({ error: err?.message || '合集加载失败', groups: [], orphans: [] }))
+          sendJson(req, res, 500, { error: err?.message || '合集加载失败', groups: [], orphans: [] })
         }
         return
       }
@@ -9647,12 +9695,10 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         if (sourceParam === 'all') {
           try {
             const groups = await getRecommendAll(req)
-            res.writeHead(200, { 'Content-Type': 'application/json' })
-            res.end(JSON.stringify({ groups }))
+            sendJson(req, res, 200, { groups })
           } catch (err: any) {
             console.error('[有声书] 三平台推荐失败:', err)
-            res.writeHead(500, { 'Content-Type': 'application/json' })
-            res.end(JSON.stringify({ error: err?.message || '推荐加载失败', groups: {} }))
+            sendJson(req, res, 500, { error: err?.message || '推荐加载失败', groups: {} })
           }
           return
         }
@@ -9664,12 +9710,10 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         }
         try {
           const list = await getRecommendBooks(source, req)
-          res.writeHead(200, { 'Content-Type': 'application/json' })
-          res.end(JSON.stringify({ list, source }))
+          sendJson(req, res, 200, { list, source })
         } catch (err: any) {
           console.error(`[有声书] 推荐失败 (${source}):`, err)
-          res.writeHead(500, { 'Content-Type': 'application/json' })
-          res.end(JSON.stringify({ error: err?.message || '推荐加载失败', list: [] }))
+          sendJson(req, res, 500, { error: err?.message || '推荐加载失败', list: [] })
         }
         return
       }
@@ -9727,12 +9771,10 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             ctx = getTingContext(nasId, req)
           }
           const data = await getAudiobookDetail(source, id, page, cookie, ctx)
-          res.writeHead(200, { 'Content-Type': 'application/json' })
-          res.end(JSON.stringify(data))
+          sendJson(req, res, 200, data)
         } catch (err: any) {
           console.error(`[有声书] 详情失败 (${source} ${id}):`, err)
-          res.writeHead(500, { 'Content-Type': 'application/json' })
-          res.end(JSON.stringify({ error: err?.message || '有声书详情失败' }))
+          sendJson(req, res, 500, { error: err?.message || '有声书详情失败' })
         }
         return
       }
@@ -15852,6 +15894,8 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
     void registerLocalSyncEvent(wss as LX.SocketServer)
     // 启动 2 分钟后跑一次缓存来源体检（dry-run）：老缓存可能混着音源兜底返回的别曲
     scheduleCacheAuditOnStartup()
+    // 有声书推荐预热：别让用户第一次点「有声书」等一轮上游
+    scheduleAudiobookWarmOnStartup()
     // 汽水待补：签名器在线且有清单时自己补，不用去后台点「补传」
     try {
       extraSources.prefetch.startAuto()
