@@ -104,6 +104,61 @@ export function normalizeAudioUrl(rawUrl: string): string {
   return url
 }
 
+// 封面域名白名单（与网关 src/cover.js 一致）：番茄 HEIC 封面 Chrome 不解码、部分图床有防盗链，
+// 统一改写成 lxserver 同源代理 /api/music/audiobook/gateway/cover?u=<原URL>，由它转网关 /cover 转码/缓存。
+const GATEWAY_COVER_HOSTS = /(^|\.)(fqnovelpic\.com|qtfm\.cn|lrts\.me)$/i
+
+export function normalizeCoverUrl(rawUrl: string): string {
+  const url = String(rawUrl || '')
+  if (!/^https?:\/\//i.test(url)) return url
+  try {
+    if (GATEWAY_COVER_HOSTS.test(new URL(url).hostname)) {
+      return `/api/music/audiobook/gateway/cover?u=${encodeURIComponent(url)}`
+    }
+  } catch {}
+  return url
+}
+
+/** 代理网关 /cover（HEIC→JPEG + 缓存）：只允许白名单域名，透传状态与 Content-Type */
+export function proxyGatewayCover(req: any, res: any, rawUrl: string, timeoutMs = 30000) {
+  const cfg = gatewayConfig()
+  if (!cfg.baseUrl) { res.writeHead(503, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: '未配置 AUDIOBOOK_GATEWAY_URL' })); return }
+  let target: URL
+  let orig: URL
+  try {
+    orig = new URL(rawUrl)
+    if (orig.protocol !== 'http:' && orig.protocol !== 'https:') throw new Error('bad protocol')
+    if (!GATEWAY_COVER_HOSTS.test(orig.hostname)) throw new Error('host not allowed')
+    target = new URL('/cover?u=' + encodeURIComponent(rawUrl), cfg.baseUrl + '/')
+    if (target.origin !== new URL(cfg.baseUrl).origin) throw new Error('origin mismatch')
+  } catch {
+    res.writeHead(400, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ error: '非法的封面地址' }))
+    return
+  }
+  const headers: Record<string, string> = { 'User-Agent': UA, Accept: 'image/*,*/*;q=0.8' }
+  if (cfg.user || cfg.pass) headers.Authorization = 'Basic ' + Buffer.from(`${cfg.user}:${cfg.pass}`).toString('base64')
+  const mod = target.protocol === 'https:' ? https : http
+  const up = mod.request(target, { method: 'GET', headers, rejectUnauthorized: false, timeout: timeoutMs }, (upRes: any) => {
+    const outHeaders: Record<string, any> = {}
+    for (const k of ['content-type', 'content-length', 'cache-control', 'etag']) {
+      if (upRes.headers[k]) outHeaders[k] = upRes.headers[k]
+    }
+    if (!outHeaders['cache-control'] && upRes.statusCode === 200) outHeaders['cache-control'] = 'public, max-age=86400'
+    res.writeHead(upRes.statusCode || 502, outHeaders)
+    upRes.pipe(res)
+  })
+  up.on('timeout', () => up.destroy(new Error('网关封面超时')))
+  up.on('error', (e: any) => {
+    if (!res.headersSent) {
+      res.writeHead(502, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ error: `网关封面失败: ${e?.message || e}` }))
+    } else { try { res.end() } catch {} }
+  })
+  req.on('close', () => { try { up.destroy() } catch {} })
+  up.end()
+}
+
 /** 代理网关本地流（/audio/stream?...）：透传 Range，返回 206/200；只允许代理网关的 /audio/stream 路径（防开放代理） */
 export function proxyGatewayLocalAudio(req: any, res: any, upstreamPath: string, timeoutMs = 180000) {
   const cfg = gatewayConfig()

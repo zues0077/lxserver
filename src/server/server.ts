@@ -9394,6 +9394,14 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         return
       }
 
+      // zues-ting 网关封面代理：网关源封面（番茄 HEIC/部分图床防盗链）经网关 /cover 转 JPEG 并缓存。
+      // 公开路由（<img> 带不了登录头）；只允许白名单域名，防开放代理。
+      if (pathname === '/api/music/audiobook/gateway/cover' && (req.method === 'GET' || req.method === 'HEAD')) {
+        const rawUrl = urlObj.searchParams.get('u') || ''
+        gwAdapter.proxyGatewayCover(req, res, rawUrl)
+        return
+      }
+
       // zues-ting 网关本地流代理：插件解密后的缓存音频（/audio/stream?...）浏览器访问不到网关，
       // 由 lxserver 透传（Range 支持）。公开路由（<audio> 带签名参数，无需登录头）；
       // 只允许代理网关 /audio/stream 路径，签名校验在网关侧（HMAC+2h 过期）。

@@ -298,7 +298,7 @@ async function searchGateway(source: string, keyword: string, page: number): Pro
   const label = `zues-ting·${name}`
   const list: Audiobook[] = (data.books || []).map((b: any) => ({
     ...normalizeAudiobook({
-      id: b.id, title: b.title, author: b.author || b.narrator, cover: b.cover,
+      id: b.id, title: b.title, author: b.author || b.narrator, cover: gateway.normalizeCoverUrl(b.cover),
       chaptersCount: b.chaptersCount, description: b.description,
     }, 'gateway'),
     sourceLabel: label,
@@ -342,7 +342,7 @@ async function detailGateway(source: string, bookId: string, page: number): Prom
     id: fullId,
     title: cached?.book.title || '',
     author: cached?.book.author || '',
-    cover: cached?.book.cover || '',
+    cover: gateway.normalizeCoverUrl(cached?.book.cover || ''),
     chaptersCount: Number(data.total || chapters.length),
     source: 'gateway',
     sourceLabel: pluginName ? `zues-ting·${pluginName}` : name || 'zues-ting',
