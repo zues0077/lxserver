@@ -33,6 +33,7 @@ import { decodeSongText } from '@/utils/textDecode'
 // 有声书栏目统一聚合层（kw/bili/wy/tingreader）
 import { searchAudiobooks, getAudiobookDetail, getRecommendBooks, getRecommendAll, getTingContext, getTingSeries, getAudiobookSources, isAudiobookSource, AUDIOBOOK_SOURCES, type AudiobookSource } from './audiobook'
 import * as tingAccounts from './tingreaderAccounts'
+import * as gatewayStore from './gatewayConfigStore'
 import * as tingAdapter from './audiobook/tingreader'
 import * as gwAdapter from './audiobook/gateway'
 import { createMsg2call } from 'message2call'
@@ -14638,6 +14639,71 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             res.end(JSON.stringify({ success: false, error: e?.message || String(e) }))
           }
         })
+        return
+      }
+
+      // ===== zues-ting 网关配置（后台平台账号页填一次，密码加密不回显） =====
+      // 生效优先级：后台保存值 > 容器环境变量。GET 只给脱敏视图，密码永不回明文。
+      if (pathname === '/api/admin/gateway-config' && req.method === 'GET') {
+        const auth = req.headers['x-frontend-auth']
+        if (auth !== global.lx.config['admin.password']) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        const data: any = gatewayStore.toPublic()
+        // 带上当前连通状态（不阻塞页面：失败也只是 status 字段，不影响配置读取）
+        try {
+          const t = await gwAdapter.testGatewayConnection()
+          data.status = { ok: t.ok, message: t.message, sources: t.sources }
+        } catch { data.status = null }
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ success: true, data }))
+        return
+      }
+      if (pathname === '/api/admin/gateway-config' && req.method === 'POST') {
+        const auth = req.headers['x-frontend-auth']
+        if (auth !== global.lx.config['admin.password']) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        void readBody(req).then(async body => {
+          try {
+            const patch = JSON.parse(body || '{}')
+            // password 留空 = 沿用旧密码 / env 密码；地址允许清空（清空即回退 env）
+            const saved = gatewayStore.saveGatewayConfig({
+              url: patch.url, user: patch.user, password: patch.password || undefined,
+            })
+            gwAdapter.invalidateGatewayCache()
+            const t = await gwAdapter.testGatewayConnection()
+            res.writeHead(200, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({
+              success: true,
+              data: { ...saved, status: { ok: t.ok, message: t.message, sources: t.sources } },
+            }))
+          } catch (e: any) {
+            res.writeHead(400, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ success: false, error: e?.message || '保存网关配置失败' }))
+          }
+        })
+        return
+      }
+      if (pathname === '/api/admin/gateway-config/test' && req.method === 'POST') {
+        const auth = req.headers['x-frontend-auth']
+        if (auth !== global.lx.config['admin.password']) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        try {
+          const t = await gwAdapter.testGatewayConnection()
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: true, ok: t.ok, message: t.message, sources: t.sources }))
+        } catch (e: any) {
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, ok: false, message: e?.message || String(e) }))
+        }
         return
       }
 

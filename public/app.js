@@ -539,6 +539,7 @@ class App {
             case 'accounts':
                 this.refreshMusicAccounts();
                 void this.refreshTingNas();
+                void this.refreshTingGateway();
                 break;
             case 'logs':
                 this.loadLogs();
@@ -6909,6 +6910,96 @@ class App {
             if (!warnings.length) await this.verifyMusicAccount(platform, true, res?.itemId);
         } catch (e) {
             showError(`保存失败：${e.message}`);
+        }
+    }
+
+    // ============================================================
+    // zues-ting 网关连接：有声书来源，管理员统一配置（密码加密不回显）
+    // ============================================================
+
+    /** 读取脱敏配置回填表单；密码不回填。source=env 时在提示里说明来自环境变量。 */
+    async refreshTingGateway() {
+        const statusEl = document.getElementById('ting-gateway-status');
+        const hintEl = document.getElementById('ting-gw-hint');
+        try {
+            const res = await this.request('/api/admin/gateway-config');
+            const d = (res && res.data) || {};
+            const set = (id, v) => { const el = document.getElementById(id); if (el) el.value = v || ''; };
+            set('ting-gw-url', d.url);
+            set('ting-gw-user', d.user);
+            const pw = document.getElementById('ting-gw-password');
+            if (pw) { pw.value = ''; pw.placeholder = d.hasPassword ? '已加密保存，留空=不修改' : '请输入密码'; }
+            // 状态灯
+            const st = d.status;
+            if (statusEl) {
+                if (st && st.ok) {
+                    statusEl.className = 'gw-status gw-ok';
+                    statusEl.textContent = `● 已连接${st.sources ? `（${st.sources} 个来源）` : ''}`;
+                } else if (st && !st.ok) {
+                    statusEl.className = 'gw-status gw-bad';
+                    statusEl.textContent = '● 连接异常';
+                } else {
+                    statusEl.className = 'gw-status';
+                    statusEl.textContent = d.configured ? '● 已配置' : '○ 未配置';
+                }
+            }
+            if (hintEl) {
+                const src = d.source === 'env'
+                    ? '当前地址来自容器环境变量；在上方保存后即以这里的值为准。'
+                    : (d.source === 'none' ? '尚未配置；留空地址则回退到容器环境变量。' : '保存到本机并加密存储，重启容器后依然生效。');
+                hintEl.textContent = '密码加密存储、不明文回显；留空表示不修改。' + src;
+            }
+            const resultEl = document.getElementById('ting-gw-test-result');
+            if (resultEl && st) resultEl.textContent = st.ok ? `✓ 上次测试：${st.message}${st.sources ? `（${st.sources} 个来源）` : ''}` : `✗ 上次测试：${st.message}`;
+        } catch (e) {
+            if (statusEl) { statusEl.className = 'gw-status gw-bad'; statusEl.textContent = '● 读取失败'; }
+        }
+    }
+
+    /** 保存配置（密码留空=沿用）+ 立即测试连接 */
+    async saveTingGateway() {
+        const g = (id) => (document.getElementById(id)?.value || '').trim();
+        const url = g('ting-gw-url');
+        const user = g('ting-gw-user');
+        const password = g('ting-gw-password');
+        const resultEl = document.getElementById('ting-gw-test-result');
+        if (resultEl) resultEl.textContent = '正在保存并测试…';
+        try {
+            const res = await this.request('/api/admin/gateway-config', {
+                method: 'POST',
+                body: JSON.stringify({ url, user, password: password || undefined }),
+            });
+            const d = (res && res.data) || {};
+            const st = d.status || {};
+            if (resultEl) resultEl.textContent = st.ok
+                ? `✓ 已保存，连接正常${st.sources ? `（${st.sources} 个来源）` : ''}`
+                : `已保存，但测试失败：${st.message || '未知原因'}`;
+            showSuccess(st.ok ? '网关配置已保存，连接正常' : '网关配置已保存，但连接异常，请检查地址/账号');
+            // 回填：密码框清空，避免明文滞留
+            const pw = document.getElementById('ting-gw-password');
+            if (pw) pw.value = '';
+            if (d.hasPassword && pw) pw.placeholder = '已加密保存，留空=不修改';
+            if (document.getElementById('ting-gateway-status')) await this.refreshTingGateway();
+        } catch (e) {
+            if (resultEl) resultEl.textContent = `保存失败：${e.message}`;
+            showError(`保存失败：${e.message}`);
+        }
+    }
+
+    /** 仅测试当前生效配置（不改动数据） */
+    async testTingGateway() {
+        const resultEl = document.getElementById('ting-gw-test-result');
+        if (resultEl) resultEl.textContent = '正在测试…';
+        try {
+            const res = await this.request('/api/admin/gateway-config/test', { method: 'POST' });
+            if (resultEl) resultEl.textContent = res && res.ok
+                ? `✓ 连接正常${res.sources ? `（${res.sources} 个来源）` : ''}`
+                : `✗ 连接失败：${(res && res.message) || '未知原因'}`;
+            if (res && res.ok) showSuccess(`连接正常${res.sources ? `（${res.sources} 个来源）` : ''}`);
+            else showError(`连接失败：${(res && res.message) || '未知原因'}`);
+        } catch (e) {
+            if (resultEl) resultEl.textContent = `测试失败：${e.message}`;
+            showError(`测试失败：${e.message}`);
         }
     }
 

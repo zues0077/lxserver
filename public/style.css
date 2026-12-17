@@ -7844,3 +7844,76 @@ form.config-page.cfg-rows .config-group-grid > .config-card.config-card--danger 
 #view-config.cfg-rows .config-subnav-item {
     padding: 0.46rem 0.95rem;
 }
+
+/* ============================================================
+   平台账号页改版（2026-12-17）
+   只新增样式，不覆盖 .music-acc-* 既有渲染逻辑，功能零改动。
+   ============================================================ */
+
+/* 三张卡片之间的呼吸间距 + 分区小标题 */
+.accounts-view-inner { display: flex; flex-direction: column; gap: 1.1rem; }
+.accounts-sec-title {
+    display: flex;
+    align-items: baseline;
+    gap: .7rem;
+    font-size: .82rem;
+    font-weight: 700;
+    letter-spacing: .05em;
+    color: var(--text-primary, inherit);
+    margin: .55rem .15rem -.25rem;
+}
+.accounts-sec-title::before {
+    content: '';
+    width: 3px;
+    height: .95em;
+    border-radius: 2px;
+    background: linear-gradient(180deg, #6366f1, #a855f7);
+}
+.accounts-sec-title > span {
+    font-size: .72rem;
+    font-weight: 500;
+    letter-spacing: 0;
+    color: var(--text-muted, #7b8496);
+}
+
+/* ---- zues-ting 网关卡片 ---- */
+.gw-status {
+    flex-shrink: 0;
+    white-space: nowrap;
+    font-size: .78rem;
+    font-weight: 600;
+    padding: .28rem .7rem;
+    border-radius: 999px;
+    background: rgba(127, 127, 127, .14);
+    color: var(--text-secondary, #8b8b8b);
+    border: 1px solid rgba(127, 127, 127, .2);
+}
+.gw-status.gw-ok {
+    background: rgba(16, 185, 129, .14);
+    color: #059669;
+    border-color: rgba(16, 185, 129, .35);
+}
+.gw-status.gw-bad {
+    background: rgba(239, 68, 68, .13);
+    color: #dc2626;
+    border-color: rgba(239, 68, 68, .3);
+}
+.gw-fields {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: .9rem 1.1rem;
+}
+.gw-field { display: flex; flex-direction: column; gap: .38rem; min-width: 0; }
+.gw-field > span { font-size: .78rem; font-weight: 600; color: var(--text-secondary, #8b8b8b); }
+.gw-field-full { grid-column: 1 / -1; }
+.gw-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .6rem .8rem;
+    margin-top: 1rem;
+}
+.gw-actions .config-hint-text { font-size: .78rem; }
+@media (max-width: 680px) {
+    .gw-fields { grid-template-columns: 1fr; }
+}

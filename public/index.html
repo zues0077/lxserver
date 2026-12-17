@@ -619,6 +619,7 @@
                 <!-- 平台账号视图：用自己的会员账号听各平台歌曲 -->
                 <div id="view-accounts" class="view">
                     <div class="accounts-view-inner">
+                        <div class="accounts-sec-title">音乐平台账号 <span>主账号取链 · 副号冷备</span></div>
                         <!-- ===== 平台账号：用自己的会员账号听各平台歌曲 ===== -->
                         <!-- 刻意放在 form 之外：Cookie 是登录凭证，不走「保存配置」那条提交链路，
                              而是通过 /api/music/accounts 单独加密存储，避免被配置备份/WebDAV 带上云。 -->
@@ -845,7 +846,52 @@
                             </div>
                         </div>
 
+                        <!-- ===== zues-ting 网关连接：有声书来源，管理员统一配置（密码加密） ===== -->
+                        <div class="accounts-sec-title">音源服务连接 <span>zues-ting</span></div>
+                        <div class="config-card glass" id="ting-gateway-card">
+                            <div class="config-card-header">
+                                <div class="config-card-icon">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                        <path d="M5 12h14M12 5v14" />
+                                        <circle cx="12" cy="12" r="9" />
+                                    </svg>
+                                </div>
+                                <div style="flex: 1; min-width: 0;">
+                                    <h3 class="config-card-title">zues-ting 有声书网关</h3>
+                                    <p class="config-card-desc">
+                                        配置后「有声书」栏目即可使用网关内的懒人、番茄、荔枝、蜻蜓、喜马拉雅等来源。地址与账号后台填一次即可，不用改环境变量；密码加密存储、不明文回显。
+                                    </p>
+                                </div>
+                                <span id="ting-gateway-status" class="gw-status">检查中…</span>
+                            </div>
+                            <div class="config-card-body">
+                                <div class="gw-fields">
+                                    <label class="gw-field gw-field-full">
+                                        <span>网关地址</span>
+                                        <input type="text" id="ting-gw-url" class="config-input" placeholder="http://网关地址:端口（留空=用环境变量）">
+                                    </label>
+                                    <label class="gw-field">
+                                        <span>用户名</span>
+                                        <input type="text" id="ting-gw-user" class="config-input" placeholder="admin">
+                                    </label>
+                                    <label class="gw-field">
+                                        <span>密码</span>
+                                        <input type="password" id="ting-gw-password" class="config-input" placeholder="留空=沿用旧密码">
+                                    </label>
+                                </div>
+                                <p class="config-hint-text" id="ting-gw-hint" style="margin-top:8px;">
+                                    密码加密存储、不明文回显；留空表示不修改。地址留空则回退到容器环境变量配置。
+                                </p>
+                                <div class="gw-actions">
+                                    <button type="button" class="btn-primary" onclick="app.saveTingGateway()">保存并测试连接</button>
+                                    <button type="button" class="btn-secondary" onclick="app.testTingGateway()">仅测试连接</button>
+                                    <span id="ting-gw-test-result" class="config-hint-text" style="margin:0;"></span>
+                                </div>
+                            </div>
+                        </div>
+
                         <!-- ===== Ting Reader NAS 账号：有声书来源，管理员统一配置 ===== -->
+                        <div class="accounts-sec-title">有声书书库 <span>Ting Reader NAS</span></div>
                         <div class="config-card glass" id="tingreader-nas-card">
                             <div class="config-card-header">
                                 <div class="config-card-icon">

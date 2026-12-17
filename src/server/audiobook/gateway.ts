@@ -9,15 +9,17 @@
  */
 import http from 'node:http'
 import https from 'node:https'
+import { getPlainConfig } from '../gatewayConfigStore'
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36'
 
-/** 网关配置：服务端环境变量，前端/请求不可覆盖 */
+/**
+ * 网关配置：后台「平台账号」页保存的值优先，未配置时回退容器环境变量（兼容既有部署）。
+ * 前端/请求不可覆盖，防 SSRF/凭证泄露。
+ */
 export function gatewayConfig() {
-  const baseUrl = (process.env.AUDIOBOOK_GATEWAY_URL || '').replace(/\/$/, '')
-  const user = process.env.AUDIOBOOK_GATEWAY_USER || ''
-  const pass = process.env.AUDIOBOOK_GATEWAY_PASS || ''
-  return { baseUrl, user, pass, enabled: !!baseUrl }
+  const cfg = getPlainConfig()
+  return { baseUrl: cfg.baseUrl, user: cfg.user, pass: cfg.pass, enabled: !!cfg.baseUrl }
 }
 
 interface GwResult { status: number; body: any }
@@ -54,8 +56,28 @@ function gwRequest(pathAndQuery: string, timeoutMs = 12000): Promise<GwResult> {
 
 export interface GatewaySource { id: string; name: string }
 
+/** 后台「测试连接」用：健康检查 + 数一下来源数。复用 gwRequest，天然走后台优先配置。 */
+export async function testGatewayConnection(): Promise<{ ok: boolean; message: string; sources: number }> {
+  const cfg = gatewayConfig()
+  if (!cfg.baseUrl) return { ok: false, message: '未配置网关地址', sources: 0 }
+  try {
+    const h = await gwRequest('/healthz', 8000)
+    if (h.status !== 200) return { ok: false, message: `健康检查失败：HTTP ${h.status}`, sources: 0 }
+    let sources = 0
+    try {
+      const s = await gwRequest('/sources', 8000)
+      if (s.status === 200 && Array.isArray(s.body?.sources)) sources = s.body.sources.length
+    } catch { /* 来源数拿不到不影响连通结论 */ }
+    return { ok: true, message: '连接正常', sources }
+  } catch (e: any) {
+    return { ok: false, message: e?.message || String(e), sources: 0 }
+  }
+}
+
 // 网关插件列表（/sources）：5 分钟缓存，供 lxserver 发现 tomato/qtfm 等子源
 let gwSourcesCache: { at: number; list: GatewaySource[] } | null = null
+/** 后台改了网关地址/账号后调用，避免沿用旧地址的来源缓存 */
+export function invalidateGatewayCache(): void { gwSourcesCache = null }
 export async function gatewaySources(): Promise<GatewaySource[]> {
   if (gwSourcesCache && Date.now() - gwSourcesCache.at < 5 * 60 * 1000) return gwSourcesCache.list
   const r = await gwRequest('/sources', 8000)
