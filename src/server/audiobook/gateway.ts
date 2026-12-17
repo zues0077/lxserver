@@ -1,7 +1,7 @@
 /**
  * zues-ting 有声书网关 adapter（2026-12-15）。
  *
- * 连接自建的插件化有声书网关（zues-ting，部署在 246:17960）：
+ * 连接自建的插件化有声书网关（zues-ting，部署在自建服务器上）：
  *   - 搜索 GET /search?source=lrts&q=&page=
  *   - 章节 GET /chapters?book_id=<source:bookId>
  *   - 取链 GET /audio?chapter_id=<复合章节ID>（返回腾讯CDN直链）

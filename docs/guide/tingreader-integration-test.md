@@ -7,7 +7,7 @@
 - 生产容器 17950 全程未动。
 
 ## 验证用 NAS（写入测试容器数据）
-- 名称 7916tingreader，内网 `http://192.168.1.246:7916`，公网 `https://treader.fnosliu.de5.net:52141`
+- 名称 7916tingreader，内网 `http://192.168.1.10:7916`，公网 `https://ting.example.com:52141`
 - 管理员后台接口添加，落盘 `data/tingreader-nas.json`，密码为 AES-256-GCM 密文（`iv:tag:ciphertext`），与平台账号共用 `data/.music-account-key`。
 
 ## 逐项结果（全部通过）
@@ -19,7 +19,7 @@
 | 4 | 连通测试 | 内网地址登录成功，识别 Ting Reader v2.0.8 |
 | 5 | 搜索本地书库 | `source=tingreader&name=小说` 返回 8 本，字段归一化正确，id 带 nasId 前缀 |
 | 6 | 详情+章节 | 19 集，title/duration/songInfo 正确，内网来源 baseUrl=内网 |
-| 7 | 取链 | 返回 `http://192.168.1.246:7916/api/stream/{id}?token=JWT`，纯直连无中转 |
+| 7 | 取链 | 返回 `http://192.168.1.10:7916/api/stream/{id}?token=JWT`，纯直连无中转 |
 | 8 | 音频直连 | HEAD 200、`audio/mp4`、3MB、`Accept-Ranges: bytes` |
 | 9 | 内外网切换（详情） | 内网 IP→内网地址；`XFF:8.8.8.8`→公网地址 |
 | 10 | 内外网切换（取链） | 内网→7916；`XFF:8.8.8.8`→52141，均带 token |

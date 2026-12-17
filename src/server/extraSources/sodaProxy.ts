@@ -11,7 +11,7 @@
  * 配置（二选一，后台面板优先）：
  *
  *   qishui.proxyUrl   ← 后台「汽水签名器」卡片里填（与 signerUrl 同一处）
- *   QISHUI_PROXY_URL=http://192.168.1.246:18090
+ *   QISHUI_PROXY_URL=http://192.168.1.10:18090
  *
  * 协议（对应 zues0077/lxserver-soda-proxy）：
  *   GET {base}/health                              → {ok:true, service:'soda-proxy'}

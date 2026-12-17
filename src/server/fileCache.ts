@@ -603,7 +603,7 @@ const detectAudioContainer = (filePath: string) => {
  * 是 `enca` 而不是 `mp4a`，并带 `senc`/`saiz`/`tenc` 样本加密表。
  * 这种文件浏览器 `<audio>` 一律解码失败，而它又能通过「时长/码率」校验（元数据是明文的），
  * 于是被当成命中缓存返回 → 播放失败 → 换源 → 又命中同一个文件 → 无限换源循环。
- * 实测 246 上 7 个汽水缓存里 4 个是这种残骸。
+ * 实测服务器上 7 个汽水缓存里 4 个是这种残骸。
  */
 const encryptedAudioCache = new Map<string, { key: string; encrypted: boolean }>()
 

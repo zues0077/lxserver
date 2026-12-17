@@ -8,7 +8,7 @@ import { checkLiteralTarget, classifyAddress, createGuardedLookup } from '../src
  * 自定义源出站护栏（requestGuard）回归。
  *
  * 背景：lx.request 曾经完全不做地址校验，源脚本能把容器当内网跳板
- * （246 实测 http://192.168.1.246:9527/health 直接 200/31KB）。
+ * （246 实测 http://192.168.1.10:9527/health 直接 200/31KB）。
  */
 
 test('IPv4 内网与保留网段全部识别', () => {
@@ -16,7 +16,7 @@ test('IPv4 内网与保留网段全部识别', () => {
         '127.0.0.1', '127.255.255.254',
         '10.0.0.1', '10.255.255.255',
         '172.16.0.1', '172.31.255.255',
-        '192.168.1.246', '192.168.0.1',
+        '192.168.1.10', '192.168.0.1',
         '169.254.169.254', // 云 metadata
         '0.0.0.0', '100.64.0.1', // CGNAT
         '224.0.0.1', '255.255.255.255',
@@ -37,7 +37,7 @@ test('公网 IPv4 不被误杀', () => {
 test('IPv6 私网/映射地址与展开写法都识别', () => {
     const blocked = [
         '::1', '0:0:0:0:0:0:0:1',
-        '::', '::ffff:127.0.0.1', '::ffff:192.168.1.246',
+        '::', '::ffff:127.0.0.1', '::ffff:192.168.1.10',
         'fc00::1', 'fd12:3456::1',
         'fe80::1', 'febf::1',
         'ff02::1',
@@ -93,7 +93,7 @@ test('域名解析到本机同样被拦（防 DNS rebinding 的同一入口）',
 
 test('请求前字面量预检：IP 写死的内网地址直接拒，域名放行交给 lookup', () => {
     assert.equal(checkLiteralTarget('http://127.0.0.1:9527/health').ok, false)
-    assert.equal(checkLiteralTarget('http://192.168.1.246:8191/').ok, false)
+    assert.equal(checkLiteralTarget('http://192.168.1.10:8191/').ok, false)
     assert.equal(checkLiteralTarget('http://169.254.169.254/latest/meta-data/').ok, false)
     assert.equal(checkLiteralTarget('http://[::1]:9527/').ok, false)
     // 域名交给 lookup 阶段判定，这里必须放行（否则会把正常源全掐死）
@@ -107,8 +107,8 @@ test('NAS 管理口 / 云元数据 / 局域网其它主机在 URL 层就被拦�
     // 报告里「未验证 169.254.169.254 与 NAS 5666 管理口」那两条，用护栏判定即可覆盖：
     // 真发请求只会在 NAS 管理口留探测记录，而拦截逻辑是否生效完全可以在本地断言。
     const blocked = [
-        'http://192.168.1.246:5666/',            // fnOS NAS 管理口
-        'http://192.168.1.246:5670/',            // trim 管理端口
+        'http://192.168.1.10:5666/',            // fnOS NAS 管理口
+        'http://192.168.1.10:5670/',            // trim 管理端口
         'http://169.254.169.254/latest/meta-data/iam/security-credentials/', // 云 metadata
         'http://172.16.0.1/', 'http://10.1.2.3:8080/', 'http://192.168.0.10/',
         'http://[fe80::1]/', 'http://[fd00::1]:80/',

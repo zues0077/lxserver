@@ -27,7 +27,7 @@
 | Check | Note |
 | :--- | :--- |
 | fnOS has the "Docker" app installed | Install from App Center; you should see "Images / Containers / Compose" tabs |
-| You can reach the fnOS console | Default `http://<NAS IP>:5670` (plain HTTP). This tutorial uses `192.168.1.246` as example |
+| You can reach the fnOS console | Default `http://<NAS IP>:5670` (plain HTTP). This tutorial uses `192.168.1.10` as example |
 | A shared folder is planned | e.g. `/vol1/1000/docker/lxserver/`, the four mounts go under it |
 | Image source can reach GHCR | fnOS usually supports an accelerator. We use `ghcr.nju.edu.cn` throughout (next section) |
 | Port is free | Container port is fixed `9527`; host port is your choice (we use `17950`), proxy / clients use the host port |
@@ -53,7 +53,7 @@ The official image is on GitHub Packages (`ghcr.io/zues0077/lxserver`). Pulling 
 
 ## 2. Open the fnOS Docker app
 
-1. Log into the fnOS console (`http://192.168.1.246:5670`).
+1. Log into the fnOS console (`http://192.168.1.10:5670`).
 2. Find the **Docker** app in App Center or on the desktop, and open it.
 3. You'll see tabs: **Images**, **Containers**, **Compose** (names may vary slightly by version, but the functions are the same).
 
@@ -150,11 +150,11 @@ In the "**Environment / Env**" page, add (at minimum change the admin password):
 fnOS has no `docker logs`, so **verify with `/health`**:
 
 ```
-http://192.168.1.246:17950/health
+http://192.168.1.10:17950/health
 ```
 
 - Returns a JSON (with source count, probe, guard status) = service is healthy.
-- You can also open the player directly: `http://192.168.1.246:17950/`, console: `http://192.168.1.246:17950/admin` (password = your `ADMIN_PASSWORD`).
+- You can also open the player directly: `http://192.168.1.10:17950/`, console: `http://192.168.1.10:17950/admin` (password = your `ADMIN_PASSWORD`).
 
 > First step in the console: re-check admin password and player auth under "System Settings", and confirm the restart policy took effect.
 
@@ -180,9 +180,9 @@ Not mandatory, but **strongly recommended on public networks** (hide port + HTTP
 
 ## 7. Connect clients / players
 
-- **Web player**: `http://192.168.1.246:17950/` (or proxy domain `https://music.example.com/`).
-- **LX Music client**: Settings → Sync Settings → custom server, URL `http://192.168.1.246:17950/<username>` (user-path mode), password = user password.
-- **Subsonic client** (Navidrome-like / Feishin): server address `http://192.168.1.246:17950/rest`, log in with a console-created user.
+- **Web player**: `http://192.168.1.10:17950/` (or proxy domain `https://music.example.com/`).
+- **LX Music client**: Settings → Sync Settings → custom server, URL `http://192.168.1.10:17950/<username>` (user-path mode), password = user password.
+- **Subsonic client** (Navidrome-like / Feishin): server address `http://192.168.1.10:17950/rest`, log in with a console-created user.
 
 > Behind a proxy use the proxy domain; port/path rules match the main deployment page [Service Access & Client Connection](./getting-started#服务访问与客户端连接指引).
 

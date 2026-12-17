@@ -11,7 +11,7 @@
 ## 根因（核实过）
 1. **Ting Reader 书封面**：`/api/books` 返回的 `cover_url` 是第三方图床外链（xmcdn/qtfm/lrts/豆瓣），很多带 `#referer=` 防盗链参数。原 adapter 直接把外链塞给浏览器 `<img>`，被防盗链拦截 → 加载失败 → bookCard 的 onerror 只是 `display:none`，留下空白块。
 2. Ting Reader 自带 `/api/proxy/cover?path=<原url>&token=<JWT>` 能服务端代取、绕开防盗链（实测 qtfm 那张 200 / 479KB）。
-3. 封面代理从**服务器**去连 NAS：7916 那台的内网地址曾被编辑测试清空只剩公网，经公网域名让 Ting Reader 下载第三方图会超时（15s → 404）。补回内网地址 `http://192.168.1.246:7916`（服务器与 NAS 同机）后 0.6s 成功。
+3. 封面代理从**服务器**去连 NAS：7916 那台的内网地址曾被编辑测试清空只剩公网，经公网域名让 Ting Reader 下载第三方图会超时（15s → 404）。补回内网地址 `http://192.168.1.10:7916`（服务器与 NAS 同机）后 0.6s 成功。
 
 ## 修复
 - adapter 新增 `fetchCover()`：内网优先、公网回退，用 NAS 凭证调 Ting Reader `/api/proxy/cover`，返回图片 buffer。
