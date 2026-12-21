@@ -13511,6 +13511,36 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               }
               if (kgliteScheduleDirty) musicAccount.rescheduleKugouLiteVipAutoClaim()
 
+              // 网易云每日签到领奖：开关 / 开始时间 / 账号间隔（改完立即重排）
+              let neteaseBenefitsDirty = false
+              if (newConfig['musicAccount.netease.benefitsEnabled'] !== undefined) {
+                global.lx.config['musicAccount.netease.benefitsEnabled'] = !!newConfig['musicAccount.netease.benefitsEnabled']
+                neteaseBenefitsDirty = true
+              }
+              if (newConfig['musicAccount.netease.startHour'] !== undefined) {
+                const h = Number(newConfig['musicAccount.netease.startHour'])
+                global.lx.config['musicAccount.netease.startHour'] = Number.isFinite(h) ? Math.min(23, Math.max(0, Math.floor(h))) : 8
+                neteaseBenefitsDirty = true
+              }
+              {
+                const lo = Number(newConfig['musicAccount.netease.gapMinSeconds'])
+                const hi = Number(newConfig['musicAccount.netease.gapMaxSeconds'])
+                if (Number.isFinite(lo)) {
+                  global.lx.config['musicAccount.netease.gapMinSeconds'] = Math.min(3600, Math.max(5, Math.floor(lo)))
+                  neteaseBenefitsDirty = true
+                }
+                if (Number.isFinite(hi)) {
+                  global.lx.config['musicAccount.netease.gapMaxSeconds'] = Math.min(3600, Math.max(5, Math.floor(hi)))
+                  neteaseBenefitsDirty = true
+                }
+                const cLo = Number(global.lx.config['musicAccount.netease.gapMinSeconds'])
+                const cHi = Number(global.lx.config['musicAccount.netease.gapMaxSeconds'])
+                if (Number.isFinite(cLo) && Number.isFinite(cHi) && cLo > cHi) {
+                  global.lx.config['musicAccount.netease.gapMinSeconds'] = cHi
+                }
+              }
+              if (neteaseBenefitsDirty) musicAccount.rescheduleNeteaseBenefits()
+
               if (newConfig['configBackup.enable'] !== undefined) global.lx.config['configBackup.enable'] = !!newConfig['configBackup.enable']
               if (newConfig['configBackup.retentionDays'] !== undefined) {
                 const rd = Number(newConfig['configBackup.retentionDays'])
@@ -14342,8 +14372,33 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             }
             if (refreshDirty) musicAccount.rescheduleKugouLiteTokenRefresh()
             if (kgliteDirty) musicAccount.rescheduleKugouLiteVipAutoClaim()
+            // 网易云每日签到领奖：开关/开始时间/账号间隔，改完立即重排
+            let neteaseBenefitsDirty = false
+            if (typeof patch.neteaseBenefitsEnabled === 'boolean') {
+              global.lx.config['musicAccount.netease.benefitsEnabled'] = patch.neteaseBenefitsEnabled
+              neteaseBenefitsDirty = true
+            }
+            if (typeof patch.neteaseBenefitsStartHour === 'number' && Number.isFinite(patch.neteaseBenefitsStartHour)) {
+              global.lx.config['musicAccount.netease.startHour'] = Math.min(23, Math.max(0, Math.floor(patch.neteaseBenefitsStartHour)))
+              neteaseBenefitsDirty = true
+            }
+            if (typeof patch.neteaseBenefitsGapMin === 'number' && Number.isFinite(patch.neteaseBenefitsGapMin)) {
+              global.lx.config['musicAccount.netease.gapMinSeconds'] = Math.min(3600, Math.max(5, Math.floor(patch.neteaseBenefitsGapMin)))
+              neteaseBenefitsDirty = true
+            }
+            if (typeof patch.neteaseBenefitsGapMax === 'number' && Number.isFinite(patch.neteaseBenefitsGapMax)) {
+              global.lx.config['musicAccount.netease.gapMaxSeconds'] = Math.min(3600, Math.max(5, Math.floor(patch.neteaseBenefitsGapMax)))
+              neteaseBenefitsDirty = true
+            }
+            {
+              const nLo = Number(global.lx.config['musicAccount.netease.gapMinSeconds'])
+              const nHi = Number(global.lx.config['musicAccount.netease.gapMaxSeconds'])
+              if (Number.isFinite(nLo) && Number.isFinite(nHi) && nLo > nHi) global.lx.config['musicAccount.netease.gapMinSeconds'] = nHi
+            }
+            if (neteaseBenefitsDirty) musicAccount.rescheduleNeteaseBenefits()
             if (typeof global.lx?.saveConfig === 'function') global.lx.saveConfig()
             const kgliteCfg = musicAccount.getKugouLiteAutoClaimConfig()
+            const neteaseBenefitsCfg = musicAccount.getNeteaseBenefitsConfig()
             res.writeHead(200, { 'Content-Type': 'application/json' })
             res.end(JSON.stringify({ success: true, data: {
               enabled: musicAccount.isEnabled(),
@@ -14359,6 +14414,10 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               kgliteTokenRefresh: musicAccount.getKugouLiteTokenRefreshConfig().enabled,
               kgliteTokenRefreshMinDays: musicAccount.getKugouLiteTokenRefreshConfig().minDays,
               kgliteTokenRefreshMaxDays: musicAccount.getKugouLiteTokenRefreshConfig().maxDays,
+              neteaseBenefitsEnabled: neteaseBenefitsCfg.enabled,
+              neteaseBenefitsStartHour: neteaseBenefitsCfg.startHour,
+              neteaseBenefitsGapMin: neteaseBenefitsCfg.gapMinSeconds,
+              neteaseBenefitsGapMax: neteaseBenefitsCfg.gapMaxSeconds,
               autoSwitch: global.lx.config['musicAccount.autoSwitch'] || {},
               healthCheck: musicAccount.getHealthCheckState(),
             } }))
@@ -15991,6 +16050,12 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
       musicAccount.startKugouLiteTokenRefresh()
     } catch (e: any) {
       console.warn('[平台账号] 概念版登录态续期启动失败（不影响服务运行）:', e?.message || e)
+    }
+    // 网易云每日签到领奖：云贝签到/连签奖励/黑胶乐签/成长值/任务领奖（默认开、幂等）
+    try {
+      musicAccount.startNeteaseBenefits()
+    } catch (e: any) {
+      console.warn('[平台账号] 网易云每日签到领奖启动失败（不影响服务运行）:', e?.message || e)
     }
   })
 

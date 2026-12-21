@@ -1,0 +1,396 @@
+/**
+ * 网易云音乐 —— 每日签到领奖任务
+ *
+ * 只做低风险、幂等的每日福利：云贝签到、连签奖励、黑胶乐签、VIP 成长值一键领、
+ * 已完成的云贝任务领奖。用平台账号里已有的 wy Cookie（MUSIC_U），不碰账号密码。
+ *
+ * 设计原则（与概念版自动补领一致）：
+ *   - 与「启用账号取链」开关解耦：那是「要不要用账号取链播放」，这是账号自身权益维护；
+ *   - 默认开、可关；每天一次；账号之间随机错峰；失败静默，不打断别的账号；
+ *   - 账本落盘防重复（按 账号+日期 记已完成任务），容器重启不会重复领；
+ *   - cookie 明文绝不写日志。
+ */
+import fs from 'node:fs'
+import path from 'node:path'
+import { weapi } from '@/modules/utils/musicSdk/wy/utils/crypto.js'
+import { request, withTimeout } from './http'
+import * as store from './store'
+import { getMusicAccountDataDir } from './store'
+
+const REFERER = 'https://music.163.com/'
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+const MUSIC_BASE = 'https://music.163.com'
+
+function config(): any {
+  return global.lx?.config || {}
+}
+
+function num(key: string, def: number, min: number, max: number): number {
+  const v = Number(config()[key])
+  if (!Number.isFinite(v)) return def
+  return Math.min(max, Math.max(min, Math.floor(v)))
+}
+
+export interface NeteaseBenefitsConfig {
+  enabled: boolean
+  startHour: number
+  gapMinSeconds: number
+  gapMaxSeconds: number
+}
+
+export function getNeteaseBenefitsConfig(): NeteaseBenefitsConfig {
+  const c = config()
+  const enabled = c['musicAccount.netease.benefitsEnabled'] !== false
+  let lo = num('musicAccount.netease.gapMinSeconds', 60, 5, 3600)
+  let hi = num('musicAccount.netease.gapMaxSeconds', 600, 5, 3600)
+  if (lo > hi) [lo, hi] = [hi, lo]
+  return {
+    enabled,
+    startHour: num('musicAccount.netease.startHour', 8, 0, 23),
+    gapMinSeconds: lo,
+    gapMaxSeconds: hi,
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms))
+}
+
+/** 账号之间错峰：区间内随机整数秒（固定间隔会形成等差序列，更像脚本） */
+function pickGapSeconds(min: number, max: number): number {
+  if (max <= min) return min
+  return min + Math.floor(Math.random() * (max - min + 1))
+}
+
+function dayKey(d: Date = new Date()): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+// ---------------- 账本 ----------------
+// 单独文件，不混进加密的账号库（每次领奖都改写整份账号文件太重）。
+// 按 账号+日期 记今天已经跑过哪些任务，防止同日重入重复请求。
+const LEDGER_FILE = 'netease-benefits-ledger.json'
+const KEEP_DAYS = 14
+
+interface BenefitsAccountEntry {
+  id: string
+  label: string
+  ranAt: number
+  /** 每个任务的结果摘要（不含 cookie） */
+  results: Record<string, string>
+}
+interface BenefitsLedgerFile {
+  version: number
+  days: Record<string, { date: string; accounts: BenefitsAccountEntry[]; updatedAt: number }>
+}
+const EMPTY: BenefitsLedgerFile = { version: 1, days: {} }
+
+function ledgerPath(): string {
+  return path.join(getMusicAccountDataDir(), LEDGER_FILE)
+}
+function readLedger(): BenefitsLedgerFile {
+  const file = ledgerPath()
+  if (!fs.existsSync(file)) return { ...EMPTY, days: {} }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf-8'))
+    if (!parsed || typeof parsed !== 'object' || !parsed.days) return { ...EMPTY, days: {} }
+    return { version: 1, days: parsed.days }
+  } catch {
+    return { ...EMPTY, days: {} }
+  }
+}
+function writeLedger(data: BenefitsLedgerFile): void {
+  const file = ledgerPath()
+  try {
+    const tmp = `${file}.tmp`
+    fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 })
+    fs.renameSync(tmp, file)
+  } catch (e: any) {
+    console.log(`[平台账号] 网易云福利账本写入失败（忽略）：${e?.message || e}`)
+  }
+}
+function pruneLedger(data: BenefitsLedgerFile): void {
+  const keys = Object.keys(data.days).sort()
+  if (keys.length <= KEEP_DAYS) return
+  for (const k of keys.slice(0, keys.length - KEEP_DAYS)) delete data.days[k]
+}
+/** 今天是否已为该账号跑过（幂等保护） */
+function ranToday(id: string): boolean {
+  try {
+    const day = readLedger().days[dayKey()]
+    return Boolean(day?.accounts?.find(a => a.id === id))
+  } catch {
+    return false
+  }
+}
+function markRan(id: string, label: string, results: Record<string, string>): void {
+  const data = readLedger()
+  const key = dayKey()
+  const day = data.days[key] || { date: key, accounts: [], updatedAt: 0 }
+  const entry: BenefitsAccountEntry = { id, label, ranAt: Date.now(), results }
+  const idx = day.accounts.findIndex(a => a.id === id)
+  if (idx >= 0) day.accounts[idx] = entry
+  else day.accounts.push(entry)
+  day.updatedAt = Date.now()
+  data.days[key] = day
+  pruneLedger(data)
+  writeLedger(data)
+}
+
+// ---------------- 请求封装 ----------------
+interface Resp { code?: number; [k: string]: any }
+
+/** weapi（加密）POST：大多数 /weapi/... 任务接口走这条。baseUrl 用于 interface.music.163.com 这类接口 */
+async function weapiPost(path: string, payload: any, cookie: string, baseUrl: string = MUSIC_BASE): Promise<Resp> {
+  const { params, encSecKey } = weapi(payload)
+  const form = new URLSearchParams({ params, encSecKey }).toString()
+  const res = await withTimeout(request<Resp>(baseUrl + path, {
+    method: 'post',
+    headers: {
+      'User-Agent': UA,
+      'Content-Type': 'application/x-www-form-urlencoded',
+      Referer: REFERER,
+      Cookie: cookie,
+    },
+    form,
+  }), 12000, `网易云福利 ${path}`)
+  return res.body || {}
+}
+
+/** 明文 /api/ POST：云贝签到等轻量接口只需 MUSIC_U，不必加密 */
+async function apiPost(path: string, cookie: string): Promise<Resp> {
+  const res = await withTimeout(request<Resp>(MUSIC_BASE + path, {
+    method: 'post',
+    headers: {
+      'User-Agent': UA,
+      'Content-Type': 'application/x-www-form-urlencoded',
+      Referer: REFERER,
+      Cookie: cookie,
+    },
+    form: '',
+  }), 12000, `网易云福利 ${path}`)
+  return res.body || {}
+}
+
+function ok(r: Resp): boolean {
+  return r?.code === 200
+}
+
+// ---------------- 6 个任务 ----------------
+
+/** 1. 云贝签到（明文接口，只需 MUSIC_U；-2/已签到 视为幂等成功） */
+async function taskYunbeiSign(cookie: string): Promise<string> {
+  const r = await apiPost('/api/pointmall/user/sign', cookie)
+  if (ok(r)) {
+    const yunbei = r?.data?.yunbeiNum
+    return `签到成功${typeof yunbei === 'number' ? `（云贝 ${yunbei}）` : ''}`
+  }
+  if (r?.code === -2 || r?.data?.sign === true) return '今日已签到'
+  return `签到失败 code=${r?.code ?? '?'}`
+}
+
+/** 2. 连签奖励：查进度，遇到可领的 baseLotteryId 就领 */
+async function taskContinuousSignReward(cookie: string): Promise<string> {
+  // 路径按 chaunsin 2026-12 实现：进度用 /sign/config（老 /sign/progress 已 404）
+  const progress = await weapiPost('/weapi/pointmall/user/sign/config', { csrf_token: '' }, cookie)
+  if (!ok(progress)) return `连签进度查询失败 code=${progress?.code ?? '?'}`
+  const cfgList = progress?.data?.lotteryConfig || progress?.lotteryConfig || []
+  let claimed = 0
+  for (const item of Array.isArray(cfgList) ? cfgList : []) {
+    const id = item?.baseLotteryId
+    if (!(id > 0) || item?.baseLotteryStatus !== 1) continue
+    // 领奖走 interface 域名；返回 data 为 bool（true 领到 / false 已领过），code 也可能 200
+    const r = await weapiPost(
+      '/weapi/pointmall/user/sign/lottery/get',
+      { userLotteryId: String(id), csrf_token: '' },
+      cookie,
+      'https://interface.music.163.com',
+    )
+    if (ok(r) || r?.data === true) claimed++
+  }
+  return claimed > 0 ? `连签奖励已领 ${claimed} 项` : '连签奖励无可领'
+}
+
+/** 3. 黑胶乐签 */
+async function taskVipSign(cookie: string): Promise<string> {
+  const r = await weapiPost('/weapi/vip-center-bff/task/sign', { csrf_token: '' }, cookie)
+  if (ok(r)) return '黑胶乐签成功'
+  if (r?.code === -2) return '今日已乐签'
+  return `乐签失败 code=${r?.code ?? '?'}`
+}
+
+/** 4. VIP 成长值一键领 */
+async function taskVipGrowth(cookie: string): Promise<string> {
+  const r = await weapiPost('/weapi/vipnewcenter/app/level/task/reward/getall', { csrf_token: '' }, cookie)
+  if (ok(r)) return '成长值一键领取成功'
+  return `成长值领取失败 code=${r?.code ?? '?'}`
+}
+
+/** 5. 已完成的云贝任务领奖：查 todo，对 completed 的逐个领 */
+async function taskYunbeiTodo(cookie: string): Promise<string> {
+  const todo = await weapiPost('/weapi/usertool/task/todo/query', { csrf_token: '' }, cookie)
+  if (!ok(todo)) return `任务清单查询失败 code=${todo?.code ?? '?'}`
+  // 不同版本返回结构不一：data.list / data.tasks / tasks 都兼容
+  const list = todo?.data?.list || todo?.data?.tasks || todo?.tasks || []
+  let claimed = 0
+  for (const t of Array.isArray(list) ? list : []) {
+    if (!t?.completed || t?.received) continue
+    const userTaskId = t?.userTaskId ?? t?.id
+    if (!userTaskId) continue
+    const payload: any = {
+      period: t?.period ?? '',
+      userTaskId,
+      depositCode: t?.depositCode ?? '',
+      csrf_token: '',
+    }
+    const r = await weapiPost('/weapi/usertool/task/point/receive', payload, cookie)
+    if (ok(r)) claimed++
+    await sleep(300) // 领奖接口别连打
+  }
+  return claimed > 0 ? `完成任务领奖 ${claimed} 项` : '无待领任务奖励'
+}
+
+/** 6. 签到日历（只读，写进结果摘要方便面板/日志核对，不产生写操作） */
+async function taskSignCalendar(cookie: string): Promise<string> {
+  const r = await apiPost('/api/pointmall/sign/calendar', cookie)
+  if (!ok(r)) return `签到日历查询失败 code=${r?.code ?? '?'}`
+  const signStr = r?.data?.signStr || ''
+  const days = typeof signStr === 'string' ? (signStr.match(/1/g) || []).length : 0
+  return `本月已签 ${days} 天`
+}
+
+// ---------------- 单账号执行 ----------------
+
+export interface NeteaseBenefitsAccountResult {
+  id: string
+  label: string
+  skipped?: boolean
+  reason?: string
+  results?: Record<string, string>
+}
+
+/**
+ * 跑一个 wy 账号的全部签到领奖任务。
+ * 单个任务失败不影响后续任务；整个账号的异常由调用方捕获。
+ */
+async function runAccountBenefits(acct: { id: string; label: string; cookie: string }): Promise<Record<string, string>> {
+  const tasks: Array<[string, (cookie: string) => Promise<string>]> = [
+    ['云贝签到', taskYunbeiSign],
+    ['签到日历', taskSignCalendar],
+    ['连签奖励', taskContinuousSignReward],
+    ['黑胶乐签', taskVipSign],
+    ['成长值', taskVipGrowth],
+    ['任务领奖', taskYunbeiTodo],
+  ]
+  const results: Record<string, string> = {}
+  for (const [name, fn] of tasks) {
+    try {
+      results[name] = await fn(acct.cookie)
+    } catch (e: any) {
+      results[name] = `异常：${e?.message || e}`
+    }
+    console.log(`[平台账号] 网易云福利｜${acct.label}｜${name}：${results[name]}`)
+  }
+  return results
+}
+
+/** 遍历所有 wy 账号跑一轮每日签到领奖 */
+export async function runNeteaseBenefits(opts: { force?: boolean } = {}): Promise<{
+  startedAt: number
+  halted?: string
+  accounts: NeteaseBenefitsAccountResult[]
+}> {
+  const startedAt = Date.now()
+  const cfg = getNeteaseBenefitsConfig()
+  if (!cfg.enabled && !opts.force) {
+    return { startedAt, halted: '网易云福利任务已关闭', accounts: [] }
+  }
+  const list = store.getCookies('wy').sort((a, b) => Number(b.primary) - Number(a.primary))
+  if (!list.length) {
+    return { startedAt, halted: '未配置网易云账号', accounts: [] }
+  }
+
+  const accounts: NeteaseBenefitsAccountResult[] = []
+  for (let i = 0; i < list.length; i++) {
+    const acct = list[i]
+    if (i > 0 && cfg.gapMaxSeconds > 0) {
+      const gap = pickGapSeconds(cfg.gapMinSeconds, cfg.gapMaxSeconds)
+      console.log(`[平台账号] 网易云福利｜下一个账号等 ${gap} 秒（${cfg.gapMinSeconds}~${cfg.gapMaxSeconds} 秒随机）`)
+      await sleep(gap * 1000)
+    }
+    // 幂等：手动 force 尊重用户意图照跑；定时任务当天已跑过就跳过
+    if (!opts.force && ranToday(acct.id)) {
+      console.log(`[平台账号] 网易云福利｜${acct.label}：今日已执行，本轮跳过`)
+      accounts.push({ id: acct.id, label: acct.label, skipped: true, reason: '今日已执行' })
+      continue
+    }
+    console.log(`[平台账号] 网易云福利｜${acct.label}：开始每日签到领奖`)
+    try {
+      const results = await runAccountBenefits(acct)
+      // 只有真正执行过才落账本（force 也落，避免后续定时轮次重复）
+      markRan(acct.id, acct.label, results)
+      accounts.push({ id: acct.id, label: acct.label, results })
+    } catch (e: any) {
+      const reason = `执行异常：${e?.message || e}`
+      console.log(`[平台账号] 网易云福利｜${acct.label}：${reason}`)
+      accounts.push({ id: acct.id, label: acct.label, skipped: true, reason })
+    }
+  }
+  console.log(`[平台账号] 网易云福利本轮结束：${accounts.filter(a => !a.skipped).length}/${accounts.length} 个账号执行`)
+  return { startedAt, accounts }
+}
+
+// ---------------- 调度（与概念版同一套 setTimeout 自调度模式） ----------------
+let benefitsTimer: NodeJS.Timeout | null = null
+let benefitsNextRunAt = 0
+
+function nextDailyAt(startHour: number, now = Date.now()): number {
+  const d = new Date(now)
+  const at = new Date(d.getFullYear(), d.getMonth(), d.getDate(), startHour, 0, 0, 0).getTime()
+  // 已过今天的点就排明天（同一时刻严格排明天，避免 .finally 重排时立刻再跑）
+  return at > now ? at : at + 24 * 60 * 60 * 1000
+}
+
+function scheduleNeteaseBenefits(): void {
+  if (benefitsTimer) return
+  const cfg = getNeteaseBenefitsConfig()
+  if (!cfg.enabled) {
+    benefitsNextRunAt = 0
+    console.log('[平台账号] 网易云福利任务处于关闭状态（后台开启后会自动排程，无需重启）')
+    return
+  }
+  const at = nextDailyAt(cfg.startHour)
+  benefitsNextRunAt = at
+  const delay = Math.max(1000, at - Date.now())
+  const timer = setTimeout(() => {
+    benefitsTimer = null
+    benefitsNextRunAt = 0
+    void runNeteaseBenefits()
+      .catch(e => console.log(`[平台账号] 网易云福利出错（忽略）：${e?.message || e}`))
+      .finally(() => scheduleNeteaseBenefits())
+  }, delay)
+  if (typeof timer.unref === 'function') timer.unref()
+  benefitsTimer = timer
+
+  const when = new Date(at)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  console.log(
+    `[平台账号] 网易云福利已排程：每天 ${pad(cfg.startHour)}:00 跑一次（云贝签到/连签奖励/黑胶乐签/成长值/任务领奖），`
+    + `账号间隔 ${cfg.gapMinSeconds}~${cfg.gapMaxSeconds} 秒随机；下次 ${when.getMonth() + 1}/${when.getDate()} ${pad(when.getHours())}:${pad(when.getMinutes())}`,
+  )
+}
+
+/** 启动网易云每日签到领奖 */
+export function startNeteaseBenefits(): void {
+  scheduleNeteaseBenefits()
+}
+
+/** 配置改动后重排定时器，不必重启进程 */
+export function rescheduleNeteaseBenefits(): void {
+  if (benefitsTimer) {
+    clearTimeout(benefitsTimer)
+    benefitsTimer = null
+  }
+  benefitsNextRunAt = 0
+  scheduleNeteaseBenefits()
+}

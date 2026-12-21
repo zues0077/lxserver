@@ -340,6 +340,21 @@ declare namespace LX {
     'musicAccount.kglite.tokenRefreshMaxDays'?: number
 
     /**
+     * 网易云：是否开启每日签到领奖（云贝签到/连签奖励/黑胶乐签/成长值/已完成任务领奖）。
+     * 与「启用账号取链」解耦：关掉取链也应照常维护账号权益。
+     */
+    'musicAccount.netease.benefitsEnabled'?: boolean
+
+    /** 网易云：每日签到领奖的起始小时（0-23，服务器本地时区） */
+    'musicAccount.netease.startHour'?: number
+
+    /** 网易云：多账号之间签到领奖的错峰间隔（秒）下限 */
+    'musicAccount.netease.gapMinSeconds'?: number
+
+    /** 网易云：多账号之间签到领奖的错峰间隔（秒）上限 */
+    'musicAccount.netease.gapMaxSeconds'?: number
+
+    /**
      * 是否启用自定义歌曲目录
      */
     'user.enableCustomMusicDir'?: boolean

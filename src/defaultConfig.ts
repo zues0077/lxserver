@@ -107,6 +107,13 @@ const config: LX.Config = {
   'musicAccount.kglite.tokenRefreshMinDays': 6,
   'musicAccount.kglite.tokenRefreshMaxDays': 8,
 
+  // 网易云每日签到领奖（低风险、幂等）：云贝签到/连签奖励/黑胶乐签/成长值/已完成任务领奖
+  // 与「启用账号取链」开关解耦：这是账号自身权益维护，关掉取链也应照常领。
+  'musicAccount.netease.benefitsEnabled': true, // 每日签到领奖总开关
+  'musicAccount.netease.startHour': 8, // 每天几点跑（0-23）
+  'musicAccount.netease.gapMinSeconds': 60, // 多账号之间的错峰间隔（秒，随机区间）
+  'musicAccount.netease.gapMaxSeconds': 600,
+
   // 访问路径配置
   'admin.path': '/admin', // 后台管理路径
   'player.path': '/', // 播放器路径，默认为根路径 /

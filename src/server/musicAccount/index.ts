@@ -2187,3 +2187,6 @@ export function rescheduleKugouLiteTokenRefresh(): void {
 
 // ---- 浏览器扩展包（一键同步 Cookie） ----
 export { buildExtensionZip } from './extensionZip'
+
+// ---- 网易云每日签到领奖（低风险权益维护） ----
+export { startNeteaseBenefits, rescheduleNeteaseBenefits, runNeteaseBenefits, getNeteaseBenefitsConfig } from './neteaseBenefits'
