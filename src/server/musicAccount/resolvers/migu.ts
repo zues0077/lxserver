@@ -40,7 +40,9 @@ export function authHeaders(cookie: string): Record<string, string> {
   // 只发 pacmtoken。以前这里还兜底过 migu-utoken-sessionid / LTToken，那是错的：
   // 这两个值格式和用途都不同，拿去冒充 pacmtoken 请求头必然被拒，
   // 而且会掩盖「票真的过期了」这个事实 —— 日志里看不出该刷新，只会一直以为账号坏了。
-  const token = map.pacmtoken || ''
+  // 取票口径与 discover/miguListenFreely.pickPacmToken 一致：个别导入的 Cookie 把
+  // `pacmtoken=` 挤在别的字段值里（120 实测），标准按分号切分取不到，票其实有效。
+  const token = map.pacmtoken || (/pacmtoken=([^;\s]+)/i.exec(String(cookie || ''))?.[1] || '')
   if (token) headers.pacmtoken = token
   const uid = map.mg_auth_uid || map.userid || map.userId || map.uid || ''
   if (uid) headers.uid = uid

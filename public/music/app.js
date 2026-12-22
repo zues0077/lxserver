@@ -8528,6 +8528,8 @@ async function playSong(song, index, forceQuality = null, noPlay = false, isRetr
 
     currentPlayingSong = song;
     window.currentPlayingSong = song; // expose for lyric-card.js
+    window.currentPlaylist = currentPlaylist; // expose for recommend-mode append
+    window.currentIndex = currentIndex;
     // The advertised quality is not necessarily the quality that will be played.
     // Clear the previous song's quality until URL resolution confirms the actual one.
     updatePlayerInfo(song, null);
@@ -9215,6 +9217,19 @@ function updatePlaylist(list, startIndex = 0, scope = 'local_list', shouldAddToD
     }
 }
 window.updatePlaylist = updatePlaylist;
+
+/** 队列尾部追加（推荐模式无限流续拉用，不打断当前播放） */
+window.appendToPlaylist = function (songs) {
+    if (!Array.isArray(songs) || !songs.length) return 0;
+    const before = currentPlaylist.length;
+    currentPlaylist.push(...songs);
+    window.currentPlaylist = currentPlaylist;
+    if (!document.getElementById('queue-drawer').classList.contains('translate-x-full')) {
+        renderQueue();
+    }
+    console.log(`[Queue] 尾部追加 ${currentPlaylist.length - before} 首，累计 ${currentPlaylist.length} 首`);
+    return currentPlaylist.length - before;
+};
 
 // 显示错误提示（现代化 Toast）
 // 移除旧版 showError，由后文统一的 showToast 驱动

@@ -85,6 +85,9 @@ import * as scheduler from './scheduler'
 import { getUpdatedListIds, removeUpdatedListId } from './task/networkListTask'
 import { setSongResolver, getSyncDownloadData, saveSyncDownloadData, getPinnedLeaderboards, savePinnedLeaderboards, getQishuiRoamPreference, saveQishuiRoamPreference, getUserSyncProgress, triggerUserSync, cancelUserSync, getUserSyncStorageLocation, isUserSyncRunning, migrateSyncStorage } from './task/syncDownloadTask'
 import { fetchQishuiRoam, fetchQishuiScenes, safeRoamProfile } from './discover/qishuiRoam'
+import { MIGU_LISTEN_MODES, fetchMiguListenFreelyTab, fetchMiguListenFreely, pickPacmToken } from './discover/miguListenFreely'
+import { fetchNeteaseHeartbeat } from './discover/neteaseHeartbeat'
+import { fetchQqRadio } from './discover/qqRadio'
 import { getDownloadQualityCandidates } from './downloadQuality'
 import crypto from 'node:crypto'
 import needle from 'needle'
@@ -95,7 +98,7 @@ import { getRadioCategories, getRadioHot, getRadioPrograms, getRadioSubed, searc
 import * as musicAccount from './musicAccount'
 import { isUserAllowed, getAllowedUsers } from './musicAccount/permission'
 import * as extraSources from './extraSources'
-import { PREFERENCE_TAGS, fetchPreferenceRadio } from './preferenceRadio'
+import { PREFERENCE_TAGS, fetchPreferenceRadio, inferTasteFromLovedArtists } from './preferenceRadio'
 import { getPreferenceProfile, setPreferenceProfile } from './preferenceProfile'
 import { getAudiobookProgress, getBookProgress, setChapterProgress, clearChapterProgress } from './audiobookProgress'
 import { hasPlatformSongId } from './songIdMatch'
@@ -11071,7 +11074,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               }
             }
             // 咪咕有声书章节：长音频取链走专用 download-url/by-songid 接口（明文 mp3，短时效现算）。
-            // 只接受服务端 detail 生成的 _mgAudiobookSongId，不信任客户端任意 songId。
+            // 只接受服务端 detail 生成的 _mgAudiobookSongId，不信任客户端任意 songId 去打内部接口。
             if (!result && source === 'mg' && songInfo._mgAudiobook && songInfo._mgAudiobookSongId) {
               try {
                 const url = await miguAudiobookUrl(String(songInfo._mgAudiobookSongId))
@@ -11882,17 +11885,83 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           const tags = [tagsParam, artistsParam]
             .flatMap(s => s.split(','))
             .map(s => s.trim()).filter(Boolean)
-          const result = await fetchPreferenceRadio(tags, '')
+          const round = Math.max(0, parseInt(urlObj.searchParams.get('round') || '0', 10) || 0)
+          const excludeParam = urlObj.searchParams.get('excludeKeys') || ''
+          const excludeKeys = excludeParam
+            .split(',')
+            .map(s => s.trim())
+            .filter(Boolean)
+            .slice(0, 500) // 请求体上限：前端只传已播/已 dislike 的 songKey，超量截断防滥用
+          const result = await withRouteTimeout(
+            fetchPreferenceRadio(tags, '', { round, excludeKeys }),
+            SONG_LIST_ROUTE_TIMEOUT_MS * 3, // 跨源取池串行最多 6 个平台 × 每源 2 次外查，放宽到读列表超时的 3 倍
+            '喜好电台取池',
+          )
           // 与歌单详情端点一致地归一歌曲字段
           if (result && Array.isArray(result.list)) {
             result.list = result.list.map(normalizeSongInfo)
           }
-          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
           res.end(JSON.stringify(result))
         } catch (err: any) {
           console.error('[喜好电台] 请求失败:', err)
           res.writeHead(200, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ tags: [], list: [], total: 0 }))
+        }
+        return
+      }
+
+      // ---- 3.2 随心听续拉：队列尾部快见底时按画像再拉一批（排除已播/已 dislike）----
+      // 与 /preference/radio 同一取池链路，只是 round 换平台起点+页码、带 excludeKeys 去重；
+      // 前端收到空列表就停手（说明该轮画像已覆盖全，等下一轮或换画像）。
+      if (pathname === '/api/music/preference/more') {
+        try {
+          const tagsParam = urlObj.searchParams.get('tags') || ''
+          const artistsParam = urlObj.searchParams.get('artists') || ''
+          const tags = [tagsParam, artistsParam]
+            .flatMap(s => s.split(','))
+            .map(s => s.trim()).filter(Boolean)
+          const round = Math.max(1, parseInt(urlObj.searchParams.get('round') || '1', 10) || 1)
+          const excludeKeys = (urlObj.searchParams.get('excludeKeys') || '')
+            .split(',')
+            .map(s => s.trim())
+            .filter(Boolean)
+            .slice(0, 500)
+          const result = await withRouteTimeout(
+            fetchPreferenceRadio(tags, '', { round, excludeKeys }),
+            SONG_LIST_ROUTE_TIMEOUT_MS * 3,
+            '喜好电台续拉',
+          )
+          if (result && Array.isArray(result.list)) {
+            result.list = result.list.map(normalizeSongInfo)
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+          res.end(JSON.stringify({ ...result, round }))
+        } catch (err: any) {
+          console.error('[喜好电台] 续拉失败:', err)
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ tags: [], list: [], total: 0, round: 0 }))
+        }
+        return
+      }
+
+      // ---- 3.3 红心反推口味：拿前端传来的红心歌手名单 → 反向推出口味标签 ----
+      // 前端只传歌手名（不传歌单/账号数据），服务端匿名搜公开歌单后统计歌单名命中的曲风词。
+      if (pathname === '/api/music/preference/taste') {
+        try {
+          const artistsParam = urlObj.searchParams.get('artists') || ''
+          const artists = artistsParam.split(',').map(s => s.trim()).filter(Boolean).slice(0, 6)
+          const result = await withRouteTimeout(
+            inferTasteFromLovedArtists(artists),
+            SONG_LIST_ROUTE_TIMEOUT_MS * 2,
+            '红心反推口味',
+          )
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+          res.end(JSON.stringify({ success: true, artists: result.artists, tags: result.tags, list: result.tags.map(t => t.id) }))
+        } catch (err: any) {
+          console.error('[喜好电台] 红心反推失败:', err)
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, artists: [], tags: [], list: [] }))
         }
         return
       }
@@ -12465,6 +12534,129 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           console.error('[汽水漫游] 取场景列表失败:', err)
           res.writeHead(502, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ success: false, message: err.message || '取场景失败' }))
+        }
+        return
+      }
+
+      // ---- 平台模式（借用各平台云端推荐算法；「随心听」是 lxserver 独有入口，不在此列）----
+      // 只回布尔可用性，不泄露任何 Cookie；显隐按「模式」而非平台一刀切。
+      if (pathname === '/api/music/modes/availability' && req.method === 'GET') {
+        const username = verifyUserAuth(req)
+        const enabled = !!username && musicAccount.isEnabled() && isUserAllowed(username)
+        const cap = enabled ? musicAccount.getSourceCapabilities(username) : {}
+        const can = (src: string) => !!cap[src]?.account && musicAccount.isSupportedSource(src)
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+        res.end(JSON.stringify({
+          success: true,
+          modes: {
+            qishui_roam: true, // 匿名车机协议，永久可用
+            netease_heartbeat: can('wy'),
+            migu_listen_freely: can('mg'),
+            qq_radio: can('tx'), // 个性电台（猜你喜欢 id=99），需 tx 账号 uin
+          },
+        }))
+        return
+      }
+
+      // QQ 音乐个性电台（猜你喜欢 id=99）：需 tx 账号（comm.uid 必须是真实 uin 才有个性化结果）
+      if (pathname === '/api/music/modes/qq/radio' && req.method === 'GET') {
+        const username = verifyUserAuth(req)
+        const cap = username && musicAccount.isEnabled() && isUserAllowed(username) ? musicAccount.getSourceCapabilities(username) : {}
+        if (!cap?.tx?.account) {
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+          res.end(JSON.stringify({ success: false, available: false, list: [], message: '未配置 QQ 音乐账号' }))
+          return
+        }
+        const num = Math.min(Math.max(parseInt(urlObj.searchParams.get('num') || '5', 10) || 5, 1), 5)
+        const from = Math.min(Math.max(parseInt(urlObj.searchParams.get('from') || '0', 10) || 0, 0), 2)
+        try {
+          const list = await withRouteTimeout(
+            fetchQqRadio({ num, from }),
+            SONG_LIST_ROUTE_TIMEOUT_MS,
+            `QQ 个性电台 from=${from}`,
+          )
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+          res.end(JSON.stringify({ success: true, available: true, from, list, total: list.length }))
+        } catch (err: any) {
+          console.error('[QQ 个性电台] 取歌失败:', err)
+          res.writeHead(502, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, available: true, from, list: [], message: err?.message || 'QQ 个性电台失败' }))
+        }
+        return
+      }
+
+      // 咪咕畅听：模式/场景列表（用 App 内实测 ID 表，有 mg 账号时再尝试在线 tab 刷新）
+      if (pathname === '/api/music/modes/migu/scenes' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+        res.end(JSON.stringify({ success: true, list: MIGU_LISTEN_MODES }))
+        return
+      }
+
+      // 咪咕畅听：按 modelId 取歌（必须 mg 账号，每次 5 首，队列尾部反复调用成无限流）
+      if (pathname === '/api/music/modes/migu/feed' && req.method === 'GET') {
+        const username = verifyUserAuth(req)
+        const cap = username && musicAccount.isEnabled() && isUserAllowed(username) ? musicAccount.getSourceCapabilities(username) : {}
+        if (!cap?.mg?.account) {
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+          res.end(JSON.stringify({ success: false, available: false, list: [], message: '未配置咪咕账号' }))
+          return
+        }
+        const modelId = urlObj.searchParams.get('modelId') || '701000'
+        try {
+          const cookie = musicAccount.getCookie('mg') || ''
+          // 取票与 resolvers/migu.authHeaders 同口径：个别导入的 Cookie 把 pacmtoken
+          // 挤在别的字段值里，只按分号切会漏票（120 实测：明明有票却回「需要先配置咪咕账号」）
+          const token = pickPacmToken(cookie)
+          const list = await withRouteTimeout(
+            fetchMiguListenFreely(token, modelId, (newToken) => {
+              // 咪咕每次响应可能续一张新 pacmtoken，立刻写回账号存储（同保活口径）
+              try {
+                const cur = musicAccount.getCookie('mg') || ''
+                // 只替换独立成项的 pacmtoken；被挤进别的字段值里的那种（120 实测形态）
+                // 不能动它所在的整段值（会截断设备 id），直接追加一条新的即可 ——
+                // 取票优先读独立项，新票立即生效。
+                const next = /(?:^|;\s*)pacmtoken=[^;]*/.test(cur)
+                  ? cur.replace(/(?:^|;\s*)pacmtoken=[^;]*/, `pacmtoken=${newToken}`)
+                  : `${cur}${cur ? '; ' : ''}pacmtoken=${newToken}`
+                musicAccount.setCookie('mg', next)
+              } catch (e) { console.warn('[咪咕畅听] 新票写回失败:', e) }
+            }),
+            SONG_LIST_ROUTE_TIMEOUT_MS,
+            `咪咕畅听 ${modelId}`,
+          )
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+          res.end(JSON.stringify({ success: true, available: true, modelId, list, total: list.length }))
+        } catch (err: any) {
+          console.error('[咪咕畅听] 取歌失败:', err)
+          res.writeHead(502, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, available: true, modelId, list: [], message: err?.message || '咪咕畅听失败' }))
+        }
+        return
+      }
+
+      // 网易云心动：传当前 wy 歌曲 id，返回相似无限流的一批
+      if (pathname === '/api/music/modes/netease/heartbeat' && req.method === 'GET') {
+        const username = verifyUserAuth(req)
+        const cap = username && musicAccount.isEnabled() && isUserAllowed(username) ? musicAccount.getSourceCapabilities(username) : {}
+        if (!cap?.wy?.account) {
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+          res.end(JSON.stringify({ success: false, available: false, list: [], message: '未配置网易云账号' }))
+          return
+        }
+        const id = urlObj.searchParams.get('id') || ''
+        const count = Math.min(Math.max(parseInt(urlObj.searchParams.get('count') || '10', 10) || 10, 1), 30)
+        try {
+          const list = await withRouteTimeout(
+            fetchNeteaseHeartbeat(id, count),
+            SONG_LIST_ROUTE_TIMEOUT_MS,
+            `网易云心动 ${id}`,
+          )
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+          res.end(JSON.stringify({ success: true, available: true, list, total: list.length }))
+        } catch (err: any) {
+          console.error('[网易云心动] 取歌失败:', err)
+          res.writeHead(502, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, available: true, list: [], message: err?.message || '网易云心动失败' }))
         }
         return
       }

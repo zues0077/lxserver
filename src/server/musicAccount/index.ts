@@ -37,6 +37,8 @@ export { PLATFORMS, getPlatform, isSupportedSource } from './platforms'
 export { kglite }
 /** 取主账号 Cookie（搜索用，与取链同凭据） */
 export const getCookie = store.getCookie
+/** 写回主账号 Cookie（短期凭证轮换用，如咪咕 pacmtoken） */
+export const setCookie = store.setCookie
 export type { AccountResolveResult, AccountInfo } from './types'
 
 /** 平台 id → 解析器。新增平台时在这里补一行即可。 */
