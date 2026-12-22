@@ -578,6 +578,16 @@ function noteScriptSyncCost(owner: string, id: string, name: string, syncMs: num
     // 否则一个新版本脚本会被旧版本的黑历史永远按在 worker 里
     const res = noteSyncBlock(owner, id, name, syncMs, loadedScriptHashes.get(`${owner}/${id}`))
     if (!res.justThrottled) return
+    // 慢的是脚本回调段（callbackMs），而按 handler 段判定的 WORKER_PROMOTE_SYNC_MS 永远命中不了，
+    // 生产 4 天 0 次晋升。既然「刚触发降频」已坐实这个源慢，就在这一刻补一次 worker 晋升资格
+    // （与 callRequest 处的做法一致，不等下一次调用才进 worker）。
+    const throttledInfo = loadedApis.get(`${owner}_${id}`)?.info
+    markWorkerEligible(owner, id, throttledInfo?.script ? {
+        owner,
+        id,
+        name,
+        script: throttledInfo.script,
+    } : undefined, true)
     const cfg = getGovernorConfig()
     const mins = Math.round(cfg.ttlMs / 60000)
     const why = res.hits >= cfg.minHits
@@ -1216,8 +1226,14 @@ async function createLxRequest(
                                 ? `[自定义源-${name || id}] 响应为 HTML 网页（content-type=${String(respCt).slice(0, 40)}），已提前丢弃（PATCH-A 预判断）`
                                 : `[自定义源-${name || id}] 响应体 ${formatBytes(bodyBytes)} 超过上限 ${limitText}，`
                                     + `已丢弃并回调错误（避免整份深拷贝阻塞事件循环）`
-                            console.warn(msg)
-                            syncLog.warn(msg)
+                            // 巡检静默期内的 HTML 错误页响应属预期噪音：改走聚合摘要，不再逐条打 WARN；
+                            // 非静默期照旧告警，体积超限（EBODYTOOLARGE）分支任何时期都保留 WARN。
+                            if (isHtmlErrorPage && isProbeQuiet()) {
+                                recordSuppressed(name || id, msg)
+                            } else {
+                                console.warn(msg)
+                                syncLog.warn(msg)
+                            }
                         }
                         releaseSlotOnce()
                         try {

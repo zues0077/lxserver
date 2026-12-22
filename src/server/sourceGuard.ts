@@ -1113,6 +1113,20 @@ export const inStartupQuietWindow = (quietMs: number, uptimeMs: number): boolean
     quietMs > 0 && uptimeMs >= 0 && uptimeMs < quietMs
 
 /**
+ * 宿主在跑批量动作时，复检门禁该拦下哪一个。
+ *
+ * 判据是 `drop = baseline - after`：宿主批量动作本身把 baseline 抬起来，等它跑完 CPU 自然回落，
+ * 此时卸载**任意**一个源都会得到「明显降幅」，把无辜的音源判成热点。除了音源巡检
+ * （sourceProbe），缓存体检（fileCacheAudit，全量 1200+ 条要跑 5~9 分钟）也踩过同样的坑：
+ * 2026-12-21 17:52 隔离「多平台聚合音源」、2026-12-22 07:27 隔离「Hei Music B2」，
+ * 两次当时宿主都在跑体检，尖峰快照里「慢回调：无」、没有活跃音源。
+ * 因此这里不再只认单个 kind，而是**任意活跃宿主活动**都跳过复检。
+ * 抽成纯函数便于单测。
+ */
+export const pickBlockingHostActivity = <T extends { kind: string }>(hostActive: T[]): T | undefined =>
+    hostActive.length > 0 ? hostActive[0] : undefined
+
+/**
  * 逐个卸载候选脚本，观察 CPU 是否回落来确认「是谁在空转」。
  * 代价是每个候选一个 3s 窗口；未确认的会立即恢复加载，不影响其他音源。
  */
@@ -1125,19 +1139,14 @@ const runProbe = async (deps: GuardDeps, baseline: number): Promise<void> => {
         highStreak = 0
         return
     }
-    /**
-     * 宿主自己在跑批量动作（典型是音源巡检 sourceProbe）时不能做卸载复检。
-     *
-     * 判据是 `drop = baseline - after`：巡检本身把 baseline 抬起来，等它跑完 CPU 自然回落，
-     * 此时卸载**任意**一个源都会得到「明显降幅」，把无辜的音源判成热点。246 上现有 8 条
-     * `cpu_probe` 隔离记录的 reason 全是「卸载它之后 CPU 仍占 0.4%~10.3%」——卸载后残留
-     * 这么高本身就说明 baseline 被别的东西撑起来了（悬停测量污染），是误判的典型痕迹。
-     */
     const hostActive = getActiveHostActivities()
-    const probeBusy = hostActive.find(h => h.kind === 'sourceProbe')
-    if (probeBusy) {
-        console.log(`[自检护栏] 音源巡检进行中（${Math.round(probeBusy.elapsedMs / 1000)}s），跳过本轮 CPU 复检`
-            + '（避免把巡检负载算到音源头上）')
+    const hostBusy = pickBlockingHostActivity(hostActive)
+    if (hostBusy) {
+        const label = hostBusy.kind === 'sourceProbe'
+            ? '音源巡检进行中'
+            : `宿主活动进行中（${hostBusy.kind}${hostBusy.detail ? `：${hostBusy.detail}` : ''}）`
+        console.log(`[自检护栏] ${label}（${Math.round(hostBusy.elapsedMs / 1000)}s），跳过本轮 CPU 复检`
+            + '（避免把宿主负载算到音源头上）')
         highStreak = 0
         return
     }

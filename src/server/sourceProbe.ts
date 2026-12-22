@@ -1421,12 +1421,35 @@ export const clearProbeRemoval = (owner: string, sourceId: string): boolean => {
  *
  * 读失败时不落盘：readStatus 异常会返回空账本，直接 writeStatus 会把真账本覆盖成空。
  * 所以只在该源条目确实存在时才写。
+ *
+ * 巡检进行中（liveStatusByOwner 持有该 owner 的活状态）**不能删键**：
+ * worker 正攥着 `status.sources[id]` 的引用在跑，删键会让它下一步读 `platforms` 时
+ * 直接炸掉（2026-12-21 13:45 生产崩溃 `Cannot read properties of undefined (reading 'platforms')`）。
+ * 所以巡检中改成只给它打 `removedAt / removedReason` 标记：worker 与落定阶段据此跳过
+ * （见 worker 空判 / 定罪块 / 自动移除块的 removedAt 检查），快照也会因 removedAt 跳过；
+ * 轮末整体写盘后，彻底删除的源由下一轮账本自愈剪除。巡检不在进行时维持原行为（直接删键）。
+ *
+ * removedReason 由调用方按**真实原因**传入（删除接口 / 回收站清空等）：
+ * 全自动维护是主口径，不写「手动/用户」字样；不传时只留中性占位「已移除」。
+ * 注意：账本自愈（selfHealProbeLedger）在巡检外调用（live 未赋值），removeProbeStatus 走
+ * 磁盘路径直接删键——它传的 reason 不会被写入账本，别把「账本自愈」当成 removedReason 的真实来源。
  */
-export const removeProbeStatus = (owner: string, sourceId: string): boolean => {
+export const removeProbeStatus = (owner: string, sourceId: string, reason?: string): boolean => {
   if (!owner || !sourceId) return false
   const live = liveStatusByOwner
-  const status = live ? live.get(owner) : readStatus(owner)
-  if (!status || !status.sources[sourceId]) return false
+  // 只有该 owner 的状态确实已被本轮巡检载入内存（live.get 命中）才走打标路径 ——
+  // 本轮没碰到的空间仍走磁盘正常删键，避免留下没人收的 removedAt
+  const liveStatus = live ? live.get(owner) : null
+  if (liveStatus) {
+    const sourceState = liveStatus.sources[sourceId]
+    if (!sourceState) return false
+    if (sourceState.removedAt === undefined) sourceState.removedAt = Date.now()
+    if (sourceState.removedReason === undefined) sourceState.removedReason = reason || '已移除'
+    writeStatus(owner, liveStatus)
+    return true
+  }
+  const status = readStatus(owner)
+  if (!status.sources[sourceId]) return false
   delete status.sources[sourceId]
   writeStatus(owner, status)
   return true
@@ -1468,7 +1491,7 @@ export const selfHealProbeLedger = (
     if (trashedIds.has(id)) continue
     const fileAlive = [path.join(dir, id), path.join(dir, `${id}.disabled`)].some(p => fs.existsSync(p))
     if (fileAlive) continue
-    if (removeProbeStatus(owner, id)) {
+    if (removeProbeStatus(owner, id, '账本自愈：源文件已不存在')) {
       pruned.push(id)
       syncLog.warn(`[音源巡检] 自愈：${id} 源文件已消失且不在回收站，账本孤儿条目已剪除`)
     }
@@ -1556,9 +1579,10 @@ export function reportManualFailure(ev: ManualFailureReport): { counted: boolean
   }
 
   const sourceState = status.sources[ev.sourceId]
-  // 巡检尚未登记过这个源（例如刚上传还没跑首轮）→ 不凭单次播放就建档
-  if (!sourceState) return none
-  const ps = sourceState.platforms[ev.platform]
+  // 巡检尚未登记过这个源（例如刚上传还没跑首轮）→ 不凭单次播放就建档；
+  // 已标记移除（巡检中被删除，A1 只打 removedAt 保留键）的源同样不再记账、不再定罪关平台
+  if (!sourceState || sourceState.removedAt !== undefined) return none
+  const ps = sourceState.platforms?.[ev.platform]
   if (!ps || ps.autoDisabled) return none
 
   ps.lastCheckAt = Date.now()
@@ -1638,6 +1662,9 @@ export async function runSourceProbe(
   markSourceBusy(conf.timeoutMs * 4)
   const busyTicker = setInterval(() => markSourceBusy(conf.timeoutMs * 2), Math.max(5000, conf.timeoutMs))
 
+  // 异常中断标志：外层 catch 命中后置 true，让还在跑的 worker 下一轮循环立即退出，
+  // 不再拿已经作废的 status 继续派发探测（否则一次异常后剩余 job 还会接着跑）
+  let aborted = false
   try {
     let targets = deps.listTargets()
     if (options.owner) targets = targets.filter(t => t.owner === options.owner)
@@ -1699,11 +1726,17 @@ export async function runSourceProbe(
 
     for (const target of targets) {
       const status = statusFor(target.owner)
+      // 巡检进行中被删掉的源（A1 打 removedAt 保留键）：整源不再建 job ——
+      // 否则 pickTestSongs 还会为它再检索一次曲目，旧禁用态补齐分支（setPlatformDisabled true）
+      // 也会对已删源写 states.json。已删源不该再被探测或写盘
+      if (status.sources[target.id]?.removedAt !== undefined) continue
       if (!status.sources[target.id]) status.sources[target.id] = { name: target.name, platforms: {} }
       const sourceState = status.sources[target.id]
       sourceState.name = target.name
 
       for (const platform of target.platforms) {
+        // 删除发生在上一平台循环里（或 pickTestSongs 等待期间）：后续平台也不再补状态/探测
+        if (sourceState.removedAt !== undefined) break
         if (!sourceState.platforms[platform]) sourceState.platforms[platform] = emptyPlatformState()
         const platformState = sourceState.platforms[platform]
 
@@ -1763,6 +1796,8 @@ export async function runSourceProbe(
         }
 
         const songs = await pickTestSongs(platform, deps)
+        // 等曲目期间源可能刚被删除（A1 打 removedAt）：不再登记"无可用测试曲目"、不再入队
+        if (sourceState.removedAt !== undefined) break
         if (!songs.length) {
           platformState.status = 'skipped'
           platformState.lastCheckAt = Date.now()
@@ -1840,11 +1875,13 @@ export async function runSourceProbe(
     const budgetDeadline = startedAt + conf.maxDurationMs
     const worker = async () => {
       while (true) {
+        if (aborted) return
         // 处理完一个平台就让出一次事件循环：
         // 并发回来的一批响应，每个都要在沙箱边界做 decontextify + JSON.parse，
         // 挨在一起就糊成数秒的同步阻塞（实测巡检自身曾造成 7~15 秒卡顿）。
         // setImmediate 只让出一个 tick，对巡检总时长的影响可以忽略。
         await new Promise<void>(resolve => { setImmediate(resolve) })
+        if (aborted) return
         const index = cursor++
         if (index >= plannedJobs.length) return
         // 预算耗尽：剩下的不领了。标记出来而不是静默跳过 ——
@@ -1855,8 +1892,20 @@ export async function runSourceProbe(
         }
         const job = plannedJobs[index]
         await waitPlatformSlot(job.platform)
+        if (aborted) return
         const status = statusFor(job.target.owner)
-        const platformState = status.sources[job.target.id].platforms[job.platform]
+        const sourceState = status.sources[job.target.id]
+        // 巡检进行中被删掉的源（A1 只打 removedAt 保留键，worker 仍攥着旧引用）：
+        // 不能再探、也不能计数 —— 源已卸载，探测只会浪费请求，成功回来还可能把平台误「恢复」
+        if (!sourceState || sourceState.removedAt !== undefined) {
+          result.platformsSkipped++
+          continue
+        }
+        const platformState = sourceState.platforms?.[job.platform]
+        if (!platformState) {
+          result.platformsSkipped++
+          continue
+        }
         result.platformsChecked++
 
         // ---- 真实播放数据优先（v1.5.54，用户 2026-11-11 拍板的 C 项）----
@@ -1879,6 +1928,9 @@ export async function runSourceProbe(
         platformState.deferredAt = 0
         for (const song of job.songs) {
           const outcome = await probePlatform(job.target, job.platform, song, conf)
+          // 探测期间外层已异常中断（aborted，worker 已作废）：不能拿这次结果去更新计数、
+          // 恢复平台（setPlatformDisabled/audit 会实际写盘）。return 只退出本 worker，外层 finally 照常收尾
+          if (aborted) return
           if (outcome.ok) { ok = true; break }
           lastError = outcome.error || '未知错误'
         }
@@ -1950,7 +2002,10 @@ export async function runSourceProbe(
     // 传空数组让后续所有「平台侧异常 / 停探续期」分支自然不成立。
     const statJobs = options.restoreOnly ? [] : jobs
     for (const job of statJobs) {
-      const ps = statusFor(job.target.owner).sources[job.target.id].platforms[job.platform]
+      const statSource = statusFor(job.target.owner).sources[job.target.id]
+      // 巡检中被删掉的源不参与平台侧系统性判定（否则会被当成「失败」拉高失败比例）
+      if (!statSource || statSource.removedAt !== undefined) continue
+      const ps = statSource.platforms?.[job.platform]
       const stat = platformStats.get(job.platform) || { checked: 0, failed: 0, ok: 0 }
       stat.checked++
       if (!ps || ps.failCount > 0) stat.failed++
@@ -2004,10 +2059,10 @@ export async function runSourceProbe(
       const skipUntil = startedAt + Math.floor((conf.intervalMinutes * 60 * 1000) / 2)
       for (const target of targets) {
         const sourceState = statusFor(target.owner).sources[target.id]
-        if (!sourceState) continue
+        if (!sourceState || sourceState.removedAt !== undefined) continue
         for (const platform of target.platforms) {
           if (!backoffPlatforms.has(platform)) continue
-          const ps = sourceState.platforms[platform]
+          const ps = sourceState.platforms?.[platform]
           if (ps) ps.suspectSkipUntil = skipUntil
         }
       }
@@ -2018,8 +2073,10 @@ export async function runSourceProbe(
     // 剩下的事（定罪、关闭、移除）都需要多轮多平台证据，单平台单曲的复检样本一律不参与。
     if (!options.restoreOnly) for (const target of targets) {
       const sourceState = statusFor(target.owner).sources[target.id]
+      // 巡检进行中被删掉的源（A1 打 removedAt 保留键）：不再定罪、不再自动关平台
+      if (!sourceState || sourceState.removedAt !== undefined) continue
       for (const platform of target.platforms) {
-        const ps = sourceState.platforms[platform]
+        const ps = sourceState.platforms?.[platform]
         if (!ps || ps.status === 'skipped' || ps.status === 'ok') continue
         if (ps.failCount < disableThresholdFor(ps, conf.failThreshold)) { ps.status = 'unknown'; continue }
         // 停探期：这一轮剩下的只是哨兵样本（每平台 3 个），拿它去关闭平台属于
@@ -2080,14 +2137,16 @@ export async function runSourceProbe(
       for (const target of targets) {
         const status = statusFor(target.owner)
         const sourceState = status.sources[target.id]
-        const platforms = Object.entries(sourceState.platforms)
-        if (!platforms.length || sourceState.removedAt) continue
+        // 巡检中被删掉的源（A1 打 removedAt 保留键）不再参与自动移除判定
+        if (!sourceState || sourceState.removedAt !== undefined) continue
+        const platforms = Object.entries(sourceState.platforms || {})
+        if (!platforms.length) continue
         if (!target.platforms.length) continue
 
         // 「全平台失效」判定与「持续多久」判定都抽成纯函数（见 evalAllDown / decideAllDownRemoval）：
         // 这两个条件以前写死在一起，导致「所有平台都探不通」的源因为一个平台 status !== 'down'
         // 就永远凑不齐移除条件（2026-11-06 实测死锁）。
-        const verdict = evalAllDown(target.platforms, p => sourceState.platforms[p])
+        const verdict = evalAllDown(target.platforms, p => sourceState.platforms?.[p])
         const now = Date.now()
         const decision = decideAllDownRemoval(sourceState.allDownSince || 0, verdict, now, windowMs)
         if (decision.since !== (sourceState.allDownSince || 0)) {
@@ -2150,6 +2209,7 @@ export async function runSourceProbe(
     }
     return result
   } catch (e: any) {
+    aborted = true
     const message = `巡检异常: ${(e && e.message) || e}`
     console.error(`[音源巡检] ${message}`)
     syncLog.error(`[音源巡检] ${message}`)
@@ -2318,7 +2378,7 @@ export function getSourceProbeStatus(includeDetail = false): ProbeStatusSnapshot
     const status = readStatus(owner)
     for (const [sourceId, sourceState] of Object.entries(status.sources)) {
       // 已被移除的音源不再上报（它的平台开关记录已经清干净了）
-      if (sourceState.removedAt) continue
+      if (sourceState.removedAt !== undefined) continue
       for (const [platform, platformState] of Object.entries(sourceState.platforms || {})) {
         if (platformState.autoDisabled) {
           autoDisabledPlatforms.push({

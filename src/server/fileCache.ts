@@ -14,6 +14,7 @@ import { judgeAudioMismatch, judgeMetadataMismatch, judgeAudiobookMismatch } fro
 import { verifyTrackOrigin, canVerifyOrigin } from './sourceVerify'
 import { probeAudioDecodable, verifyPreviewCache } from './decodeProbe'
 import { getCacheBrowseLocation } from './cacheBrowseLocation'
+import { beginHostActivity, endHostActivity } from './sourceActivity'
 import { buildStreamHeaders } from './utils/streamHeaders'
 import { syncLog } from '@/utils/log4js'
 import { getUserSpace } from '../user'
@@ -351,21 +352,27 @@ class CacheIndexManager {
         return undefined
     }
 
-    update(username: string, item: CacheItem, folder: 'cache' | 'music' | 'preview', location?: string) {
+    /**
+     * @param opts.skipSave 只改内存索引、不落盘。批量改写（如存量体检逐条打 originVerifiedAt）
+     *        用它在整个循环里各写一次内存，结束后统一 `save` 一次——否则每条都整份 stringify + 写盘，
+     *        上千条就是上千次全量写盘（索引约 1.3MB/次），同步 IO 直接把主线程拖出卡顿。
+     */
+    update(username: string, item: CacheItem, folder: 'cache' | 'music' | 'preview', location?: string, opts?: { skipSave?: boolean }) {
         const key = this.getKey(username, folder, location)
         const index = this.indexes.get(key) || this.load(username, folder, location)
         // Use composite key id_quality
         const itemKey = `${item.id}_${item.quality || 'unknown'}`
         index.set(itemKey, item)
-        this.save(username, folder, location)
+        if (!opts?.skipSave) this.save(username, folder, location)
     }
 
-    remove(username: string, songId: string, folder: 'cache' | 'music' | 'preview', quality?: string, location?: string) {
+    /** @param opts.skipSave 同 update：只改内存索引，由调用方在批量结束后统一 `save` */
+    remove(username: string, songId: string, folder: 'cache' | 'music' | 'preview', quality?: string, location?: string, opts?: { skipSave?: boolean }) {
         const key = this.getKey(username, folder, location)
         const index = this.indexes.get(key) || this.load(username, folder, location)
         if (quality) {
             if (index.delete(`${songId}_${quality}`)) {
-                this.save(username, folder, location)
+                if (!opts?.skipSave) this.save(username, folder, location)
                 return true
             }
         }
@@ -378,7 +385,7 @@ class CacheIndexManager {
                 deleted = true
             }
         }
-        if (deleted) this.save(username, folder, location)
+        if (deleted && !opts?.skipSave) this.save(username, folder, location)
         return deleted
     }
 
@@ -4274,27 +4281,49 @@ export const auditCache = async (options: {
     const targets = limit > 0 ? all.slice(0, limit) : all
     const findings: CacheAuditFinding[] = []
     let removed = 0
+    // 体检写索引一律只改内存（skipSave），循环结束统一落盘一次。
+    // 原先是每条 clean 都 update → save → 整份 JSON.stringify + fs.writeFileSync，
+    // 上千条就是上千次全量写盘（索引约 1.3MB/次），同步 IO 把主线程拖出秒级卡顿。
+    let indexDirty = false
+    /**
+     * 登记宿主活动，让自检护栏知道「此刻的高 CPU 是体检自己在跑」。
+     *
+     * 体检逐条同步解码（MusicTagger.loadPath）+ 写索引，全量 1200+ 条要跑 5~9 分钟，
+     * 期间 CPU 持续偏高；护栏的卸载复检会把「卸载任意源后 CPU 回落」误判成真凶
+     * （2026-12-21 17:52 隔离多平台聚合音源、2026-12-22 07:27 隔离 Hei Music B2，
+     * 当时宿主都在跑体检）。入口都在这里登记，启动体检与 /api/music/cache/audit 一并覆盖。
+     */
+    beginHostActivity('fileCacheAudit', `缓存体检中（${apply ? '清理' : '只读'}，共 ${targets.length} 条）`)
 
-    for (const item of targets) {
-        const finding = await auditCacheItem(item, normalizedUsername, 'cache')
-        findings.push(finding)
+    try {
+        for (const item of targets) {
+            const finding = await auditCacheItem(item, normalizedUsername, 'cache')
+            findings.push(finding)
 
-        if (finding.verdict === 'clean') {
-            indexManager.update(normalizedUsername, { ...item, originVerifiedAt: Date.now() }, 'cache')
-        } else if (finding.verdict === 'dirty' && apply) {
-            const dir = getCacheDir(normalizedUsername, false)
-            const filePath = path.join(dir, item.filename || '')
-            indexManager.remove(normalizedUsername, item.id, 'cache', item.quality)
-            try { if (fs.existsSync(filePath)) fs.unlinkSync(filePath) } catch { }
-            removed++
-            const line = `[文件缓存] 体检剔除脏缓存 (${item.filename})：${finding.reason}`
-            console.warn(line)
-            syncLog.warn(line)
+            if (finding.verdict === 'clean') {
+                indexManager.update(normalizedUsername, { ...item, originVerifiedAt: Date.now() }, 'cache', undefined, { skipSave: true })
+                indexDirty = true
+            } else if (finding.verdict === 'dirty' && apply) {
+                const dir = getCacheDir(normalizedUsername, false)
+                const filePath = path.join(dir, item.filename || '')
+                indexManager.remove(normalizedUsername, item.id, 'cache', item.quality, undefined, { skipSave: true })
+                indexDirty = true
+                try { if (fs.existsSync(filePath)) fs.unlinkSync(filePath) } catch { }
+                removed++
+                const line = `[文件缓存] 体检剔除脏缓存 (${item.filename})：${finding.reason}`
+                console.warn(line)
+                syncLog.warn(line)
+            }
+            options.onProgress?.(findings.length, targets.length)
+            if (intervalMs > 0 && findings.length < targets.length) {
+                await new Promise(resolve => setTimeout(resolve, intervalMs))
+            }
         }
-        options.onProgress?.(findings.length, targets.length)
-        if (intervalMs > 0 && findings.length < targets.length) {
-            await new Promise(resolve => setTimeout(resolve, intervalMs))
-        }
+    } finally {
+        // 中途抛异常也要把内存里已改的索引落到盘，不能丢
+        if (indexDirty) indexManager.save(normalizedUsername, 'cache')
+        // 体检结束（含异常路径）必须摘掉宿主活动标记，否则护栏之后会一直跳过 CPU 复检
+        endHostActivity('fileCacheAudit')
     }
 
     const count = (verdict: CacheAuditFinding['verdict']) => findings.filter(item => item.verdict === verdict).length

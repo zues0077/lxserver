@@ -2140,7 +2140,9 @@ const scheduleCacheAuditOnStartup = () => {
         cacheAuditRunning = false
       }
     })()
-  }, 120000)
+  }, 1260000)
+  // 21 分钟才跑体检（原 120s）：避开 boot+120s 触发的首轮全量巡检。
+  // 实测巡检要跑 80~93s、体检持续 5~9 分钟，两者一起叠在主线程上，CPU 尖峰被护栏当成音源热点。
   // 不要因为这个定时器拖住进程退出
   timer.unref?.()
 }
@@ -13541,6 +13543,48 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               }
               if (neteaseBenefitsDirty) musicAccount.rescheduleNeteaseBenefits()
 
+              // 网易云自动听歌刷等级：开关 / 开始时间 / 首数 / 时长 / 间隔 / 歌单 / 复查等待（改完立即重排）
+              let neteaseListeningDirty = false
+              if (newConfig['musicAccount.netease.listeningEnabled'] !== undefined) {
+                global.lx.config['musicAccount.netease.listeningEnabled'] = newConfig['musicAccount.netease.listeningEnabled'] === true
+                neteaseListeningDirty = true
+              }
+              if (newConfig['musicAccount.netease.listeningStartHour'] !== undefined) {
+                const h = Number(newConfig['musicAccount.netease.listeningStartHour'])
+                global.lx.config['musicAccount.netease.listeningStartHour'] = Number.isFinite(h) ? Math.min(23, Math.max(0, Math.floor(h))) : 9
+                neteaseListeningDirty = true
+              }
+              if (newConfig['musicAccount.netease.listeningDailyTarget'] !== undefined) {
+                const n = Number(newConfig['musicAccount.netease.listeningDailyTarget'])
+                if (Number.isFinite(n)) global.lx.config['musicAccount.netease.listeningDailyTarget'] = Math.min(100, Math.max(1, Math.floor(n)))
+                neteaseListeningDirty = true
+              }
+              if (newConfig['musicAccount.netease.listeningPlaySeconds'] !== undefined) {
+                const n = Number(newConfig['musicAccount.netease.listeningPlaySeconds'])
+                if (Number.isFinite(n)) global.lx.config['musicAccount.netease.listeningPlaySeconds'] = Math.min(600, Math.max(30, Math.floor(n)))
+                neteaseListeningDirty = true
+              }
+              if (newConfig['musicAccount.netease.listeningGapMinSeconds'] !== undefined) {
+                const n = Number(newConfig['musicAccount.netease.listeningGapMinSeconds'])
+                if (Number.isFinite(n)) global.lx.config['musicAccount.netease.listeningGapMinSeconds'] = Math.min(3600, Math.max(5, Math.floor(n)))
+                neteaseListeningDirty = true
+              }
+              if (newConfig['musicAccount.netease.listeningGapMaxSeconds'] !== undefined) {
+                const n = Number(newConfig['musicAccount.netease.listeningGapMaxSeconds'])
+                if (Number.isFinite(n)) global.lx.config['musicAccount.netease.listeningGapMaxSeconds'] = Math.min(3600, Math.max(5, Math.floor(n)))
+                neteaseListeningDirty = true
+              }
+              if (newConfig['musicAccount.netease.listeningPlaylistId'] !== undefined) {
+                global.lx.config['musicAccount.netease.listeningPlaylistId'] = String(newConfig['musicAccount.netease.listeningPlaylistId'] || '').replace(/\D/g, '').slice(0, 20) || '3988682'
+                neteaseListeningDirty = true
+              }
+              if (newConfig['musicAccount.netease.listeningCheckWaitSeconds'] !== undefined) {
+                const n = Number(newConfig['musicAccount.netease.listeningCheckWaitSeconds'])
+                if (Number.isFinite(n)) global.lx.config['musicAccount.netease.listeningCheckWaitSeconds'] = Math.min(180, Math.max(10, Math.floor(n)))
+                neteaseListeningDirty = true
+              }
+              if (neteaseListeningDirty) musicAccount.rescheduleNeteaseListening()
+
               if (newConfig['configBackup.enable'] !== undefined) global.lx.config['configBackup.enable'] = !!newConfig['configBackup.enable']
               if (newConfig['configBackup.retentionDays'] !== undefined) {
                 const rd = Number(newConfig['configBackup.retentionDays'])
@@ -14029,6 +14073,8 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             // 面板上「账号正常」和「只能播 60 秒」是两件事——签名器在线但权益不被认可时，
             // Cookie 校验照样是绿的，用户却听不到整曲，这里把结论透出来。
             sodaEntitlement: extraSources.sodaEntitlementVerdict(),
+            // 网易云自动听歌刷等级（默认关，显式开启）：前端设置区回填用
+            neteaseListening: musicAccount.getNeteaseListeningConfig(),
           },
         }))
         return
@@ -14396,9 +14442,50 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               if (Number.isFinite(nLo) && Number.isFinite(nHi) && nLo > nHi) global.lx.config['musicAccount.netease.gapMinSeconds'] = nHi
             }
             if (neteaseBenefitsDirty) musicAccount.rescheduleNeteaseBenefits()
+            // 网易云自动听歌刷等级：开关/开始时间/首数/时长/间隔/歌单/复查等待
+            let neteaseListeningDirty = false
+            if (typeof patch.neteaseListeningEnabled === 'boolean') {
+              global.lx.config['musicAccount.netease.listeningEnabled'] = patch.neteaseListeningEnabled
+              neteaseListeningDirty = true
+            }
+            if (typeof patch.neteaseListeningStartHour === 'number' && Number.isFinite(patch.neteaseListeningStartHour)) {
+              global.lx.config['musicAccount.netease.listeningStartHour'] = Math.min(23, Math.max(0, Math.floor(patch.neteaseListeningStartHour)))
+              neteaseListeningDirty = true
+            }
+            if (typeof patch.neteaseListeningDailyTarget === 'number' && Number.isFinite(patch.neteaseListeningDailyTarget)) {
+              global.lx.config['musicAccount.netease.listeningDailyTarget'] = Math.min(100, Math.max(1, Math.floor(patch.neteaseListeningDailyTarget)))
+              neteaseListeningDirty = true
+            }
+            if (typeof patch.neteaseListeningPlaySeconds === 'number' && Number.isFinite(patch.neteaseListeningPlaySeconds)) {
+              global.lx.config['musicAccount.netease.listeningPlaySeconds'] = Math.min(600, Math.max(30, Math.floor(patch.neteaseListeningPlaySeconds)))
+              neteaseListeningDirty = true
+            }
+            if (typeof patch.neteaseListeningGapMin === 'number' && Number.isFinite(patch.neteaseListeningGapMin)) {
+              global.lx.config['musicAccount.netease.listeningGapMinSeconds'] = Math.min(3600, Math.max(5, Math.floor(patch.neteaseListeningGapMin)))
+              neteaseListeningDirty = true
+            }
+            if (typeof patch.neteaseListeningGapMax === 'number' && Number.isFinite(patch.neteaseListeningGapMax)) {
+              global.lx.config['musicAccount.netease.listeningGapMaxSeconds'] = Math.min(3600, Math.max(5, Math.floor(patch.neteaseListeningGapMax)))
+              neteaseListeningDirty = true
+            }
+            if (typeof patch.neteaseListeningPlaylistId === 'string') {
+              global.lx.config['musicAccount.netease.listeningPlaylistId'] = patch.neteaseListeningPlaylistId.replace(/\D/g, '').slice(0, 20) || '3988682'
+              neteaseListeningDirty = true
+            }
+            if (typeof patch.neteaseListeningCheckWaitSeconds === 'number' && Number.isFinite(patch.neteaseListeningCheckWaitSeconds)) {
+              global.lx.config['musicAccount.netease.listeningCheckWaitSeconds'] = Math.min(180, Math.max(10, Math.floor(patch.neteaseListeningCheckWaitSeconds)))
+              neteaseListeningDirty = true
+            }
+            {
+              const lLo = Number(global.lx.config['musicAccount.netease.listeningGapMinSeconds'])
+              const lHi = Number(global.lx.config['musicAccount.netease.listeningGapMaxSeconds'])
+              if (Number.isFinite(lLo) && Number.isFinite(lHi) && lLo > lHi) global.lx.config['musicAccount.netease.listeningGapMinSeconds'] = lHi
+            }
+            if (neteaseListeningDirty) musicAccount.rescheduleNeteaseListening()
             if (typeof global.lx?.saveConfig === 'function') global.lx.saveConfig()
             const kgliteCfg = musicAccount.getKugouLiteAutoClaimConfig()
             const neteaseBenefitsCfg = musicAccount.getNeteaseBenefitsConfig()
+            const neteaseListeningCfg = musicAccount.getNeteaseListeningConfig()
             res.writeHead(200, { 'Content-Type': 'application/json' })
             res.end(JSON.stringify({ success: true, data: {
               enabled: musicAccount.isEnabled(),
@@ -14418,6 +14505,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               neteaseBenefitsStartHour: neteaseBenefitsCfg.startHour,
               neteaseBenefitsGapMin: neteaseBenefitsCfg.gapMinSeconds,
               neteaseBenefitsGapMax: neteaseBenefitsCfg.gapMaxSeconds,
+              neteaseListening: neteaseListeningCfg,
               autoSwitch: global.lx.config['musicAccount.autoSwitch'] || {},
               healthCheck: musicAccount.getHealthCheckState(),
             } }))
@@ -14639,6 +14727,24 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             itemId: body.itemId ? String(body.itemId) : undefined,
             all: !!body.all,
           })
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: true, data }))
+        }).catch((e: any) => {
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, error: e?.message || String(e) }))
+        })
+        return
+      }
+
+      // 网易云自动听歌刷等级：立即跑一轮（force 无视开关与账本；测试/手动兜底用）
+      if (pathname === '/api/music/accounts/netease/listening/run' && req.method === 'POST') {
+        const auth = req.headers['x-frontend-auth']
+        if (auth !== global.lx.config['admin.password']) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        void musicAccount.runNeteaseListening({ force: true }).then(data => {
           res.writeHead(200, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ success: true, data }))
         }).catch((e: any) => {
@@ -16017,7 +16123,8 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
       console.warn('[账本] 落盘初始化失败（不影响服务运行）:', e?.message || e)
     }
     void registerLocalSyncEvent(wss as LX.SocketServer)
-    // 启动 2 分钟后跑一次缓存来源体检（dry-run）：老缓存可能混着音源兜底返回的别曲
+    // 启动 21 分钟后跑一次缓存来源体检（dry-run）：老缓存可能混着音源兜底返回的别曲
+    // （延迟值见 scheduleCacheAuditOnStartup 里的 1260000，与启动巡检错开）
     scheduleCacheAuditOnStartup()
     // 有声书推荐预热：别让用户第一次点「有声书」等一轮上游
     scheduleAudiobookWarmOnStartup()
@@ -16056,6 +16163,12 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
       musicAccount.startNeteaseBenefits()
     } catch (e: any) {
       console.warn('[平台账号] 网易云每日签到领奖启动失败（不影响服务运行）:', e?.message || e)
+    }
+    // 网易云自动听歌刷等级（默认关，显式开启；有风控风险）
+    try {
+      musicAccount.startNeteaseListening()
+    } catch (e: any) {
+      console.warn('[平台账号] 网易云自动听歌启动失败（不影响服务运行）:', e?.message || e)
     }
   })
 

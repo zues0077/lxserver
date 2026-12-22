@@ -1103,7 +1103,11 @@ export async function handleDelete(req: IncomingMessage, res: ServerResponse) {
 
         // 巡检账本同步剪除：不删的话 /health 快照会一直挂着这个源的幽灵行
         // （2026-11-06 实测 gdstudio 删回回收站后 details 仍报 5 行，且永不自愈）
-        try { removeProbeStatus(targetOwner, targetId) } catch { /* 清理失败不影响删除本身 */ }
+        try {
+            removeProbeStatus(targetOwner, targetId, mode === 'purge'
+                ? '删除接口删除（永久删除）'
+                : '删除接口删除（进回收站）')
+        } catch { /* 清理失败不影响删除本身 */ }
 
         res.writeHead(200, { 'Content-Type': 'application/json' })
         res.end(JSON.stringify({ success: true }))
@@ -1338,7 +1342,7 @@ export async function handleTrashPurge(req: IncomingMessage, res: ServerResponse
         const victims = all ? items : items.filter(i => i.file === file)
         const removed = purgeTrash(owner, all ? undefined : file)
         for (const v of victims) {
-            try { removeProbeStatus(owner, v.id) } catch { /* 清理失败不影响清空本身 */ }
+            try { removeProbeStatus(owner, v.id, '回收站清空') } catch { /* 清理失败不影响清空本身 */ }
         }
         res.writeHead(200, { 'Content-Type': 'application/json' })
         res.end(JSON.stringify({ success: true, removed }))
