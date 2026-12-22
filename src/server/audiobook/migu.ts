@@ -65,6 +65,7 @@ export async function detailMigu(bookId: string, page = 1): Promise<AudiobookDet
       _mgAudiobook: true,
       _mgAudiobookSongId: String(s.songId || ''),
     },
+    permission: 'free',
   }))
   const first = songList[0] || {}
   const book: Audiobook = {

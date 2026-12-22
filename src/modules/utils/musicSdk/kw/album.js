@@ -61,6 +61,9 @@ export default {
         // 歌单侧 songList.js 的同名 filterListDetail 已用同样写法，两处风格保持一致。
         interval: formatPlayTime(parseInt(item.duration) || 0),
         img: formatPic(item.pic),
+        // 有声书章节权限：audiobookpayinfo.play='1' 表示需酷我听书 VIP；
+        // svip_preview / payInfo.feeType.bookvip='1' 也归入会员受限，供有声书栏目统一提示，不影响音乐专辑。
+        _kwNeedVip: item.audiobookpayinfo?.play === '1' || String(item.svip_preview) === '1' || item.payInfo?.feeType?.bookvip === '1',
         lrc: null,
         otherSource: null,
         types,

@@ -9637,11 +9637,12 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
       if (pathname === '/api/music/audiobook/sources' && req.method === 'GET') {
         try {
           const sources = await getAudiobookSources()
+          const caps = musicAccount.getSourceCapabilities(verifyUserAuth(req) || undefined)
           res.writeHead(200, { 'Content-Type': 'application/json' })
-          res.end(JSON.stringify({ sources }))
+          res.end(JSON.stringify({ sources, capabilities: caps }))
         } catch {
           res.writeHead(200, { 'Content-Type': 'application/json' })
-          res.end(JSON.stringify({ sources: AUDIOBOOK_SOURCES }))
+          res.end(JSON.stringify({ sources: AUDIOBOOK_SOURCES, capabilities: {} }))
         }
         return
       }
@@ -12644,12 +12645,16 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           return
         }
         const id = urlObj.searchParams.get('id') || ''
+        // 非 wy 来源的当前歌没有 wy id：前端把歌名/歌手带过来，后端去网易搜同名曲当种子，
+        // 搜不到就退回账号红心画像流（songId:0），不再要求「先切到网易云源播一首歌」
+        const seedName = urlObj.searchParams.get('name') || ''
+        const seedSinger = urlObj.searchParams.get('singer') || ''
         const count = Math.min(Math.max(parseInt(urlObj.searchParams.get('count') || '10', 10) || 10, 1), 30)
         try {
           const list = await withRouteTimeout(
-            fetchNeteaseHeartbeat(id, count),
+            fetchNeteaseHeartbeat(id, count, { name: seedName, singer: seedSinger }),
             SONG_LIST_ROUTE_TIMEOUT_MS,
-            `网易云心动 ${id}`,
+            `网易云心动 ${id || seedName}`,
           )
           res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
           res.end(JSON.stringify({ success: true, available: true, list, total: list.length }))

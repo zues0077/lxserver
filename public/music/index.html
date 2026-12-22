@@ -1382,9 +1382,15 @@
                             <option value="kw">酷我</option>
                             <option value="bili">B站</option>
                             <option value="wy">网易云</option>
+                            <option value="mg">咪咕</option>
+                            <option value="qq">QQ音乐</option>
                             <option value="tingreader">Ting Reader</option>
                             <option value="gateway">zues-ting</option>
                         </select>
+                        <button id="ab-account-locked" type="button"
+                            onclick="if(window.goToAdmin)window.goToAdmin();else location.href='/music'"
+                            class="hidden flex-shrink-0 text-xs px-2 py-1 rounded t-text-muted hover:text-emerald-500 border t-border-main"
+                            title="前往平台账号页绑定账号"></button>
                         <select id="ab-nas-select" onchange="window.AudiobookManager.changeNas()"
                             class="lm-select !w-auto min-w-[90px] hidden" title="选择 Ting Reader NAS"></select>
                         <div class="flex-1 relative">

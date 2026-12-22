@@ -175,8 +175,13 @@ export async function resolve(songInfo: any, quality: string, cookie: string): P
   const chain = wanted >= 0 ? QUALITY_TABLE.slice(wanted) : QUALITY_TABLE.slice(5)
   if (!chain.length) return { ok: false, error: `不支持的音质：${quality}` }
 
-  const filenames = chain.map(q => `${q.prefix}${mediaMid}${mediaMid}.${q.ext}`)
-  const songmids = chain.map(() => mid)
+  // 有声书章节的 strMediaMid 就是 songmid（不是音乐文件的 media_mid）；
+  // M500<songmid>.mp3 是实测可用的档位，不能拼成 <mid><mid> 或 C400*.m4a
+  const isAudiobook = !!songInfo?._qqAudiobookAlbumId
+  const filenames = isAudiobook
+    ? [`M500${mid}.mp3`]
+    : chain.map(q => `${q.prefix}${mediaMid}${mediaMid}.${q.ext}`)
+  const songmids = isAudiobook ? [mid] : chain.map(() => mid)
 
   let purls: string[] = []
   try {
@@ -185,16 +190,17 @@ export async function resolve(songInfo: any, quality: string, cookie: string): P
     return { ok: false, error: `QQ 取链失败：${e.message}` }
   }
 
-  for (let i = 0; i < chain.length; i++) {
+  for (let i = 0; i < filenames.length; i++) {
     if (!purls[i]) continue
     const url = STREAM_PREFIX + purls[i]
+    const q = isAudiobook ? { quality: '128k', vip: false, prefix: 'M500' } : chain[i]
     return {
       ok: true,
       url,
-      quality: chain[i].quality,
-      isVip: chain[i].vip,
-      via: `vkey:${chain[i].prefix}`,
-      ext: extFromUrl(url) || chain[i].ext,
+      quality: q.quality,
+      isVip: q.vip,
+      via: `vkey:${q.prefix}`,
+      ext: extFromUrl(url) || (isAudiobook ? 'mp3' : chain[i].ext),
     }
   }
 

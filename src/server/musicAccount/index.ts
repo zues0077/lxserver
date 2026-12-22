@@ -1124,6 +1124,14 @@ const ANONYMOUS_CAPABLE: Record<string, boolean> = {
   soda: true,
   bili: true,
   kglite: false,
+  // 有声书源：匿名可用（受限于免费/会员章，付费章由章节级权限提示处理）
+  kw: true,
+  wy: true,
+  mg: true,
+  tx: true,
+  qq: true,
+  tingreader: true,
+  gateway: true,
 }
 
 export interface SourceCapability {
@@ -1167,6 +1175,19 @@ export function getSourceCapabilities(username?: string): Record<string, SourceC
       // 没账号/没权限一律 false：换源端拿不到会员信号，就按固定平台顺序走
       member: account && platformIsMember(p.id),
     }
+  }
+  // 有声书栏目有独立源 id（kw/wy/mg/qq/tingreader/gateway）：只回布尔能力位，
+  // 供 /api/music/audiobook/sources 按账号状态分组，绝不带 Cookie/昵称等账号内容。
+  for (const [id, anonymous] of Object.entries(ANONYMOUS_CAPABLE)) {
+    if (out[id]) continue
+    const platformId = id === 'qq' ? 'tx' : id
+    let account = false
+    try {
+      account = enabled && allowed && isSupportedSource(platformId) && hasAccount(platformId)
+    } catch {
+      account = false
+    }
+    out[id] = { account, anonymous, member: account && platformIsMember(platformId) }
   }
   return out
 }

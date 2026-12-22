@@ -6,7 +6,10 @@
 (function () {
     'use strict'
     const API_BASE = '/api/music/audiobook'
-    const SOURCE_LABELS = { kw: '酷我', bili: 'B站', wy: '网易云', mg: '咪咕', tingreader: 'Ting Reader', gateway: 'zues-ting' }
+    const SOURCE_LABELS = { kw: '酷我', bili: 'B站', wy: '网易云', mg: '咪咕', qq: 'QQ音乐', tingreader: 'Ting Reader', gateway: 'zues-ting' }
+    // 平台会员文案：权限提示用，与后端 payLabel 对齐
+    const PAY_LABELS = { kw: '酷我听书 VIP', wy: '网易云黑胶 VIP', mg: '咪咕会员', qq: 'QQ 绿钻 / 有声书会员', tx: 'QQ 绿钻 / 有声书会员' }
+    const payLabelOf = (src, fallback) => PAY_LABELS[src] || fallback || '平台会员'
     // 动态源标签（/sources 同步过来，含网关子源 gateway:fanqie 等插件名）
     const sourceLabels = Object.assign({}, SOURCE_LABELS)
     const sourceLabelOf = (src) => sourceLabels[src] || SOURCE_LABELS[src] || ''
@@ -71,7 +74,8 @@
         bookQuery: '',
         progress: null, // 服务端断点续播：{ chapterId:{position,duration,...} } + 最近章节
         series: null,   // Ting Reader 合集数据 {groups, orphans}
-        loggedIn: false,
+        sourceLabels: null,      // 能力位：源 id -> {account, anonymous, member}（只布尔，不带凭据）
+        lockedSources: [],       // 未设账号且必须登录的源：不进主下拉，在折叠区留入口
     }
 
     const $ = (id) => document.getElementById(id)
@@ -294,21 +298,39 @@
         try {
             const data = await api('/sources')
             const list = (data && data.sources) || []
+            state.sourceCaps = (data && data.capabilities) || {}
             if (!list.length) return
+            // 按账号状态分组：匿名可用(A类)照常显示；必须登录(B类)不进主下拉，
+            // 但在账号页保留可见条目与一键登录入口（不静默消失）。
+            const isLocked = (s) => {
+                const cap = state.sourceCaps[s] || state.sourceCaps[s === 'qq' ? 'tx' : s]
+                return !!(cap && cap.account === false && cap.anonymous === false)
+            }
+            const visible = list.filter((s) => !isLocked(s))
+            state.lockedSources = list.filter(isLocked)
+            const lockedNote = $('ab-account-locked')
+            if (lockedNote) {
+                if (state.lockedSources.length) {
+                    lockedNote.classList.remove('hidden')
+                    lockedNote.textContent = `${state.lockedSources.length} 个有声书源需要绑定平台账号后使用`
+                } else {
+                    lockedNote.classList.add('hidden')
+                }
+            }
             // 下拉里不放网关代号：zues-ting·番茄听书 对用户没意义，直接显示插件名（番茄听书/荔枝FM…），
             // 与酷我、B站平级；代号只留在 URL 的 source 参数里（gateway:fanqie）。
             const GATEWAY_LABEL = { fanqie: '番茄听书', qtfm: '蜻蜓FM', lrts: '懒人听书', lizhi: '荔枝FM', bookan: '博看听书', ximalaya: '喜马拉雅' }
             const cur = sel.value
             const opts = ['<option value="all">全部</option>']
             const extraVals = []
-            for (const s of list) {
+            for (const s of visible) {
                 if (s === 'gateway') continue // 裸 gateway 由下面的子源替代；拿不到插件列表时才显示
                 const isGw = typeof s === 'string' && s.startsWith('gateway:')
                 const label = isGw ? (GATEWAY_LABEL[s.slice(8)] || s.slice(8)) : sourceLabelOf(s)
                 if (isGw) extraVals.push(s)
                 opts.push(`<option value="${esc(s)}">${esc(label || s)}</option>`)
             }
-            if (!extraVals.length) {
+            if (!extraVals.length && visible.includes('gateway')) {
                 // 网关不可达/无子源：保留原来的 zues-ting 选项
                 opts.push('<option value="gateway">zues-ting</option>')
             }
@@ -557,9 +579,12 @@
             state.total = data.total || state.chapters.length
             const sortLabel = $('ab-sort-label')
             if (sortLabel) sortLabel.textContent = '正序'
-            const hasPay = state.chapters.some((c) => c.needPay)
+            const hasPay = state.chapters.some((c) => chapterPermission(c) === 'vip')
             const payNote = $('ab-detail-paynote')
-            if (payNote) payNote.classList.toggle('hidden', !hasPay)
+            if (payNote) {
+                payNote.classList.toggle('hidden', !hasPay)
+                if (hasPay) payNote.textContent = `本源部分章节需 ${payLabelOf(state.chapters[0]?.source || book.source)}，点击锁定章节可前往账号页绑定`
+            }
             $('ab-detail-count').textContent = `共 ${data.total || state.chapters.length} 集`
             await loadProgress()
             renderChapters()
@@ -632,6 +657,34 @@
         return needsReverse ? idx.reverse() : idx
     }
 
+    /** 统一章节权限：兼容旧的 needPay / permission 两种字段 */
+    function chapterPermission(c) {
+        if (!c) return 'free'
+        if (c.permission === 'vip' || c.permission === 'unavailable') return c.permission
+        if (c.needPay) return 'vip'
+        return 'free'
+    }
+
+    function payLabelOfChapter(c) {
+        const src = c && c.source ? c.source : (state.detail && state.detail.source) || state.source || ''
+        return payLabelOf(src, c && c.payLabel)
+    }
+
+    /** 会员受限提示：明确告知平台会员名并给账号页入口；不承诺会员覆盖单购专辑 */
+    function payNotice(c) {
+        const cap = state.sourceCaps && (state.sourceCaps[c.source] || state.sourceCaps[state.detail?.source] || state.sourceCaps[state.source])
+        const bound = cap && cap.account && cap.member
+        const msg = bound
+            ? `该章节需「${payLabelOfChapter(c)}」或单独购买，当前账号权益可能不含本专辑`
+            : `该章节需「${payLabelOfChapter(c)}」，可在平台账号页绑定会员账号后播放`
+        toast('warning', msg)
+        const btn = $('ab-account-locked')
+        if (btn) {
+            btn.classList.remove('hidden')
+            btn.textContent = '去平台账号页绑定'
+        }
+    }
+
     function renderChapters() {
         const listEl = $('ab-chapter-list')
         if (!listEl) return
@@ -639,7 +692,8 @@
         const indices = orderedIndices()
         let html = indices.map((idx, i) => {
             const c = state.chapters[idx]
-            const pay = c.needPay
+            const perm = chapterPermission(c)
+            const pay = perm !== 'free'
             const chProg = state.progress && state.progress.chapters && state.progress.chapters[String(c.id)]
             let badge = ''
             if (chProg && chProg.duration > 0 && chProg.position > 0) {
@@ -648,13 +702,14 @@
                     ? '<span class="text-[10px] text-emerald-500 ml-1">已播完</span>'
                     : `<span class="text-[10px] text-emerald-500 ml-1">${pct}% · ${fmtSeconds(chProg.position)}</span>`
             }
+            const label = perm === 'vip' ? `需${payLabelOfChapter(c)}` : '暂不可用'
             return `
             <div class="flex items-center gap-3 px-2 py-2.5 border-b t-border-main ${pay ? 'opacity-60' : 'cursor-pointer hover:t-bg-main'}"
                  ${pay ? '' : `onclick="window.AudiobookManager.playChapter(${idx})"`}>
                 <span class="w-6 text-center t-text-muted text-xs">${pay ? '<i class="fas fa-lock"></i>' : i + 1}</span>
                 <span class="flex-1 text-sm truncate">${esc(c.title)}${badge}</span>
                 ${c.duration ? `<span class="text-xs t-text-muted">${esc(c.duration)}</span>` : ''}
-                ${pay ? '<span class="text-[11px] text-amber-500 ml-1">需付费</span>' : '<i class="fas fa-play text-xs t-text-muted ml-1"></i>'}
+                ${pay ? `<span class="text-[11px] text-amber-500 ml-1" title="${esc(label)}">${esc(perm === 'vip' ? '需会员' : '暂不可用')}</span>` : '<i class="fas fa-play text-xs t-text-muted ml-1"></i>'}
             </div>`
         }).join('')
         // 网易云大部头默认只取第一页，底部提供「加载更多」逐页追加（天然低频、不触发上游限流）
@@ -710,7 +765,7 @@
     /** 构造整本书可播章节列表（按展示顺序），每项带 _abProgress；返回 {list, indexOf(chapterIdx)} */
     function buildPlayableChapters() {
         const book = state.detail || {}
-        const list = orderedIndices().map((i) => state.chapters[i]).filter((c) => !c.needPay).map((c) => ({
+        const list = orderedIndices().map((i) => state.chapters[i]).filter((c) => chapterPermission(c) === 'free').map((c) => ({
             ...c.songInfo,
             source: c.source || state.source,
             _abProgress: {
@@ -728,10 +783,10 @@
 
     function playChapter(index, resumeAt) {
         const chapter = state.chapters[index]
-        if (!chapter || chapter.needPay) {
-            if (chapter && chapter.needPay) toast('warning', '该章节需单独付费，仅展示不播放')
-            return
-        }
+        if (!chapter) return
+        const perm = chapterPermission(chapter)
+        if (perm === 'vip') { payNotice(chapter); return }
+        if (perm === 'unavailable') { toast('warning', '该章节暂不可用，请试试其他有声书源'); return }
         // 点单集 = 整本书入列表、从这集开始播（符合听书习惯：点第3集就从第3集一路听下去）。
         // 用 _abProgress.chapterId 定位该集在可播列表中的位置作为 startIndex，前后集都能切。
         const list = buildPlayableChapters()
@@ -758,7 +813,8 @@
         const idx = state.chapters.findIndex((c) => String(c.id) === String(p.chapterId))
         if (idx < 0) { toast('warning', '上次章节尚未加载，请点「加载更多」后再试'); return }
         const ch = state.chapters[idx]
-        if (ch.needPay) { toast('warning', '上次章节需单独付费'); return }
+        if (chapterPermission(ch) === 'vip') { payNotice(ch); return }
+        if (chapterPermission(ch) === 'unavailable') { toast('warning', '上次章节暂不可用，请试试其他有声书源'); return }
         playChapter(idx, p.position || 0)
     }
 
@@ -840,8 +896,11 @@
             if (c && data.book && data.book.cover) { c.onerror = function () { onCoverError(this, book.source) }; c.src = data.book.cover; c.style.display = '' }
             const sortLabel = $('ab-sort-label')
             if (sortLabel) sortLabel.textContent = '正序'
-            const payNote = $('ab-detail-paynote')
-            if (payNote) payNote.classList.toggle('hidden', !state.chapters.some((ch) => ch.needPay))
+            const hasPay = state.chapters.some((ch) => chapterPermission(ch) === 'vip')
+            if (payNote) {
+                payNote.classList.toggle('hidden', !hasPay)
+                if (hasPay) payNote.textContent = `本源部分章节需 ${payLabelOf(state.chapters[0]?.source || book.source)}，点击锁定章节可前往账号页绑定`
+            }
             await loadProgress()
             renderChapters()
         } catch (e) {

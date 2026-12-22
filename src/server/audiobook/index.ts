@@ -14,6 +14,7 @@
 import * as bili from '../extraSources/bilibili'
 import * as ting from './tingreader'
 import * as migu from './migu'
+import * as qq from './qq'
 import * as tingAccounts from '../tingreaderAccounts'
 // musicSdk / musicAccount 在 server 运行时由全局注入，这里用动态 require 避免 ESM 初始化顺序问题
 // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -25,7 +26,7 @@ const wySdk = wySdkRaw.default || wySdkRaw
 import * as gateway from './gateway'
 import { readDetailDiskCache, writeDetailDiskCache } from './detailDiskCache'
 
-export type AudiobookSource = 'kw' | 'bili' | 'wy' | 'mg' | 'tingreader' | 'gateway' | `gateway:${string}`
+export type AudiobookSource = 'kw' | 'bili' | 'wy' | 'mg' | 'qq' | 'tingreader' | 'gateway' | `gateway:${string}`
 
 /** tingreader 专用上下文：nasId + 按访问者网络解析好的 baseUrl */
 export interface TingContext { nasId: string; baseUrl: string }
@@ -50,8 +51,12 @@ export interface AudiobookChapter {
   source: AudiobookSource
   /** 可直接 POST 给 /api/music/url 的 songInfo */
   songInfo: any
-  /** 付费内容：只展示、不取链 */
+  /** 付费内容：只展示、不取链（兼容旧字段） */
   needPay?: boolean
+  /** 统一权限口径：free=可播 / vip=需平台会员或单购 / unavailable=源暂不可用 */
+  permission?: 'free' | 'vip' | 'unavailable'
+  /** 需要会员时的平台文案（如「QQ 绿钻 / 有声书会员」） */
+  payLabel?: string
 }
 
 export interface AudiobookDetail {
@@ -61,7 +66,7 @@ export interface AudiobookDetail {
   allPage: number
 }
 
-export const AUDIOBOOK_SOURCES: AudiobookSource[] = ['kw', 'bili', 'wy', 'mg', 'tingreader', 'gateway']
+export const AUDIOBOOK_SOURCES: AudiobookSource[] = ['kw', 'bili', 'wy', 'mg', 'qq', 'tingreader', 'gateway']
 
 /** 上游（尤其酷我）会把 & / 空格 等编成字面转义串，展示前统一还原 */
 function cleanText(raw: any): string {
@@ -110,22 +115,32 @@ function normalizeAudiobook(raw: any, source: AudiobookSource): Audiobook {
 // ---------------- kw 酷我 ----------------
 async function searchKw(keyword: string, page: number): Promise<{ list: Audiobook[]; total: number; allPage: number }> {
   const data = await kwSdk.extendSearch.searchAlbum(keyword, page, 20)
+  const rawList: any[] = data.list || []
+  // 酷我搜索结果带 startype：'专辑' 是音乐专辑，不是有声书；
+  // 实测 startype 请求参数上游不生效，必须在结果层过滤（与 B站 meta.collection 同口径）。
+  const real = rawList.filter((it: any) => it.startype && it.startype !== '专辑')
   return {
-    list: (data.list || []).map((it: any) => normalizeAudiobook(it, 'kw')),
-    total: Number(data.total) || 0,
+    list: real.map((it: any) => normalizeAudiobook(it, 'kw')),
+    total: real.length,
     allPage: Number(data.allPage) || 1,
   }
 }
 
 async function detailKw(bookId: string, page: number): Promise<AudiobookDetail> {
   const data = await kwSdk.extendDetail.getAlbumSongs(bookId)
-  const chapters: AudiobookChapter[] = (data.list || []).map((it: any, i: number) => ({
-    id: String(it.songmid ?? it.id ?? i),
-    title: cleanText(it.name ?? `第${i + 1}集`),
-    duration: normalizeDuration(it.interval || it.duration),
-    source: 'kw' as const,
-    songInfo: it,
-  }))
+  const chapters: AudiobookChapter[] = (data.list || []).map((it: any, i: number) => {
+    const needPay = !!it._kwNeedVip
+    return {
+      id: String(it.songmid ?? it.id ?? i),
+      title: cleanText(it.name ?? `第${i + 1}集`),
+      duration: normalizeDuration(it.interval || it.duration),
+      source: 'kw' as const,
+      songInfo: it,
+      needPay,
+      permission: needPay ? 'vip' : 'free',
+      payLabel: '酷我听书 VIP',
+    }
+  })
   const book: Audiobook = {
     id: bookId,
     title: cleanText(data.name || ''),
@@ -188,14 +203,19 @@ async function searchWy(keyword: string, page: number): Promise<{ list: Audioboo
 
 async function detailWy(bookId: string, page: number, cookie = ''): Promise<AudiobookDetail> {
   const data = await wySdk.djRadio.getPrograms(bookId, page, 100, cookie)
-  const chapters: AudiobookChapter[] = (data.list || []).map((it: any, i: number) => ({
-    id: String(it.id ?? i),
-    title: cleanText(it.name ?? `第${i + 1}集`),
-    duration: normalizeDuration(it.interval || it.duration),
-    source: 'wy' as const,
-    songInfo: it.songInfo || it,
-    needPay: !!it.needPay,
-  }))
+  const chapters: AudiobookChapter[] = (data.list || []).map((it: any, i: number) => {
+    const needPay = !!it.needPay
+    return {
+      id: String(it.id ?? i),
+      title: cleanText(it.name ?? `第${i + 1}集`),
+      duration: normalizeDuration(it.interval || it.duration),
+      source: 'wy' as const,
+      songInfo: it.songInfo || it,
+      needPay,
+      permission: needPay ? 'vip' : 'free',
+      payLabel: '网易云黑胶 VIP',
+    }
+  })
   const book: Audiobook = {
     id: bookId,
     title: cleanText(data.name || ''),
@@ -375,6 +395,8 @@ const RECOMMEND_KEYWORDS: Record<string, string[]> = {
   bili: ['单田芳 评书'],
   wy: ['有声书', '评书', '小说'],
   mg: ['小说', '盗墓笔记', '三体'],
+  // QQ 有声书搜索直达卡片命中率低，仅用高热词，避免推荐页空结果
+  qq: ['老梁讲中国通史'],
   tingreader: ['有声', '小说', '评书'],
   gateway: ['评书', '有声小说', '单田芳'],
 }
@@ -392,10 +414,10 @@ export type AudiobookCategory = typeof AUDIOBOOK_CATEGORIES[number]
 /** 分类 → 各源搜索词；缺省回退到分类名本身。可按源调词，避免某些源用栏目词搜不到
  *  B 方案：Ting Reader 是个人 NAS 书库不参与公共分类条，故不配置 tingreader 词 */
 const CATEGORY_SEARCH_WORDS: Record<AudiobookCategory, Partial<Record<string, string>>> = {
-  有声小说: { kw: '有声小说', bili: '有声小说', wy: '有声小说', mg: '小说', gateway: '有声小说' },
-  评书: { kw: '评书', bili: '单田芳 评书', wy: '评书', mg: '评书', gateway: '评书' },
-  儿童: { kw: '儿童', bili: '儿童故事', wy: '儿童', mg: '儿童', gateway: '儿童' },
-  相声: { kw: '相声', bili: '相声', wy: '相声', mg: '相声', gateway: '相声' },
+  有声小说: { kw: '有声小说', bili: '有声小说', wy: '有声小说', mg: '小说', qq: '小说', gateway: '有声小说' },
+  评书: { kw: '评书', bili: '单田芳 评书', wy: '评书', mg: '评书', qq: '评书', gateway: '评书' },
+  儿童: { kw: '儿童', bili: '儿童故事', wy: '儿童', mg: '儿童', qq: '儿童', gateway: '儿童' },
+  相声: { kw: '相声', bili: '相声', wy: '相声', mg: '相声', qq: '相声', gateway: '相声' },
 }
 
 /** 分类是否合法 */
@@ -433,7 +455,7 @@ export async function getCategoryRecommend(category: AudiobookCategory, req?: an
           list = r.list.slice(0, 12).map((b) => ({ ...b, sourceLabel: b.sourceLabel || name }))
         } else {
           const r = await searchAudiobooks(s, wordOf(s), 1)
-          const label = ({ kw: '酷我', bili: 'B站', wy: '网易云', mg: '咪咕' } as Record<string, string>)[s] || ''
+          const label = ({ kw: '酷我', bili: 'B站', wy: '网易云', mg: '咪咕', qq: 'QQ音乐' } as Record<string, string>)[s] || ''
           list = r.list.slice(0, 12).map((b) => ({ ...b, sourceLabel: b.sourceLabel || label }))
         }
       } catch { list = [] }
@@ -533,7 +555,7 @@ export async function getRecommendBooks(source: string, req?: any): Promise<Audi
   const results = await Promise.all(keywords.map((kw) => searchAudiobooks(source as AudiobookSource, kw, 1).catch(() => ({ list: [] as Audiobook[], total: 0, allPage: 1 }))))
   const seen = new Set<string>()
   const list: Audiobook[] = []
-  const srcLabel: Record<string, string> = { kw: '酷我', bili: 'B站', wy: '网易云', mg: '咪咕', gateway: '网关' }
+  const srcLabel: Record<string, string> = { kw: '酷我', bili: 'B站', wy: '网易云', mg: '咪咕', qq: 'QQ音乐', gateway: '网关' }
   for (const r of results) {
     for (const b of r.list.slice(0, perKeyword)) {
       if (seen.has(b.id)) continue
@@ -741,6 +763,7 @@ export async function searchAudiobooks(source: string, keyword: string, page = 1
     case 'bili': return searchBili(keyword, page)
     case 'wy': return searchWy(keyword, page)
     case 'mg': return migu.searchMigu(keyword, page)
+    case 'qq': return qq.searchQQ(keyword, page)
     case 'tingreader': return searchTing(keyword, page, ctx || getTingContext(''))
     case 'gateway': return searchGateway(source, keyword, page)
     default: throw new Error(`不支持的有声书来源: ${source}`)
@@ -754,6 +777,7 @@ export async function getAudiobookDetail(source: string, bookId: string, page = 
     case 'bili': return detailBili(bookId, page)
     case 'wy': return detailWy(bookId, page, cookie)
     case 'mg': return migu.detailMigu(bookId, page)
+    case 'qq': return qq.detailQQ(bookId, page)
     case 'tingreader': return detailTing(bookId, page, ctx || getTingContext(''))
     case 'gateway': return detailGatewayCached(source, bookId, page)
     default: throw new Error(`不支持的有声书来源: ${source}`)

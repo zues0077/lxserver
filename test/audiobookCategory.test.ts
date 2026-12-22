@@ -35,7 +35,7 @@ test('词表覆盖：每类都为 5 个公共基础源配了分类词（B 方案
   for (const cat of AUDIOBOOK_CATEGORIES) {
     const line = block.split('\n').find((l) => l.trim().startsWith(cat + ':'))
     assert.ok(line, `${cat} 缺词表行`)
-    for (const src of ['kw', 'bili', 'wy', 'mg', 'gateway']) {
+    for (const src of ['kw', 'bili', 'wy', 'mg', 'qq', 'gateway']) {
       assert.ok(line!.includes(src + ':'), `${cat} 缺 ${src} 分类词`)
     }
     assert.ok(!line!.includes('tingreader:'), `${cat} 不应含 tingreader 分类词（B 方案）`)

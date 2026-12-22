@@ -46,6 +46,9 @@ export default {
         artistId: item.artistid,
         size: Number(item.musiccnt) || undefined,
         publishTime: item.pub || '',
+        // 酷我专辑搜索自带 startype（有声小说/相声曲艺/历史人文/儿童…），
+        // 有声书栏目据此滤掉 startype='专辑' 的音乐专辑；startype 请求参数本身上游不生效。
+        startype: item.startype || '',
         source: 'kw',
       }))
       const total = Number(raw.total) || list.length
