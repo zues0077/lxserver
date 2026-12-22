@@ -14075,6 +14075,10 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             sodaEntitlement: extraSources.sodaEntitlementVerdict(),
             // 网易云自动听歌刷等级（默认关，显式开启）：前端设置区回填用
             neteaseListening: musicAccount.getNeteaseListeningConfig(),
+            // 网易云账号悬停提示：听歌刷等级 / 每日签到的账本视图（只读，供账号行气泡用）。
+            // 数据来自各自账本文件，不发任何外部请求；无记录时对应字段为 null。
+            neteaseListeningReport: musicAccount.getNeteaseListeningReport(),
+            neteaseBenefitsReport: musicAccount.getNeteaseBenefitsReport(),
           },
         }))
         return

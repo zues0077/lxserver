@@ -7043,6 +7043,32 @@ input:-webkit-autofill:active {
     top: calc(100% + 6px);
 }
 
+/* 网易云账号悬停气泡：听歌刷等级 + 每日签到合并提示。
+   与概念版分开用 data-wy-tip，避免两个渲染互相 delete 对方的属性。
+   支持多行（white-space: pre-line），因为一条气泡里可能有听歌+签到两行。 */
+.music-acc-acct[data-wy-tip]:hover::after {
+    content: attr(data-wy-tip);
+    position: absolute;
+    right: 0.35rem;
+    bottom: calc(100% + 6px);
+    z-index: 40;
+    padding: 0.26rem 0.55rem;
+    border-radius: 6px;
+    background: #1f2937;
+    color: #f8fafc;
+    font-size: 0.72rem;
+    font-weight: 500;
+    line-height: 1.5;
+    white-space: pre-line;
+    max-width: 22rem;
+    pointer-events: none;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+}
+.music-acc-acct:first-child[data-wy-tip]:hover::after {
+    bottom: auto;
+    top: calc(100% + 6px);
+}
+
 .music-acc-acct.is-primary {
     border-color: rgba(16, 185, 129, 0.45);
     background: rgba(16, 185, 129, 0.07);

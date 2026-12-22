@@ -138,6 +138,27 @@ function markRan(id: string, label: string, results: Record<string, string>): vo
   writeLedger(data)
 }
 
+/** 账号悬停提示用的签到账本视图（只读，不发请求、不写入；口径同概念版 claimReport） */
+export interface NeteaseBenefitsReport {
+  today: { date: string; accounts: Array<{ id: string; label: string; ranAt: number; results: Record<string, string> }> } | null
+  yesterday: { date: string; accounts: Array<{ id: string; label: string; ranAt: number; results: Record<string, string> }> } | null
+}
+export function getNeteaseBenefitsReport(): NeteaseBenefitsReport {
+  const data = readLedger()
+  const now = new Date()
+  const todayK = dayKey(now)
+  const yesterdayK = dayKey(new Date(now.getTime() - 24 * 60 * 60 * 1000))
+  const view = (key: string) => {
+    const d = data.days[key]
+    if (!d) return null
+    return {
+      date: d.date,
+      accounts: (d.accounts || []).map(a => ({ id: a.id, label: a.label, ranAt: a.ranAt, results: a.results || {} })),
+    }
+  }
+  return { today: view(todayK), yesterday: view(yesterdayK) }
+}
+
 // ---------------- 请求封装 ----------------
 interface Resp { code?: number; [k: string]: any }
 

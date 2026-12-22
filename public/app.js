@@ -6429,6 +6429,59 @@ class App {
         } catch (e) { /* localStorage 不可用时静默：只是少一次弹出提示 */ }
     }
 
+    /**
+     * 网易云账号悬停提示：把「听歌刷等级进度 + 每日签到结果」合并成一条气泡。
+     *
+     * 与概念版共用同一套账本落盘思路，但用**独立的 data-wy-tip 属性**——概念版的
+     * renderKugouLiteClaimGains 会遍历所有账号行、对不匹配的行 delete gainTip，
+     * 若网易也写 data-gain-tip 会被它清掉，所以两者必须分开。CSS 里给 data-wy-tip
+     * 配了同款气泡样式（见 style.css）。
+     * 数据来自 /api/music/accounts 的 neteaseListeningReport / neteaseBenefitsReport，
+     * 纯只读账本，不发任何外部请求。优先显示今日，今日无记录回落昨日。
+     */
+    renderNeteaseAccountGains(data) {
+        const listening = (data && data.neteaseListeningReport) || {};
+        const benefits = (data && data.neteaseBenefitsReport) || {};
+        const byId = (day) => {
+            const m = {};
+            ((day && day.accounts) || []).forEach(a => { if (a && a.id) m[a.id] = a; });
+            return m;
+        };
+        const lToday = byId(listening.today), lYesterday = byId(listening.yesterday);
+        const bToday = byId(benefits.today), bYesterday = byId(benefits.yesterday);
+        const target = Number(listening.dailyTarget) || 0;
+        const shortDate = (day) => String(((day || {}).date || '').slice(5));
+
+        document.querySelectorAll('.music-acc-item[data-platform="wy"] .music-acc-acct').forEach(row => {
+            if (!row.dataset) return;
+            const id = row.dataset.itemId;
+            if (!id) return;
+            const lines = [];
+
+            // 听歌：今日优先，回落昨日
+            const lHit = lToday[id] || lYesterday[id];
+            if (lHit) {
+                const isToday = !!lToday[id];
+                const played = Number(lHit.played) || 0;
+                const goal = target > 0 ? `/${target}` : '';
+                lines.push(`${isToday ? '今日' : '昨日'}听歌 ${played}${goal} 首 · ${shortDate(isToday ? listening.today : listening.yesterday)}`);
+            }
+
+            // 签到：今日优先，回落昨日；统计完成项（结果里不含「异常/失败」字样的算成功）
+            const bHit = bToday[id] || bYesterday[id];
+            if (bHit) {
+                const isToday = !!bToday[id];
+                const results = bHit.results || {};
+                const names = Object.keys(results);
+                const ok = names.filter(n => !/异常|失败|未|无权限|已过期/.test(String(results[n])));
+                lines.push(`${isToday ? '今日' : '昨日'}签到 ${ok.length}/${names.length} 项${ok.length ? ' · ' + ok.join('、') : ''}`);
+            }
+
+            if (lines.length) row.dataset.wyTip = lines.join(' ｜ ');
+            else delete row.dataset.wyTip;
+        });
+    }
+
     /** 读取酷狗概念版会员状态并填进卡片（多账号逐个填，失败只影响那一行） */
     async loadKugouLiteVip() {
         const card = document.querySelector('.music-acc-item[data-platform="kglite"]');
@@ -6613,6 +6666,8 @@ class App {
             const res = await this.request('/api/music/accounts');
             const cfg = (res && res.data && res.data.neteaseListening) || {};
             this._wyListening = cfg;
+            // 同一份响应里带账本报告，顺手填账号行悬停气泡（听歌+签到合并）
+            this.renderNeteaseAccountGains(res && res.data);
             const fill = (id, val) => { const el = document.getElementById(id); if (el) el.value = val };
             const onEl = document.getElementById('wy-listening-enabled');
             if (onEl) onEl.checked = cfg.enabled === true;
@@ -6627,6 +6682,14 @@ class App {
             if (summaryEl) {
                 summaryEl.textContent = this._wyListeningSummaryText(cfg);
                 summaryEl.style.display = this._wyListeningOpen ? 'none' : '';
+            }
+            // 回填上次「立即跑一轮」的持久化结果（刷新后仍可见）
+            const stateEl = document.getElementById('wy-listening-state');
+            if (stateEl) {
+                try {
+                    const last = JSON.parse(localStorage.getItem('wy-listening-last-run') || 'null');
+                    if (last && last.text) stateEl.textContent = `上次（${new Date(last.at).toLocaleString()}）：${last.text}`;
+                } catch (e) { /* 忽略坏数据 */ }
             }
         } catch (e) {
             const stateEl = document.getElementById('wy-listening-state');
@@ -6691,6 +6754,8 @@ class App {
                 return `${a.label}：${a.played} 首（${(a.songs || []).filter(s => s.ok).length} 成功）`;
             });
             if (stateEl) stateEl.textContent = lines.length ? lines.join('；') : (d.halted || '本轮结束');
+            // 持久化：刷新页面后仍能看到上次结果（之前一刷新就丢）
+            try { localStorage.setItem('wy-listening-last-run', JSON.stringify({ at: Date.now(), text: stateEl ? stateEl.textContent : '' })); } catch (e) { /* localStorage 不可用时静默 */ }
             showSuccess('本轮自动听歌已结束');
         } catch (e) {
             if (stateEl) stateEl.textContent = `运行失败：${e.message}`;

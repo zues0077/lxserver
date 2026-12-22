@@ -127,6 +127,28 @@ function accountState(id: string): { songIds: string[]; played: number } {
   const e = day?.accounts?.find(a => a.id === id)
   return { songIds: e?.songIds || [], played: e?.played || 0 }
 }
+
+/** 账号悬停提示用的账本视图（只读，不产生任何请求/写入；口径同概念版 getKugouLiteClaimReport） */
+export interface NeteaseListeningReport {
+  dailyTarget: number
+  today: { date: string; accounts: Array<{ id: string; label: string; played: number }> } | null
+  yesterday: { date: string; accounts: Array<{ id: string; label: string; played: number }> } | null
+}
+export function getNeteaseListeningReport(): NeteaseListeningReport {
+  const data = readLedger()
+  const now = new Date()
+  const todayK = dayKey(now)
+  const yesterdayK = dayKey(new Date(now.getTime() - 24 * 60 * 60 * 1000))
+  const view = (key: string) => {
+    const d = data.days[key]
+    if (!d) return null
+    return {
+      date: d.date,
+      accounts: (d.accounts || []).map(a => ({ id: a.id, label: a.label, played: a.played || 0 })),
+    }
+  }
+  return { dailyTarget: getNeteaseListeningConfig().dailyTarget, today: view(todayK), yesterday: view(yesterdayK) }
+}
 function markPlayed(id: string, label: string, songId: string): void {
   const data = readLedger()
   const key = dayKey()
@@ -392,6 +414,9 @@ async function runAccountListening(
     if (played >= cfg.dailyTarget) break
     const r = await playOne(songId, cfg.playlistId, cookie, cfg.playSeconds)
     songs.push(r)
+    // 逐首结果落日志：之前只在内存返回值里，跑完即丢，用户翻日志看不到到底哪首成功。
+    // 只记 songId 与成功/失败原因，绝不写 cookie。
+    console.log(`[平台账号] 网易听歌｜${acct.label}｜歌 ${songId}：${r.ok ? '成功' : `失败（${r.reason || '未知原因'}）`}`)
     if (r.ok) {
       markPlayed(acct.id, acct.label, songId)
       played++
