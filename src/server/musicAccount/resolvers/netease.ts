@@ -21,7 +21,8 @@ import type { AccountResolveResult, AccountInfo } from '../types'
 type NeteaseAccountInfo = Omit<AccountInfo, 'verified'> & { verified?: AccountInfo['verified'] | 'network_error' }
 
 const REFERER = 'https://music.163.com/'
-const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+// 网易通道统一 UA（对齐 api-enhanced request.js 的 weapi.pc / os=osx）：Mac Chrome 124
+const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
 const DOWNLOAD_API = 'https://music.163.com/weapi/song/enhance/player/url'
 const DOWNLOAD_EAPI = 'https://interface3.music.163.com/eapi/song/enhance/player/url/v1'
 const USER_ACCOUNT_API = 'https://music.163.com/weapi/nuser/account/get'

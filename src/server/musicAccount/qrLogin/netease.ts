@@ -12,8 +12,9 @@ import type { QrCreateResult, QrCheckResult } from './types'
 
 const KEY_API = 'https://interface.music.163.com/api/login/qrcode/unikey'
 const CHECK_API = 'https://interface.music.163.com/api/login/qrcode/client/login'
-// 桌面客户端 UA：部分接口对浏览器 UA 会返回「操作频繁」
-const UA = 'Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Safari/537.36 Chrome/91.0.4472.164 NeteaseMusicDesktop/3.0.18.203152'
+// 桌面客户端 UA（对齐 chaunsin/api-enhanced 的 NeteaseMusicDesktop 规范）
+// 浏览器 UA 在无易盾设备指纹时会触发 8821 风控（ncmm changelog:177 / issue #40）
+const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) NeteaseMusicDesktop/3.0.12.2443'
 const BASE_HEADERS = {
   'User-Agent': UA,
   Referer: 'https://music.163.com/',

@@ -18,7 +18,8 @@ import * as store from './store'
 import { getMusicAccountDataDir } from './store'
 
 const REFERER = 'https://music.163.com/'
-const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+// 网易通道统一 UA（对齐 api-enhanced request.js 的 weapi.pc）：Mac Chrome 124
+const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
 const MUSIC_BASE = 'https://music.163.com'
 
 function config(): any {
