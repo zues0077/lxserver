@@ -44,7 +44,11 @@ function uinOf(cookie: string): string {
   const map = parseCookie(cookie)
   // 浏览器里的 QQ uin 常带前缀 o（如 uin=o0123456789），接口只认纯数字，先剥掉再校验
   const raw = String(map['uin'] || map['wxuin'] || '').trim().replace(/^[oO]/, '')
-  return /^\d+$/.test(raw) ? (raw.replace(/^0+(?=\d)/, '') || '0') : '0'
+  if (/^\d+$/.test(raw)) return raw.replace(/^0+(?=\d)/, '') || '0'
+  // 部分登录态只带 qm_keyst 等鉴权字段（无明文 uin）：按「有登录态」处理，
+  // 实际权限由上游 vkey 判定；否则会把带 Cookie 的账号误判为游客。
+  if (String(cookie || '').includes('qm_keyst')) return 'logged-in'
+  return '0'
 }
 
 /**

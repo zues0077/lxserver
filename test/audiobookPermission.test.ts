@@ -33,6 +33,7 @@ test('QQ 有声书链路关键参数（albumID 整数 / guid 字符串 / 长音�
   assert.ok(qqSrc.includes('Number.isInteger(albumID)'), 'albumID 未强制整数')
   assert.ok(qqSrc.includes('GetAlbumSongList'), '缺章节 module')
   assert.ok(qqSrc.includes('price_track') && qqSrc.includes('size_try'), '缺付费判定')
+  assert.ok(qqSrc.includes('firstSong.album?.name'), '书名应取 songInfo.album.name，不能字符串化对象')
   assert.ok(qqSrc.includes("source: 'tx'") && qqSrc.includes('songmid'), '章节未归一成 tx 取链字段')
   assert.ok(qqSrc.includes("permission: needPay ? 'vip' : 'free'"), '缺统一权限字段')
 })

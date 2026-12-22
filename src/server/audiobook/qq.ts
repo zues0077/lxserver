@@ -97,8 +97,8 @@ export async function detailQQ(bookId: string, page = 1): Promise<AudiobookDetai
         source: 'tx',
         songmid: String(s.mid || ''),
         strMediaMid: String(s.mid || ''),
-        albumMid: String(data.albumMid || ''),
-        albumName: String(s.album || ''),
+        albumMid: String(data.albumMid || s.album?.mid || ''),
+        albumName: String(s.album?.name || s.album?.title || ''),
         interval: Number(s.interval) || 0,
         _qqAudiobookAlbumId: albumID,
       },
@@ -107,11 +107,12 @@ export async function detailQQ(bookId: string, page = 1): Promise<AudiobookDetai
       payLabel: 'QQ 绿钻 / 有声书会员',
     }
   })
+  const firstSong = (data.songList || [])[0]?.songInfo || {}
   const book: Audiobook = {
     id: String(albumID),
-    title: chapters[0]?.songInfo?.albumName ? String(chapters[0].songInfo.albumName) : '',
-    author: '',
-    cover: data.albumMid ? `https://y.gtimg.cn/music/photo_new/T002R500x500M000${data.albumMid}.jpg` : '',
+    title: String(firstSong.album?.name || firstSong.album?.title || ''),
+    author: Array.isArray(firstSong.singer) ? firstSong.singer.map((x: any) => x?.name || '').filter(Boolean).join('、') : '',
+    cover: data.albumMid || firstSong.album?.mid ? `https://y.gtimg.cn/music/photo_new/T002R500x500M000${data.albumMid || firstSong.album?.mid}.jpg` : '',
     chaptersCount: total,
     source: 'qq',
   }
