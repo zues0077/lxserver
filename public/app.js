@@ -5904,7 +5904,16 @@ class App {
                                <button type="button" class="btn-primary" onclick="app.saveNeteaseListening(this)">保存设置</button>
                                <button type="button" class="btn-secondary" onclick="app.runNeteaseListeningNow(this)">立即跑一轮</button>
                            </div>
-                           <div class="music-acc-auto-tip">默认关闭；开启后用平台账号的 Cookie 模拟播放，失败会自动换歌。</div>
+                           <div class="music-acc-auto-tip">默认关闭；开启后用平台账号的 Cookie 模拟播放，失败会自动换歌。满级（level≥10）的账号会自动跳过，不影响其它账号。</div>
+                           ${items.length >= 2 ? `<div class="music-acc-overrides" id="wy-account-overrides">
+                               <div class="music-acc-overrides-title">单账号差异化设置（留空跟随全局）</div>
+                               ${items.map(it => `<div class="music-acc-override-row" data-acc-id="${this.escapeHtml(it.id)}">
+                                   <span class="music-acc-override-name">${this.escapeHtml(it.label || it.id)}</span>
+                                   <label title="取消勾选则该账号不跑自动听歌（含手动立即跑一轮）"><input type="checkbox" data-field="listeningEnabled" checked> 听歌</label>
+                                   <label title="取消勾选则该账号不跑每日签到"><input type="checkbox" data-field="benefitsEnabled" checked> 签到</label>
+                                   <label title="该账号每天播放首数（1~100），留空跟随全局">首数 <input type="number" data-field="dailyTarget" min="1" max="100" step="1" style="width:64px" placeholder="全局"></label>
+                               </div>`).join('')}
+                           </div>` : ''}
                        </div>
                        <div class="music-acc-auto-tip" id="wy-listening-state"></div>
                    </div>`
@@ -6678,6 +6687,21 @@ class App {
             fill('wy-listening-gap-max', typeof cfg.gapMaxSeconds === 'number' ? cfg.gapMaxSeconds : 90);
             fill('wy-listening-playlist-id', cfg.playlistId || '3988682');
             fill('wy-listening-check-wait', typeof cfg.checkWaitSeconds === 'number' ? cfg.checkWaitSeconds : 45);
+            // 单账号差异化设置回填：未配置的账号勾选听歌/签到、首数留空跟随全局
+            const ovBox = document.getElementById('wy-account-overrides');
+            if (ovBox) {
+                const ov = cfg.accountOverrides || {};
+                ovBox.querySelectorAll('.music-acc-override-row').forEach(row => {
+                    const id = row.getAttribute('data-acc-id');
+                    const o = ov[id] || {};
+                    const listenEl = row.querySelector('[data-field="listeningEnabled"]');
+                    const benEl = row.querySelector('[data-field="benefitsEnabled"]');
+                    const targetEl = row.querySelector('[data-field="dailyTarget"]');
+                    if (listenEl) listenEl.checked = o.listeningEnabled !== false;
+                    if (benEl) benEl.checked = o.benefitsEnabled !== false;
+                    if (targetEl) targetEl.value = typeof o.dailyTarget === 'number' ? String(o.dailyTarget) : '';
+                });
+            }
             const summaryEl = document.getElementById('wy-listening-summary');
             if (summaryEl) {
                 summaryEl.textContent = this._wyListeningSummaryText(cfg);
@@ -6720,6 +6744,23 @@ class App {
                 neteaseListeningPlaylistId: playlistEl ? playlistEl.value.trim() : undefined,
                 neteaseListeningCheckWaitSeconds: numVal('wy-listening-check-wait'),
             };
+            const overrides = {};
+            document.querySelectorAll('#wy-account-overrides .music-acc-override-row').forEach(row => {
+                const id = row.getAttribute('data-acc-id');
+                if (!id) return;
+                const o = {};
+                const listenEl = row.querySelector('[data-field="listeningEnabled"]');
+                const benEl = row.querySelector('[data-field="benefitsEnabled"]');
+                const targetEl = row.querySelector('[data-field="dailyTarget"]');
+                if (listenEl && !listenEl.checked) o.listeningEnabled = false;
+                if (benEl && !benEl.checked) o.benefitsEnabled = false;
+                if (targetEl && String(targetEl.value).trim() !== '') {
+                    const n = Number(targetEl.value);
+                    if (Number.isFinite(n)) o.dailyTarget = Math.min(100, Math.max(1, Math.floor(n)));
+                }
+                if (Object.keys(o).length) overrides[id] = o;
+            });
+            patch.neteaseAccountOverrides = overrides;
             const res = await this.request('/api/music/accounts/config', {
                 method: 'POST',
                 body: JSON.stringify(patch)

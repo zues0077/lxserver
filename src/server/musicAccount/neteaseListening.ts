@@ -54,6 +54,7 @@ export interface NeteaseListeningConfig {
   gapMaxSeconds: number
   playlistId: string
   checkWaitSeconds: number
+  accountOverrides: Record<string, { listeningEnabled?: boolean; benefitsEnabled?: boolean; dailyTarget?: number }>
 }
 
 export function getNeteaseListeningConfig(): NeteaseListeningConfig {
@@ -70,7 +71,30 @@ export function getNeteaseListeningConfig(): NeteaseListeningConfig {
     gapMaxSeconds: hi,
     playlistId: String(c['musicAccount.netease.listeningPlaylistId'] || '3988682'),
     checkWaitSeconds: num('musicAccount.netease.listeningCheckWaitSeconds', 45, 10, 180),
+    accountOverrides: (() => {
+      const raw = c['musicAccount.netease.accountOverrides']
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+      const out: Record<string, { listeningEnabled?: boolean; benefitsEnabled?: boolean; dailyTarget?: number }> = {}
+      for (const [id, o] of Object.entries(raw as Record<string, any>)) {
+        if (!o || typeof o !== 'object' || Array.isArray(o)) continue
+        const v: { listeningEnabled?: boolean; benefitsEnabled?: boolean; dailyTarget?: number } = {}
+        if (typeof o.listeningEnabled === 'boolean') v.listeningEnabled = o.listeningEnabled
+        if (typeof o.benefitsEnabled === 'boolean') v.benefitsEnabled = o.benefitsEnabled
+        if (typeof o.dailyTarget === 'number' && Number.isFinite(o.dailyTarget)) v.dailyTarget = Math.min(100, Math.max(1, Math.floor(o.dailyTarget)))
+        if (Object.keys(v).length) out[id] = v
+      }
+      return out
+    })(),
   }
+}
+
+/** 单账号差异化覆盖：按账号 id 取 listeningEnabled / dailyTarget，未设走全局 */
+export function getNeteaseAccountOverride(id: string): {
+  listeningEnabled?: boolean
+  benefitsEnabled?: boolean
+  dailyTarget?: number
+} {
+  return getNeteaseListeningConfig().accountOverrides[id] || {}
 }
 
 function pickGapSeconds(min: number, max: number): number {
@@ -222,6 +246,41 @@ function ensureCookieIdentity(rawCookie: string): string {
   add('__remember_me', 'true')
   add('deviceId', d.deviceId)
   return c.replace(/^;\s*/, '')
+}
+
+// ---------------- 满级自动停（按账号等级 level≥10，fail-open + 24h 缓存） ----------------
+// 依据 chaunsin scrobble.go:101-114「满级则不再执行」；level10 为社区共识，无官方明文。
+// 查询用只读 weapi /user/level（PoC wy-play-poc.js:300 已验证返回 data.level），
+// 复用 weapiPost 保持 UA/协议一致；任何异常一律放行（fail-open），避免因接口抖动误停功能。
+const LEVEL_FILE = 'netease-listening-levels.json'
+const LEVEL_TTL_MS = 24 * 60 * 60 * 1000
+function levelStorePath(): string { return path.join(getMusicAccountDataDir(), LEVEL_FILE) }
+function readLevelStore(): Record<string, { level: number; at: number }> {
+  try {
+    if (!fs.existsSync(levelStorePath())) return {}
+    return JSON.parse(fs.readFileSync(levelStorePath(), 'utf-8'))
+  } catch { return {} }
+}
+function writeLevelStore(obj: Record<string, any>): void {
+  try { fs.writeFileSync(levelStorePath(), JSON.stringify(obj, null, 2), { mode: 0o600 }) } catch { /* 忽略 */ }
+}
+/** 查账号等级，返回 null 表示未知（调用方按未命中放行） */
+export async function fetchUserLevel(cookie: string, cacheKey: string): Promise<number | null> {
+  const cached = readLevelStore()[cacheKey]
+  if (cached && Number.isFinite(cached.level) && Date.now() - Number(cached.at) < LEVEL_TTL_MS) {
+    return cached.level
+  }
+  try {
+    const r: any = await weapiPost('/user/level', {}, cookie)
+    const lvl = Number(r?.data?.level)
+    if (!Number.isFinite(lvl) || lvl < 0) return null
+    const all = readLevelStore()
+    all[cacheKey] = { level: lvl, at: Date.now() }
+    writeLevelStore(all)
+    return lvl
+  } catch {
+    return null
+  }
 }
 
 // ---------------- 请求封装 ----------------
@@ -393,9 +452,17 @@ async function runAccountListening(
   cfg: NeteaseListeningConfig,
 ): Promise<NeteaseListeningAccountResult> {
   const state = accountState(acct.id)
-  const want = Math.max(0, cfg.dailyTarget - state.played)
+  const override = getNeteaseAccountOverride(acct.id)
+  const dailyTarget = override.dailyTarget ?? cfg.dailyTarget
+  const want = Math.max(0, dailyTarget - state.played)
   if (want <= 0) {
     return { id: acct.id, label: acct.label, skipped: true, reason: '今日已达目标首数', played: state.played, songs: [] }
+  }
+  // 满级自动停：按账号各自 level 判定，主号满级不影响小号；查询失败放行
+  const level = await fetchUserLevel(acct.cookie, accountKey(acct.cookie))
+  if (level !== null && level >= 10) {
+    console.log(`[平台账号] 网易听歌｜${acct.label}：账号已满级（level ${level}），本轮跳过`)
+    return { id: acct.id, label: acct.label, skipped: true, reason: '账号已满级', played: state.played, songs: [] }
   }
   const cookie = ensureCookieIdentity(acct.cookie)
   const allIds = await playlistTrackIds(cfg.playlistId, cookie)
@@ -411,7 +478,7 @@ async function runAccountListening(
   const songs: ListeningSongResult[] = []
   let played = state.played
   for (const songId of candidates.slice(0, want * 3)) {
-    if (played >= cfg.dailyTarget) break
+    if (played >= dailyTarget) break
     const r = await playOne(songId, cfg.playlistId, cookie, cfg.playSeconds)
     songs.push(r)
     // 逐首结果落日志：之前只在内存返回值里，跑完即丢，用户翻日志看不到到底哪首成功。
@@ -442,8 +509,14 @@ export async function runNeteaseListening(opts: { force?: boolean } = {}): Promi
   const accounts: NeteaseListeningAccountResult[] = []
   for (let i = 0; i < list.length; i++) {
     const acct = list[i]
+    const override = getNeteaseAccountOverride(acct.id)
+    if (override.listeningEnabled === false) {
+      console.log(`[平台账号] 网易听歌｜${acct.label}：该账号已单独停用自动听歌，本轮跳过`)
+      accounts.push({ id: acct.id, label: acct.label, skipped: true, reason: '该账号已单独停用', played: 0, songs: [] })
+      continue
+    }
     try {
-      console.log(`[平台账号] 网易听歌｜${acct.label}：开始（目标 ${cfg.dailyTarget} 首，每首 ${cfg.playSeconds}s）`)
+      console.log(`[平台账号] 网易听歌｜${acct.label}：开始（目标 ${override.dailyTarget ?? cfg.dailyTarget} 首，每首 ${cfg.playSeconds}s）`)
       const r = await runAccountListening(acct, cfg)
       accounts.push(r)
     } catch (e: any) {

@@ -378,6 +378,13 @@ declare namespace LX {
     /** 网易云：自动听歌上报后复查等待秒数（≥45s，服务端有 18~40s 延迟） */
     'musicAccount.netease.listeningCheckWaitSeconds'?: number
 
+    /** 网易云：按账号 id 的差异化覆盖（听歌/签到单独开关、每天播放首数） */
+    'musicAccount.netease.accountOverrides'?: Record<string, {
+      listeningEnabled?: boolean
+      benefitsEnabled?: boolean
+      dailyTarget?: number
+    }>
+
     /**
      * 是否启用自定义歌曲目录
      */

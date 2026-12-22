@@ -124,6 +124,9 @@ const config: LX.Config = {
   'musicAccount.netease.listeningGapMaxSeconds': 90, // 每首之间的错峰间隔（秒）上限
   'musicAccount.netease.listeningPlaylistId': '3988682', // 取歌的歌单 ID
   'musicAccount.netease.listeningCheckWaitSeconds': 45, // 上报后复查等待秒数（≥45s）
+  // 单账号差异化覆盖：按账号 id 索引，子项 { listeningEnabled?: boolean, benefitsEnabled?: boolean, dailyTarget?: number }
+  // 未设置的账号走全局默认；用于主号/小号进度不同时分别停任务或设不同首数
+  'musicAccount.netease.accountOverrides': {},
 
   // 访问路径配置
   'admin.path': '/admin', // 后台管理路径

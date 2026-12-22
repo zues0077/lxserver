@@ -3370,6 +3370,24 @@ const serveStatic = (req: IncomingMessage, res: http.ServerResponse, filePath: s
   }
 }
 
+/** 网易云单账号差异化覆盖：白名单字段校验，防脏数据进 config.js */
+const normalizeNeteaseAccountOverrides = (raw: any): Record<string, any> => {
+  const out: Record<string, any> = {}
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out
+  for (const [id, item] of Object.entries(raw)) {
+    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(id) || !item || typeof item !== 'object' || Array.isArray(item)) continue
+    const o: any = {}
+    const v = item as any
+    if (typeof v.listeningEnabled === 'boolean') o.listeningEnabled = v.listeningEnabled
+    if (typeof v.benefitsEnabled === 'boolean') o.benefitsEnabled = v.benefitsEnabled
+    if (typeof v.dailyTarget === 'number' && Number.isFinite(v.dailyTarget)) {
+      o.dailyTarget = Math.min(100, Math.max(1, Math.floor(v.dailyTarget)))
+    }
+    if (Object.keys(o).length) out[id] = o
+  }
+  return out
+}
+
 const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promise((resolve, reject) => {
   const httpServer = http.createServer(async (req, res) => {
     // CORS 跨域处理
@@ -13513,6 +13531,10 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               }
               if (kgliteScheduleDirty) musicAccount.rescheduleKugouLiteVipAutoClaim()
 
+              if (newConfig['musicAccount.netease.accountOverrides'] !== undefined) {
+                global.lx.config['musicAccount.netease.accountOverrides'] = normalizeNeteaseAccountOverrides(newConfig['musicAccount.netease.accountOverrides'])
+              }
+
               // 网易云每日签到领奖：开关 / 开始时间 / 账号间隔（改完立即重排）
               let neteaseBenefitsDirty = false
               if (newConfig['musicAccount.netease.benefitsEnabled'] !== undefined) {
@@ -14484,6 +14506,9 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               const lLo = Number(global.lx.config['musicAccount.netease.listeningGapMinSeconds'])
               const lHi = Number(global.lx.config['musicAccount.netease.listeningGapMaxSeconds'])
               if (Number.isFinite(lLo) && Number.isFinite(lHi) && lLo > lHi) global.lx.config['musicAccount.netease.listeningGapMinSeconds'] = lHi
+            }
+            if (patch.neteaseAccountOverrides !== undefined) {
+              global.lx.config['musicAccount.netease.accountOverrides'] = normalizeNeteaseAccountOverrides(patch.neteaseAccountOverrides)
             }
             if (neteaseListeningDirty) musicAccount.rescheduleNeteaseListening()
             if (typeof global.lx?.saveConfig === 'function') global.lx.saveConfig()

@@ -335,6 +335,13 @@ export async function runNeteaseBenefits(opts: { force?: boolean } = {}): Promis
   const accounts: NeteaseBenefitsAccountResult[] = []
   for (let i = 0; i < list.length; i++) {
     const acct = list[i]
+    const overrides = config()['musicAccount.netease.accountOverrides']
+    const ov = overrides && typeof overrides === 'object' ? (overrides as Record<string, any>)[acct.id] : null
+    if (ov && ov.benefitsEnabled === false) {
+      console.log(`[平台账号] 网易云福利｜${acct.label}：该账号已单独停用签到，本轮跳过`)
+      accounts.push({ id: acct.id, label: acct.label, skipped: true, reason: '该账号已单独停用' })
+      continue
+    }
     if (i > 0 && cfg.gapMaxSeconds > 0) {
       const gap = pickGapSeconds(cfg.gapMinSeconds, cfg.gapMaxSeconds)
       console.log(`[平台账号] 网易云福利｜下一个账号等 ${gap} 秒（${cfg.gapMinSeconds}~${cfg.gapMaxSeconds} 秒随机）`)
