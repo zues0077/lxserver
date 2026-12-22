@@ -31,7 +31,7 @@ import { judgePlaybackDuration, parseIntervalSec, looksLikeAudiobook } from '@/u
 // 音源偶尔把 \uXXXX 的反斜杠弄丢，曲名变成 (u5b8cu6574u7248)，需要还原
 import { decodeSongText } from '@/utils/textDecode'
 // 有声书栏目统一聚合层（kw/bili/wy/tingreader）
-import { searchAudiobooks, getAudiobookDetail, getRecommendBooks, getRecommendAll, getTingContext, getTingSeries, getAudiobookSources, isAudiobookSource, AUDIOBOOK_SOURCES, type AudiobookSource } from './audiobook'
+import { searchAudiobooks, getAudiobookDetail, getRecommendBooks, getRecommendAll, getCategoryRecommend, isAudiobookCategory, AUDIOBOOK_CATEGORIES, getTingContext, getTingSeries, getAudiobookSources, isAudiobookSource, AUDIOBOOK_SOURCES, type AudiobookSource } from './audiobook'
 import * as tingAccounts from './tingreaderAccounts'
 import * as gatewayStore from './gatewayConfigStore'
 import * as tingAdapter from './audiobook/tingreader'
@@ -9708,6 +9708,28 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           console.error('[有声书] Ting Reader 合集章节加载失败:', err)
           res.writeHead(500, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ error: err?.message || '合集章节加载失败', books: [], list: [], total: 0 }))
+        }
+        return
+      }
+      // 分类列表：供前端渲染分类 tab（分类=关键词搜索，非 App 栏目接口）
+      if (pathname === '/api/music/audiobook/categories' && req.method === 'GET') {
+        sendJson(req, res, 200, { categories: AUDIOBOOK_CATEGORIES })
+        return
+      }
+      // 分类推荐：?category=儿童[&source=all] → 与 recommend 的 groups 结构一致，前端复用 renderAllGroups
+      if (pathname === '/api/music/audiobook/category-recommend' && req.method === 'GET') {
+        const category = urlObj.searchParams.get('category') || ''
+        if (!isAudiobookCategory(category)) {
+          res.writeHead(400, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ error: '需要合法的 category', categories: AUDIOBOOK_CATEGORIES }))
+          return
+        }
+        try {
+          const groups = await getCategoryRecommend(category, req)
+          sendJson(req, res, 200, { groups, category })
+        } catch (err: any) {
+          console.error(`[有声书] 分类推荐失败 (${category}):`, err)
+          sendJson(req, res, 500, { error: err?.message || '分类推荐加载失败', groups: {} })
         }
         return
       }

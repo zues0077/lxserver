@@ -380,6 +380,77 @@ const recommendCache = new Map<string, { at: number; list: Audiobook[] }>()
 // 同源推荐并发合并：启动预热（scheduleAudiobookWarmOnStartup）和用户首次进页可能同时到，
 // 各算一轮就会把同一批关键词打两遍
 const recommendInflight = new Map<string, Promise<Audiobook[]>>()
+
+// ---------------- 分类推荐（关键词实现）----------------
+// 全仓没有任何源透传分类字段（含网关），「分类」= 用分类词去各源搜索；不是 App 的栏目接口。
+// 每个源一个分类词，B站/网关严格只 1 词（B站 1.8s 串行 + 风控，网关 400ms 串行、番茄并发≥2 回空）。
+export const AUDIOBOOK_CATEGORIES = ['有声小说', '评书', '儿童', '相声'] as const
+export type AudiobookCategory = typeof AUDIOBOOK_CATEGORIES[number]
+
+/** 分类 → 各源搜索词；缺省回退到分类名本身。可按源调词，避免某些源用栏目词搜不到 */
+const CATEGORY_SEARCH_WORDS: Record<AudiobookCategory, Partial<Record<string, string>>> = {
+  有声小说: { kw: '有声小说', bili: '有声小说', wy: '有声小说', tingreader: '小说', gateway: '有声小说' },
+  评书: { kw: '评书', bili: '单田芳 评书', wy: '评书', tingreader: '评书', gateway: '评书' },
+  儿童: { kw: '儿童', bili: '儿童故事', wy: '儿童', tingreader: '儿童', gateway: '儿童' },
+  相声: { kw: '相声', bili: '相声', wy: '相声', tingreader: '相声', gateway: '相声' },
+}
+
+/** 分类是否合法 */
+export function isAudiobookCategory(c: string): c is AudiobookCategory {
+  return (AUDIOBOOK_CATEGORIES as readonly string[]).includes(c)
+}
+
+/** 分类 → 列表接口数据：供前端下拉选分类后展示。结构同 getRecommendAll 的 Record<source, Audiobook[]> */
+export async function getCategoryRecommend(category: AudiobookCategory, req?: any): Promise<Record<string, Audiobook[]>> {
+  if (!isAudiobookCategory(category)) return {}
+  // 展开网关子源：与 getRecommendAll 一致
+  let gwList: string[] = []
+  try {
+    const plugins = await gateway.gatewaySources()
+    gwList = plugins.length ? plugins.map((p) => `${GATEWAY_PREFIX}${p.id}`) : ['gateway']
+  } catch { gwList = ['gateway'] }
+  // 基础源可并发（各源独立）；网关子源必须串行 + 间隔——gatewaySearch 无内部队列，
+  // 番茄等同刻 ≥2 并发会整批回空（2026-12-16 实测），与 getRecommendBooks 的网关分支同口径。
+  const baseSources = AUDIOBOOK_SOURCES.filter((s) => s !== 'gateway') as string[]
+  const gwSources = gwList
+  const fetchOne = async (s: string): Promise<[string, Audiobook[]]> => {
+    const key = `${s}|cat:${category}`
+    const cached = recommendCache.get(key)
+    if (cached && Date.now() - cached.at < RECOMMEND_TTL) return [s, cached.list]
+    const running = recommendInflight.get(key)
+    if (running) return [s, (await running) as Audiobook[]]
+    const wordOf = (src: string) => CATEGORY_SEARCH_WORDS[category][src] || category
+    const task = (async () => {
+      let list: Audiobook[] = []
+      try {
+        if (isGatewaySource(s)) {
+          const r = await searchGateway(s, wordOf(s), 1)
+          const { name } = await resolveGatewaySource(s).catch(() => ({ name: '' }))
+          list = r.list.slice(0, 12).map((b) => ({ ...b, sourceLabel: b.sourceLabel || name }))
+        } else {
+          const r = await searchAudiobooks(s, wordOf(s), 1)
+          const label = ({ kw: '酷我', bili: 'B站', wy: '网易云', tingreader: 'Ting Reader' } as Record<string, string>)[s] || ''
+          list = r.list.slice(0, 12).map((b) => ({ ...b, sourceLabel: b.sourceLabel || label }))
+        }
+      } catch { list = [] }
+      // 只缓成功：全空时可能是上游抖动，不锁 30 分钟
+      if (list.length) recommendCache.set(key, { at: Date.now(), list })
+      return list
+    })().finally(() => { recommendInflight.delete(key) })
+    recommendInflight.set(key, task)
+    return [s, await task]
+  }
+
+  const baseEntries = await Promise.all(baseSources.map(fetchOne))
+  const gwEntries: [string, Audiobook[]][] = []
+  for (let i = 0; i < gwSources.length; i++) {
+    if (i > 0) await new Promise((r) => setTimeout(r, GATEWAY_RECOMMEND_GAP_MS))
+    gwEntries.push(await fetchOne(gwSources[i]))
+  }
+  const out: Record<string, Audiobook[]> = {}
+  for (const [k, v] of [...baseEntries, ...gwEntries]) out[k] = v
+  return out
+}
 // 网关子源推荐关键词之间的间隔：每个词 = 一次网关 /search = 一次上游插件请求，
 // 而番茄这类上游同刻 ≥2 并发就整批回空响应（2026-12-16 实测）→ 必须串行 + 留间隔
 const GATEWAY_RECOMMEND_GAP_MS = 400

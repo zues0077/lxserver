@@ -55,6 +55,7 @@
 
     const state = {
         source: 'all',
+        category: '', // 分类=关键词搜索；''=全部（走原 /recommend）
         nasId: '',
         nasList: [],
         books: [],
@@ -142,23 +143,25 @@
 
     let recommendLoaded = false
     const REC_CACHE_KEY = 'ab_recommend_all'
+    // 分类推荐缓存 key：与「全部」分开，避免切分类命中旧书墙
+    const recCacheKey = (category) => category ? `ab_recommend_cat_${category}` : REC_CACHE_KEY
     // 与后端 recommendCache / seriesCache 的 TTL 对齐（30 分钟）：书墙数据本就不常变，
     // 5 分钟太短会让「进有声书」频繁退化成等一轮上游（bili 那条尤其慢，实测 1~6s）。
     const REC_CACHE_TTL = 30 * 60 * 1000
 
     // 缓存放 localStorage 而不是 sessionStorage：sessionStorage 关标签页就丢，
     // 用户隔一会儿重新打开要重新等一遍。书墙数据 ~100KB，占 localStorage 无压力。
-    function readRecCache() {
+    function readRecCache(category) {
         try {
-            const raw = localStorage.getItem(REC_CACHE_KEY)
+            const raw = localStorage.getItem(recCacheKey(category || ''))
             if (!raw) return null
             const c = JSON.parse(raw)
             if (!c || Date.now() - c.at > REC_CACHE_TTL) return null
             return c.groups
         } catch (_) { return null }
     }
-    function writeRecCache(groups) {
-        try { localStorage.setItem(REC_CACHE_KEY, JSON.stringify({ at: Date.now(), groups })) } catch (_) {}
+    function writeRecCache(groups, category) {
+        try { localStorage.setItem(recCacheKey(category || ''), JSON.stringify({ at: Date.now(), groups })) } catch (_) {}
     }
 
     /** 把四组推荐渲染成「网络 / 我的书库」两区书墙，返回 {flat, html}；flat 供 openDetail 按索引取书 */
@@ -248,6 +251,35 @@
     async function init() {
         await loadSources()
         state.source = currentSource()
+        renderCategories()
+        await loadRecommend()
+    }
+
+    // ---------------- 分类条（关键词分类，与后端 AUDIOBOOK_CATEGORIES 对齐）----------------
+    const CATEGORY_TABS = ['', '有声小说', '评书', '儿童', '相声'] // ''=全部
+
+    function renderCategories() {
+        const box = $('ab-categories')
+        if (!box) return
+        box.innerHTML = CATEGORY_TABS.map((c) => {
+            const label = c === '' ? '全部' : c
+            const active = state.category === c
+            return `<button onclick="window.AudiobookManager.selectCategory('${esc(c)}')"
+                class="flex-shrink-0 px-3 py-1.5 rounded-lg text-xs md:text-sm whitespace-nowrap transition-colors ${active ? 'bg-emerald-500 text-white' : 't-bg-main t-text-muted hover:t-bg-page'}">${esc(label)}</button>`
+        }).join('')
+    }
+
+    async function selectCategory(category) {
+        if (!CATEGORY_TABS.includes(category)) return
+        if (state.category === category) return
+        state.category = category
+        closeDetail()
+        const searchInput = $('ab-search-input')
+        if (searchInput) searchInput.value = ''
+        renderCategories()
+        // 分类视图无需 NAS 选择，隐藏
+        const nasSel = $('ab-nas-select')
+        if (nasSel) nasSel.classList.add('hidden')
         await loadRecommend()
     }
 
@@ -286,6 +318,27 @@
         const empty = $('ab-empty')
         if (empty) { empty.classList.add('hidden'); empty.classList.remove('flex') }
         state.bookQuery = ''
+        // 分类视图（关键词搜索）：调 /category-recommend，结构同 groups，按源过滤后渲染
+        if (state.category) {
+            if (!recommendLoaded && grid) grid.innerHTML = '<div class="col-span-full p-8 text-center t-text-muted">加载中…</div>'
+            try {
+                const cached = readRecCache(state.category)
+                const groups = cached || ((await api(`/category-recommend?category=${encodeURIComponent(state.category)}`)).groups || {})
+                if (!cached) writeRecCache(groups, state.category)
+                // 单源视图只保留该源；全部视图保留所有源（含网关子源）
+                const shown = state.source === 'all' ? groups
+                    : Object.keys(groups).filter((s) => s === state.source || s.startsWith(state.source + ':')).reduce((o, s) => (o[s] = groups[s], o), {})
+                const r = renderAllGroups(shown)
+                state.books = r.flat
+                state.bookAllPage = 1
+                recommendLoaded = true
+                if (grid) grid.innerHTML = r.html
+                if (empty && !r.flat.length) { grid.innerHTML = ''; empty.classList.remove('hidden'); empty.classList.add('flex') }
+            } catch (e) {
+                if (grid) grid.innerHTML = '<div class="col-span-full p-8 text-center t-text-muted">分类加载失败，试试搜索书名</div>'
+            }
+            return
+        }
         // Ting Reader 单源视图：直接列出整个 NAS 书库（分页）
         if (state.source === 'tingreader') {
             if (grid) grid.innerHTML = '<div class="col-span-full p-8 text-center t-text-muted">请先在上方选择 Ting Reader NAS 或稍候…</div>'
@@ -296,7 +349,7 @@
         }
         // 「全部」视图：先用上次缓存秒显，再后台拉新数据覆盖（刷新不再白等）
         if (state.source === 'all') {
-            const cached = readRecCache()
+            const cached = readRecCache('')
             if (cached) {
                 const r = renderAllGroups(cached)
                 state.books = r.flat
@@ -313,7 +366,7 @@
             let html = ''
             if (state.source === 'all') {
                 const groups = data.groups || {}
-                writeRecCache(groups) // 存一份，下次刷新可秒显
+                writeRecCache(groups, '') // 存一份，下次刷新可秒显
                 const r = renderAllGroups(groups)
                 flat = r.flat
                 html = r.html
@@ -402,6 +455,8 @@
         const name = input ? input.value.trim() : ''
         const source = currentSource()
         state.source = source
+        // 搜索与分类互斥：搜索走全文，清空分类高亮
+        if (state.category) { state.category = ''; renderCategories() }
         // Ting Reader 走书库分页（空词=全部）；搜索词仅作过滤，不再是关键词推荐
         if (source === 'tingreader') {
             state.bookQuery = name
@@ -776,7 +831,7 @@
     }
 
     window.AudiobookManager = {
-        init, changeSource, changeNas, search, openDetail, closeDetail, playChapter, playAll, playSeries, toggleOrder, loadMore, loadMoreBooks,
+        init, changeSource, changeNas, search, selectCategory, renderCategories, openDetail, closeDetail, playChapter, playAll, playSeries, toggleOrder, loadMore, loadMoreBooks,
         continuePlay, reportProgress, openDetailById, getState: () => state, ensureProgress, onCoverError,
     }
 })()

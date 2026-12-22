@@ -48,11 +48,14 @@ test('推荐/合集服务端缓存 TTL 放宽到 30 分钟（原来是 5 分钟�
 test('前端推荐缓存放 localStorage（不是 sessionStorage）+ 30 分钟 TTL', () => {
   const js = readSrc('../public/music/js/audiobook_manager.js')
   assert.match(js, /const REC_CACHE_TTL = 30 \* 60 \* 1000/, '前端缓存 TTL 必须 30 分钟')
-  const readFn = js.match(/function readRecCache\(\)[\s\S]*?\n    \}/)![0]
-  const writeFn = js.match(/function writeRecCache\([\s\S]*?\n    \}/)![0]
-  assert.match(readFn, /localStorage\.getItem\(REC_CACHE_KEY\)/, '读缓存必须走 localStorage（关标签页不丢）')
-  assert.match(writeFn, /localStorage\.setItem\(REC_CACHE_KEY/, '写缓存必须走 localStorage')
-  // 缓存 key 不能以 lx_url_ 开头，否则会被「清链接缓存」的前缀清理顺手删掉
+  const readFn = js.match(/function readRecCache\([^)]*\)[\s\S]*?\n    \}/)![0]
+  const writeFn = js.match(/function writeRecCache\([^)]*\)[\s\S]*?\n    \}/)![0]
+  assert.match(readFn, /localStorage\.getItem\(/, '读缓存必须走 localStorage（关标签页不丢）')
+  assert.match(writeFn, /localStorage\.setItem\(/, '写缓存必须走 localStorage')
+  // 缓存 key 由 recCacheKey 生成（分类视图带 category 后缀，避免与「全部」串味）；仍禁止 lx_url_ 前缀
+  assert.match(js, /const recCacheKey = \(category\)/, '分类缓存 key 生成函数必须在')
+  assert.match(js, /localStorage\.getItem\(recCacheKey\(/, '读缓存必须走 recCacheKey（带分类隔离）')
+  assert.match(js, /localStorage\.setItem\(recCacheKey\(/, '写缓存必须走 recCacheKey（带分类隔离）')
   assert.doesNotMatch(js, /REC_CACHE_KEY = 'lx_url_/, '缓存 key 不能撞 lx_url_ 前缀')
 })
 
