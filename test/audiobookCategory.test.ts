@@ -28,14 +28,14 @@ test('isAudiobookCategory：合法分类 true，空串/未知/注入串 false', 
   assert.equal(isAudiobookCategory('儿童<script>'), false)
 })
 
-test('词表覆盖：每类都为 4 个公共基础源配了分类词（B 方案不含 tingreader；B站/网关严格单词）', () => {
-  // 从源码提取 CATEGORY_SEARCH_WORDS 块，确保每类行都含 kw/bili/wy/gateway 四个源
+test('词表覆盖：每类都为 5 个公共基础源配了分类词（B 方案不含 tingreader；B站/网关严格单词）', () => {
+  // 从源码提取 CATEGORY_SEARCH_WORDS 块，确保每类行都含 kw/bili/wy/mg/gateway 五个源
   const block = indexSrc.match(/const CATEGORY_SEARCH_WORDS[\s\S]*?\n}/)?.[0] || ''
   assert.ok(block, '缺 CATEGORY_SEARCH_WORDS 词表')
   for (const cat of AUDIOBOOK_CATEGORIES) {
     const line = block.split('\n').find((l) => l.trim().startsWith(cat + ':'))
     assert.ok(line, `${cat} 缺词表行`)
-    for (const src of ['kw', 'bili', 'wy', 'gateway']) {
+    for (const src of ['kw', 'bili', 'wy', 'mg', 'gateway']) {
       assert.ok(line!.includes(src + ':'), `${cat} 缺 ${src} 分类词`)
     }
     assert.ok(!line!.includes('tingreader:'), `${cat} 不应含 tingreader 分类词（B 方案）`)

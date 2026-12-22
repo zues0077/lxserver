@@ -6,7 +6,7 @@
 (function () {
     'use strict'
     const API_BASE = '/api/music/audiobook'
-    const SOURCE_LABELS = { kw: '酷我', bili: 'B站', wy: '网易云', tingreader: 'Ting Reader', gateway: 'zues-ting' }
+    const SOURCE_LABELS = { kw: '酷我', bili: 'B站', wy: '网易云', mg: '咪咕', tingreader: 'Ting Reader', gateway: 'zues-ting' }
     // 动态源标签（/sources 同步过来，含网关子源 gateway:fanqie 等插件名）
     const sourceLabels = Object.assign({}, SOURCE_LABELS)
     const sourceLabelOf = (src) => sourceLabels[src] || SOURCE_LABELS[src] || ''

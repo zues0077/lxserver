@@ -30,12 +30,13 @@ import { getBugWatchSummary, setBugAlerter } from '@/server/utils/bugWatch'
 import { judgePlaybackDuration, parseIntervalSec, looksLikeAudiobook } from '@/utils/audioGuard'
 // 音源偶尔把 \uXXXX 的反斜杠弄丢，曲名变成 (u5b8cu6574u7248)，需要还原
 import { decodeSongText } from '@/utils/textDecode'
-// 有声书栏目统一聚合层（kw/bili/wy/tingreader）
+// 有声书栏目统一聚合层（kw/bili/wy/mg/tingreader）
 import { searchAudiobooks, getAudiobookDetail, getRecommendBooks, getRecommendAll, getCategoryRecommend, isAudiobookCategory, AUDIOBOOK_CATEGORIES, getTingContext, getTingSeries, getAudiobookSources, isAudiobookSource, AUDIOBOOK_SOURCES, type AudiobookSource } from './audiobook'
 import * as tingAccounts from './tingreaderAccounts'
 import * as gatewayStore from './gatewayConfigStore'
 import * as tingAdapter from './audiobook/tingreader'
 import * as gwAdapter from './audiobook/gateway'
+import { miguAudiobookUrl } from './audiobook/migu'
 import { createMsg2call } from 'message2call'
 import { ElFinderConnector, getSystemRoot } from './elfinderConnector'
 import formidable from 'formidable'
@@ -11067,6 +11068,23 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                 }
               } catch (e: any) {
                 result = { error: `Ting Reader 取链失败: ${e?.message || e}` }
+              }
+            }
+            // 咪咕有声书章节：长音频取链走专用 download-url/by-songid 接口（明文 mp3，短时效现算）。
+            // 只接受服务端 detail 生成的 _mgAudiobookSongId，不信任客户端任意 songId。
+            if (!result && source === 'mg' && songInfo._mgAudiobook && songInfo._mgAudiobookSongId) {
+              try {
+                const url = await miguAudiobookUrl(String(songInfo._mgAudiobookSongId))
+                result = {
+                  url,
+                  type: 'local',
+                  source,
+                  quality: '128k',
+                  sourceName: '咪咕有声书',
+                  attempts: [{ name: '咪咕有声书匿名取链', status: 'success' }],
+                }
+              } catch (e: any) {
+                result = { error: `咪咕有声书取链失败: ${e?.message || e}` }
               }
             }
             // zues-ting 网关章节：调自建网关 /audio 拿直链（现取现用，不缓存）。

@@ -13,6 +13,7 @@
 
 import * as bili from '../extraSources/bilibili'
 import * as ting from './tingreader'
+import * as migu from './migu'
 import * as tingAccounts from '../tingreaderAccounts'
 // musicSdk / musicAccount 在 server 运行时由全局注入，这里用动态 require 避免 ESM 初始化顺序问题
 // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -24,7 +25,7 @@ const wySdk = wySdkRaw.default || wySdkRaw
 import * as gateway from './gateway'
 import { readDetailDiskCache, writeDetailDiskCache } from './detailDiskCache'
 
-export type AudiobookSource = 'kw' | 'bili' | 'wy' | 'tingreader' | 'gateway' | `gateway:${string}`
+export type AudiobookSource = 'kw' | 'bili' | 'wy' | 'mg' | 'tingreader' | 'gateway' | `gateway:${string}`
 
 /** tingreader 专用上下文：nasId + 按访问者网络解析好的 baseUrl */
 export interface TingContext { nasId: string; baseUrl: string }
@@ -60,7 +61,7 @@ export interface AudiobookDetail {
   allPage: number
 }
 
-export const AUDIOBOOK_SOURCES: AudiobookSource[] = ['kw', 'bili', 'wy', 'tingreader', 'gateway']
+export const AUDIOBOOK_SOURCES: AudiobookSource[] = ['kw', 'bili', 'wy', 'mg', 'tingreader', 'gateway']
 
 /** 上游（尤其酷我）会把 & / 空格 等编成字面转义串，展示前统一还原 */
 function cleanText(raw: any): string {
@@ -373,6 +374,7 @@ const RECOMMEND_KEYWORDS: Record<string, string[]> = {
   // 实测 3 词齐发时整页经常空。降到 1 个高热词，且推荐结果 5 分钟内存缓存 + 专辑搜索自带缓存，足够。
   bili: ['单田芳 评书'],
   wy: ['有声书', '评书', '小说'],
+  mg: ['小说', '盗墓笔记', '三体'],
   tingreader: ['有声', '小说', '评书'],
   gateway: ['评书', '有声小说', '单田芳'],
 }
@@ -390,10 +392,10 @@ export type AudiobookCategory = typeof AUDIOBOOK_CATEGORIES[number]
 /** 分类 → 各源搜索词；缺省回退到分类名本身。可按源调词，避免某些源用栏目词搜不到
  *  B 方案：Ting Reader 是个人 NAS 书库不参与公共分类条，故不配置 tingreader 词 */
 const CATEGORY_SEARCH_WORDS: Record<AudiobookCategory, Partial<Record<string, string>>> = {
-  有声小说: { kw: '有声小说', bili: '有声小说', wy: '有声小说', gateway: '有声小说' },
-  评书: { kw: '评书', bili: '单田芳 评书', wy: '评书', gateway: '评书' },
-  儿童: { kw: '儿童', bili: '儿童故事', wy: '儿童', gateway: '儿童' },
-  相声: { kw: '相声', bili: '相声', wy: '相声', gateway: '相声' },
+  有声小说: { kw: '有声小说', bili: '有声小说', wy: '有声小说', mg: '小说', gateway: '有声小说' },
+  评书: { kw: '评书', bili: '单田芳 评书', wy: '评书', mg: '评书', gateway: '评书' },
+  儿童: { kw: '儿童', bili: '儿童故事', wy: '儿童', mg: '儿童', gateway: '儿童' },
+  相声: { kw: '相声', bili: '相声', wy: '相声', mg: '相声', gateway: '相声' },
 }
 
 /** 分类是否合法 */
@@ -431,7 +433,7 @@ export async function getCategoryRecommend(category: AudiobookCategory, req?: an
           list = r.list.slice(0, 12).map((b) => ({ ...b, sourceLabel: b.sourceLabel || name }))
         } else {
           const r = await searchAudiobooks(s, wordOf(s), 1)
-          const label = ({ kw: '酷我', bili: 'B站', wy: '网易云' } as Record<string, string>)[s] || ''
+          const label = ({ kw: '酷我', bili: 'B站', wy: '网易云', mg: '咪咕' } as Record<string, string>)[s] || ''
           list = r.list.slice(0, 12).map((b) => ({ ...b, sourceLabel: b.sourceLabel || label }))
         }
       } catch { list = [] }
@@ -531,7 +533,7 @@ export async function getRecommendBooks(source: string, req?: any): Promise<Audi
   const results = await Promise.all(keywords.map((kw) => searchAudiobooks(source as AudiobookSource, kw, 1).catch(() => ({ list: [] as Audiobook[], total: 0, allPage: 1 }))))
   const seen = new Set<string>()
   const list: Audiobook[] = []
-  const srcLabel: Record<string, string> = { kw: '酷我', bili: 'B站', wy: '网易云', gateway: '网关' }
+  const srcLabel: Record<string, string> = { kw: '酷我', bili: 'B站', wy: '网易云', mg: '咪咕', gateway: '网关' }
   for (const r of results) {
     for (const b of r.list.slice(0, perKeyword)) {
       if (seen.has(b.id)) continue
@@ -738,6 +740,7 @@ export async function searchAudiobooks(source: string, keyword: string, page = 1
     case 'kw': return searchKw(keyword, page)
     case 'bili': return searchBili(keyword, page)
     case 'wy': return searchWy(keyword, page)
+    case 'mg': return migu.searchMigu(keyword, page)
     case 'tingreader': return searchTing(keyword, page, ctx || getTingContext(''))
     case 'gateway': return searchGateway(source, keyword, page)
     default: throw new Error(`不支持的有声书来源: ${source}`)
@@ -750,6 +753,7 @@ export async function getAudiobookDetail(source: string, bookId: string, page = 
     case 'kw': return detailKw(bookId, page)
     case 'bili': return detailBili(bookId, page)
     case 'wy': return detailWy(bookId, page, cookie)
+    case 'mg': return migu.detailMigu(bookId, page)
     case 'tingreader': return detailTing(bookId, page, ctx || getTingContext(''))
     case 'gateway': return detailGatewayCached(source, bookId, page)
     default: throw new Error(`不支持的有声书来源: ${source}`)
