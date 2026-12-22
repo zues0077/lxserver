@@ -68,7 +68,64 @@ test('源码契约：响应 data[] 解析 songInfo 里的 ar/al/dt（不是旧�
   assert.ok(src.includes('src?.dt'), '时长在 dt（毫秒）')
 })
 
+test('normalizeHeartbeatSong: 输出必须带 songmid 与 types/_types（取链/小爱投送依赖）', () => {
+  const raw = {
+    id: 1899829757,
+    songInfo: {
+      id: 1899829757,
+      name: 'Raindrops',
+      ar: [{ name: 'Katja' }],
+      al: { name: 'X', picUrl: 'http://x/y.jpg' },
+      dt: 140600,
+    },
+  }
+  const out = normalizeHeartbeatSong(raw)
+  assert.ok(out)
+  assert.equal(out.songmid, '1899829757')
+  assert.equal(out.meta.songmid, '1899829757')
+  assert.ok(Array.isArray(out.types) && out.types.length > 0, 'types 至少要有 128k 兜底')
+  assert.ok(out._types && typeof out._types === 'object', '_types 必须有')
+  // songInfo 不带 privilege 时必须兜底出 128k/320k 两档
+  assert.ok(out.types.some((t: any) => t.type === '128k'))
+  assert.ok(out.types.some((t: any) => t.type === '320k'))
+})
+
+test('源码契约：跨源种子——非 wy 当前歌按 hint 歌名/歌手搜网易同名曲当种子', () => {
+  // resolveHeartsSeed：云搜索找同名曲，优先去括号后缀的同名；失败返回 0 落纯画像流
+  assert.ok(src.includes('export async function resolveHeartsSeed'), '必须有 resolveHeartsSeed')
+  const seedFn = src.slice(src.indexOf('export async function resolveHeartsSeed'), src.indexOf('export async function fetchNeteaseHeartbeat'))
+  assert.ok(seedFn.includes('/weapi/cloudsearch/get/web'), '用网易云搜索接口找种子')
+  assert.ok(seedFn.includes('replace(/[（(].*?[)）]/g'), '同名比较要去掉 (Live) 之类括号后缀')
+  assert.ok(/return 0\s*\n}/.test(seedFn), '搜不到时返回 0（落到纯红心画像流）')
+
+  // fetchNeteaseHeartbeat：id 为空且有 hint 时先搜种子；仍为 0 也要能继续（songId:0）
+  const fn = src.slice(src.indexOf('export async function fetchNeteaseHeartbeat'))
+  assert.ok(fn.includes('hint?: { name?: string; singer?: string }'), 'fetchNeteaseHeartbeat 接受 hint')
+  assert.ok(/if \(!id && \(hint\?\.name \|\| hint\?\.singer\)\)/.test(fn), 'id 为空且有 hint 时走去搜种子')
+  assert.ok(fn.includes('resolveHeartsSeed(hint.name || \'\', hint.singer || \'\', cookie)'), '用歌名/歌手搜种子')
+  assert.ok(/songId: id/.test(fn) && /startMusicId: id/.test(fn), '搜不到（id=0）仍要走 songId:0 纯画像流')
+})
+
+test('源码契约：路由透传 name/singer 给 fetchNeteaseHeartbeat', () => {
+  const srv = fs.readFileSync(path.join(ROOT, 'src/server/server.ts'), 'utf8')
+  const i = srv.indexOf('/api/music/modes/netease/heartbeat')
+  const seg = srv.slice(i, i + 1600)
+  assert.ok(seg.includes("searchParams.get('name')"), '路由要读 name')
+  assert.ok(seg.includes("searchParams.get('singer')"), '路由要读 singer')
+  assert.ok(seg.includes('fetchNeteaseHeartbeat(id, count, { name: seedName, singer: seedSinger })'), '把 name/singer 传给后端')
+})
+
 test('源码契约：上游会一次回 130+ 条，必须按请求 count 截断（避免整池塞给前端/音箱）', () => {
   const tail = src.slice(src.indexOf('const rawList'))
   assert.ok(/\.slice\(0,\s*safeCount\)/.test(tail), '归一化后必须 slice(0, safeCount)')
+})
+
+test('源码契约：前端不再要求当前歌必须是网易云（跨源可开）', () => {
+  const js = fs.readFileSync(path.join(ROOT, 'public/music/js/platform_modes.js'), 'utf8')
+  assert.ok(js.includes('function currentSongForSeed'), '必须有 currentSongForSeed')
+  assert.ok(js.includes("if (s.source === 'wy')"), 'wy 源直接取 id')
+  assert.ok(js.includes("return { id: 0, name, singer: String(s.singer || '').trim() }"), '非 wy 源退化为歌名+歌手')
+  assert.ok(js.includes("'kw:' + seed.name + '\\t' + seed.singer"), 'option 形态 kw:<歌名>\\t<歌手>')
+  assert.ok(js.includes("'kw:\\t'"), '无在播歌曲时 option 仍非空（纯画像流）')
+  assert.ok(!js.includes("当前播放歌曲必须是网易云歌曲"), '旧的「必须是 wy」守卫必须已移除')
 })
