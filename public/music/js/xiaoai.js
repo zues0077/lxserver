@@ -1792,6 +1792,26 @@
         return data;
     };
 
+    /**
+     * 从任意入口（播放条按钮 / 设置页 / 有声书页）点「小爱」时，前置条件不满足不能静默返回。
+     * 原来只调 setMessage() 写进设置页里的 #xiaoai-login-message —— 用户没打开设置页就什么都看不到，
+     * 表现就是「点了按钮没反应」。这里统一弹 toast，并说明下一步去哪配。
+     */
+    const hintNotReady = (reason, detail) => {
+        const msg = reason === 'login'
+            ? '小爱音箱未登录：请先到「设置 → 小爱音箱」登录小米账号并勾选设备'
+            : (detail || '小爱音箱还没有选择设备：请到「设置 → 小爱音箱」勾选要投送的设备');
+        setMessage(reason === 'login' ? '请先登录小米账号' : (detail || '请至少选择一台小爱设备'), true);
+        if (typeof window.showToast === 'function') {
+            try { window.showToast('warning', msg, 5000); } catch (e) { /* toast 失败不拦 */ }
+        }
+        // 直接跳到设置页的小爱面板，省得用户自己找
+        try {
+            if (typeof window.switchTab === 'function') window.switchTab('settings');
+            if (typeof window.switchSettingsTab === 'function') window.switchSettingsTab('xiaoai');
+        } catch (e) { /* 设置页未渲染时忽略 */ }
+    };
+
     const toggleTarget = async () => {
         if (state.target === 'xiaoai') {
             state.target = 'local';
@@ -1808,8 +1828,10 @@
             });
             return;
         }
-        if (!state.config?.configured) return setMessage('请先登录小米账号', true);
-        if (!selectedDevices().length) return setMessage('请至少选择一台小爱设备', true);
+        // 配置可能还没加载完（init 是异步的），先拉一次再判断，避免误报「未登录」
+        if (!state.config) { try { await loadConfig(); } catch (e) { /* 拉不到就按未配置处理 */ } }
+        if (!state.config?.configured) { hintNotReady('login'); return; }
+        if (!selectedDevices().length) { hintNotReady('device'); return; }
         state.target = 'xiaoai';
         localStorage.setItem(TARGET_KEY, 'xiaoai');
         renderRouteBadge();

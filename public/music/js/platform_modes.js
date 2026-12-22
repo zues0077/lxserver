@@ -63,15 +63,19 @@ window.PlatformModes = (function () {
     function songKey(s) {
         return String((s && (s.source || '')) + '|' + (s && (s.songmid || s.id || s.meta && s.meta.songId || s.name || '')));
     }
-    function currentWySong() {
+    /** 任意来源的当前播放歌曲（跨源开网易云心动用）：返回 { id, name, singer } 或 null */
+    function currentSongForSeed() {
         try {
             const s = window.currentPlayingSong;
-            if (s && s.source === 'wy') {
+            if (!s) return null;
+            if (s.source === 'wy') {
                 const id = Number(s.songId || s.meta?.songId || (typeof s.id === 'number' ? s.id : 0));
-                if (id > 0) return id;
+                if (id > 0) return { id, name: String(s.name || ''), singer: String(s.singer || '') };
             }
-        } catch (e) { }
-        return 0;
+            const name = String(s.name || '').trim();
+            if (!name) return null;
+            return { id: 0, name, singer: String(s.singer || '').trim() };
+        } catch (e) { return null; }
     }
 
     function getQishuiPref() {
@@ -191,15 +195,24 @@ window.PlatformModes = (function () {
             body.querySelector('.pm-play').onclick = () => start(mode, chosen);
         } else if (mode.id === 'netease_heartbeat') {
             body.innerHTML =
-                '<p class="text-xs t-text-muted mb-4">以<strong>当前正在播放的网易云歌曲</strong>为起点，结合你的红心画像持续推荐相似好歌。</p>' +
+                '<p class="text-xs t-text-muted mb-4">以<strong>当前正在听的歌</strong>为起点，结合你的红心画像持续推荐相似好歌。</p>' +
                 '<div id="pm-wy-seed" class="text-xs px-3 py-2 rounded-lg t-bg-main t-text-muted mb-4"></div>' +
                 '<button class="pm-play w-full py-2.5 rounded-lg bg-emerald-500 text-white font-bold hover:bg-emerald-600">' +
                 '<i class="fas fa-heart mr-1"></i>开启心动模式</button>';
-            const seedId = currentWySong();
-            body.querySelector('#pm-wy-seed').textContent = seedId
-                ? '当前种子歌曲 ID：' + seedId + '（网易云 wy）'
-                : '当前播放的不是网易云歌曲，请先切到网易云源播放一首歌';
-            body.querySelector('.pm-play').onclick = () => start(mode, seedId ? String(seedId) : '');
+            const seed = currentSongForSeed();
+            let hintText = '';
+            if (seed && seed.id) {
+                hintText = '当前种子歌曲 ID：' + seed.id + '（网易云 wy）';
+            } else if (seed) {
+                hintText = '当前歌：' + seed.name + (seed.singer ? ' · ' + seed.singer : '') +
+                    '（网易搜同名曲当种子，搜不到按你的红心画像出流）';
+            } else {
+                hintText = '当前没有在播歌曲，将直接按你的网易云红心画像出流';
+            }
+            body.querySelector('#pm-wy-seed').textContent = hintText;
+            // 任意源可开：wy 直接给 id；别的源给 歌名+歌手 让后端映射；无歌给空（后端 songId:0 纯画像）
+            const option = seed ? (seed.id ? ('id:' + seed.id) : ('kw:' + seed.name + '\t' + seed.singer)) : 'kw:\t';
+            body.querySelector('.pm-play').onclick = () => start(mode, option);
         } else if (mode.id === 'migu_listen_freely') {
             body.innerHTML =
                 '<div class="text-xs t-text-muted font-semibold mb-2">固定模式</div>' +
@@ -244,7 +257,18 @@ window.PlatformModes = (function () {
         if (mode.id === 'qishui_roam') {
             url = '/api/music/qishui/roam/feed?preference=' + (option === 'fresh' ? 'fresh' : 'familiar') + '&count=30';
         } else if (mode.id === 'netease_heartbeat') {
-            url = '/api/music/modes/netease/heartbeat?id=' + encodeURIComponent(option) + '&count=10';
+            // option 形态：'id:<网易云歌曲id>' 或 'kw:<歌名>\t<歌手>'（跨源种子，后端搜同名曲兜底）
+            let hbUrl = '/api/music/modes/netease/heartbeat?count=10';
+            const opt = String(option || '');
+            if (opt.indexOf('id:') === 0) {
+                hbUrl += '&id=' + encodeURIComponent(opt.slice(3));
+            } else {
+                const kw = opt.indexOf('kw:') === 0 ? opt.slice(3) : opt;
+                const parts = kw.split('\t');
+                if (parts[0]) hbUrl += '&name=' + encodeURIComponent(parts[0]);
+                if (parts[1]) hbUrl += '&singer=' + encodeURIComponent(parts[1]);
+            }
+            url = hbUrl;
         } else if (mode.id === 'migu_listen_freely') {
             url = '/api/music/modes/migu/feed?modelId=' + encodeURIComponent(MIGU_MAP[option] || '701000');
         } else if (mode.id === 'qq_radio') {
@@ -267,14 +291,26 @@ window.PlatformModes = (function () {
         return list;
     }
 
+    /** 把内部 option 转成给人看的标签（'id:123' → 歌名/按种子；'kw:x\ty' → 按歌名匹配；空 → 按红心画像） */
+    function modeLabel(mode, option) {
+        const opt = String(option || '');
+        if (mode.id !== 'netease_heartbeat') return opt;
+        if (opt.indexOf('id:') === 0) return '按当前网易云歌';
+        if (opt.indexOf('kw:') === 0) {
+            const kw = opt.slice(3).trim();
+            return kw ? ('按《' + kw.split('\t')[0] + '》') : '按红心画像';
+        }
+        return '';
+    }
+
     async function start(mode, option) {
-        if (!option) { toast('warning', '请先播放一首网易云歌曲'); return; }
+        if (!option) { toast('warning', '请先播放一首歌再开启' + mode.name); return; }
         toast('info', '正在生成' + mode.name + '…');
         try {
             const list = await fetchBatch(mode, option, false);
             if (!list.length) { toast('warning', mode.name + '暂无可用曲目'); return; }
             seenKeys = new Set(list.map(songKey));
-            const optLabel = mode.id === 'qq_radio' ? '' : option;
+            const optLabel = mode.id === 'qq_radio' ? '' : modeLabel(mode, option);
             active = { id: mode.id, option, label: mode.name + (optLabel ? ' · ' + optLabel : '') };
             setStoredMode({ id: mode.id, option });
             if (mode.id === 'qishui_roam') {
