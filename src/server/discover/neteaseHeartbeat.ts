@@ -26,6 +26,7 @@
 
 import * as store from '../musicAccount/store'
 import { weapi } from '@/modules/utils/musicSdk/wy/utils/crypto.js'
+import { buildQualitys } from '@/modules/utils/musicSdk/wy/quality.js'
 import { httpFetch } from '../../modules/utils/request'
 
 const MUSIC_BASE = 'https://music.163.com'
