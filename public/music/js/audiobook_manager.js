@@ -256,13 +256,13 @@
     }
 
     // ---------------- 分类条（关键词分类，与后端 AUDIOBOOK_CATEGORIES 对齐）----------------
-    const CATEGORY_TABS = ['', '有声小说', '评书', '儿童', '相声'] // ''=全部
+    const CATEGORY_TABS = ['', '有声小说', '评书', '儿童', '相声'] // ''=热门推荐（各源高热精选，非四分类并集）
 
     function renderCategories() {
         const box = $('ab-categories')
         if (!box) return
         box.innerHTML = CATEGORY_TABS.map((c) => {
-            const label = c === '' ? '全部' : c
+            const label = c === '' ? '热门' : c
             const active = state.category === c
             return `<button onclick="window.AudiobookManager.selectCategory('${esc(c)}')"
                 class="flex-shrink-0 px-3 py-1.5 rounded-lg text-xs md:text-sm whitespace-nowrap transition-colors ${active ? 'bg-emerald-500 text-white' : 't-bg-main t-text-muted hover:t-bg-page'}">${esc(label)}</button>`
@@ -319,27 +319,15 @@
         if (empty) { empty.classList.add('hidden'); empty.classList.remove('flex') }
         state.bookQuery = ''
         // 分类视图（关键词搜索）：调 /category-recommend，结构同 groups，按源过滤后渲染
-        // 缓存只按 category 存完整 groups（全部/单源共用），因此：
-        //   1) 命中缓存只做「秒显」，随后始终拉新接口覆盖——否则源列表变化（如补了网关）
-        //      后旧缓存会一直显示旧数据，甚至单源过滤出空书墙（曾踩坑）。
-        //   2) 单源视图从缓存过滤时若该源为空，不当成最终结果，等新数据回来再定。
+        // 切分类时直接显示加载中、等新数据一次渲染，不做缓存秒显——否则会先闪旧内容再跳成新内容。
+        // 缓存仍保留：接口失败时兜底，且缓存只按 category 存完整 groups（全部/单源共用），
+        // 命中时仅当该源有数据才用，避免旧缓存把空书墙钉住。
         if (state.category) {
             const shownOf = (groups) => state.source === 'all' ? groups
                 : Object.keys(groups).filter((s) => s === state.source || s.startsWith(state.source + ':')).reduce((o, s) => (o[s] = groups[s], o), {})
-            // 缓存秒显（仅当该源在缓存里有数据时才显，避免旧缓存把空书墙钉住）
             const cached = readRecCache(state.category)
-            if (cached) {
-                const r = renderAllGroups(shownOf(cached))
-                if (r.flat.length) {
-                    state.books = r.flat
-                    state.bookAllPage = 1
-                    recommendLoaded = true
-                    if (grid) grid.innerHTML = r.html
-                }
-            }
-            if (!recommendLoaded && grid) grid.innerHTML = '<div class="col-span-full p-8 text-center t-text-muted">加载中…</div>'
+            if (grid) grid.innerHTML = '<div class="col-span-full p-8 text-center t-text-muted">加载中…</div>'
             try {
-                // 始终拉新数据覆盖缓存（后端有 30 分钟缓存 + TTL，重复拉不贵）
                 const groups = (await api(`/category-recommend?category=${encodeURIComponent(state.category)}`)).groups || {}
                 writeRecCache(groups, state.category)
                 const r = renderAllGroups(shownOf(groups))
@@ -349,7 +337,15 @@
                 if (grid) grid.innerHTML = r.html
                 if (empty && !r.flat.length) { grid.innerHTML = ''; empty.classList.remove('hidden'); empty.classList.add('flex') }
             } catch (e) {
-                if (grid) grid.innerHTML = '<div class="col-span-full p-8 text-center t-text-muted">分类加载失败，试试搜索书名</div>'
+                const r = cached ? renderAllGroups(shownOf(cached)) : null
+                if (r && r.flat.length) {
+                    state.books = r.flat
+                    state.bookAllPage = 1
+                    recommendLoaded = true
+                    if (grid) grid.innerHTML = r.html
+                } else if (grid) {
+                    grid.innerHTML = '<div class="col-span-full p-8 text-center t-text-muted">分类加载失败，试试搜索书名</div>'
+                }
             }
             return
         }
