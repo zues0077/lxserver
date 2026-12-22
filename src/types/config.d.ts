@@ -354,6 +354,30 @@ declare namespace LX {
     /** 网易云：多账号之间签到领奖的错峰间隔（秒）上限 */
     'musicAccount.netease.gapMaxSeconds'?: number
 
+    /** 网易云：是否开启自动听歌刷等级（默认关，有风控风险需显式开启） */
+    'musicAccount.netease.listeningEnabled'?: boolean
+
+    /** 网易云：自动听歌的起始小时（0-23，服务器本地时区） */
+    'musicAccount.netease.listeningStartHour'?: number
+
+    /** 网易云：自动听歌每号每天播放首数（1-100） */
+    'musicAccount.netease.listeningDailyTarget'?: number
+
+    /** 网易云：每首真实等待秒数（30-600，需与上报 time 一致） */
+    'musicAccount.netease.listeningPlaySeconds'?: number
+
+    /** 网易云：自动听歌每首/账号之间的错峰间隔（秒）下限 */
+    'musicAccount.netease.listeningGapMinSeconds'?: number
+
+    /** 网易云：自动听歌每首/账号之间的错峰间隔（秒）上限 */
+    'musicAccount.netease.listeningGapMaxSeconds'?: number
+
+    /** 网易云：自动听歌的歌单 ID */
+    'musicAccount.netease.listeningPlaylistId'?: string
+
+    /** 网易云：自动听歌上报后复查等待秒数（≥45s，服务端有 18~40s 延迟） */
+    'musicAccount.netease.listeningCheckWaitSeconds'?: number
+
     /**
      * 是否启用自定义歌曲目录
      */

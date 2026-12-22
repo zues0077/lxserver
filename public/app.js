@@ -5701,6 +5701,7 @@ class App {
             // 多账号列表则是**所有平台**通用 —— 存储层 items 本来就是通用的，
             // 放开后每个平台都能存主号 + 若干冷备号（2026-10-29 起）。
             const isKglite = a.id === 'kglite';
+            const isWy = a.id === 'wy';
             const items = Array.isArray(a.accounts) ? a.accounts : [];
 
             // 逐账号健康徽章：口径跟平台级完全一致，全部读服务端 health，
@@ -5850,6 +5851,65 @@ class App {
                    </div>`
                 : '';
 
+            // 网易云「自动听歌刷等级」设置区：对齐概念版自动领会员的折叠样式。
+            // 默认关（有风控风险，需显式开启）；收起时标题行给摘要，展开是表单。
+            const listeningCfg = this._wyListening || {};
+            const listeningOpen = !!this._wyListeningOpen;
+            const listeningSummary = this._wyListeningSummaryText(listeningCfg);
+            const neteaseListeningSection = isWy
+                ? `<div class="music-acc-section">
+                       <div class="music-acc-section-title">
+                           <span>自动听歌刷等级</span>
+                           <span class="music-acc-section-sub" id="wy-listening-summary"${listeningOpen ? ' style="display:none;"' : ''}>${listeningSummary}</span>
+                           <button type="button" class="music-acc-subtoggle" id="wy-listening-toggle"
+                               onclick="app.toggleNeteaseListening()">${listeningOpen ? '收起 ▴' : '设置 ▾'}</button>
+                       </div>
+                       <div class="music-acc-auto-body" id="wy-listening-body"${listeningOpen ? '' : ' style="display:none;"'}>
+                           <div class="music-acc-auto-grid">
+                               <label class="music-acc-auto-field music-acc-auto-field--switch"
+                                   title="默认关：用账号 Cookie 模拟真实网页播放（取链→拉流→真实等待→weblog 双事件上报），能让周榜与等级 nowPlayCount +1。有风控风险，确认需要再开。">
+                                   <input type="checkbox" id="wy-listening-enabled" onchange="app.refreshNeteaseListeningSummary()"> 每天自动听歌
+                               </label>
+                               <label class="music-acc-auto-field">开始时间
+                                   <select id="wy-listening-start-hour" onchange="app.refreshNeteaseListeningSummary()">
+                                       ${Array.from({ length: 24 }, (_, h) => `<option value="${h}">${String(h).padStart(2, '0')}:00</option>`).join('')}
+                                   </select>
+                               </label>
+                               <label class="music-acc-auto-field" title="每号每天播放几首（1~100）。每首单独取链、真实等待、上报">
+                                   每天播放首数
+                                   <input type="number" id="wy-listening-daily-target" min="1" max="100" step="1" oninput="app.refreshNeteaseListeningSummary()">
+                               </label>
+                               <label class="music-acc-auto-field" title="每首真实等待秒数（30~600），必须与上报的 time 一致，否则平台判定无效">
+                                   每首等待（秒）
+                                   <input type="number" id="wy-listening-play-seconds" min="30" max="600" step="1" oninput="app.refreshNeteaseListeningSummary()">
+                               </label>
+                               <label class="music-acc-auto-field" title="两首歌之间的错峰间隔下限（秒，随机区间）">
+                                   歌曲间隔最短（秒）
+                                   <input type="number" id="wy-listening-gap-min" min="5" max="3600" step="5" oninput="app.refreshNeteaseListeningSummary()">
+                               </label>
+                               <label class="music-acc-auto-field" title="两首歌之间的错峰间隔上限（秒，随机区间）">
+                                   歌曲间隔最长（秒）
+                                   <input type="number" id="wy-listening-gap-max" min="5" max="3600" step="5" oninput="app.refreshNeteaseListeningSummary()">
+                               </label>
+                               <label class="music-acc-auto-field" title="取歌的歌单 ID（网易云歌单链接里的数字），每轮从它随机抽歌">
+                                   歌单 ID
+                                   <input type="text" id="wy-listening-playlist-id" maxlength="20" inputmode="numeric" oninput="app.refreshNeteaseListeningSummary()">
+                               </label>
+                               <label class="music-acc-auto-field" title="上报后复查等待秒数（≥45 秒，服务端结算有 18~40 秒延迟）">
+                                   复查等待（秒）
+                                   <input type="number" id="wy-listening-check-wait" min="10" max="180" step="5" oninput="app.refreshNeteaseListeningSummary()">
+                               </label>
+                           </div>
+                           <div class="music-acc-auto-actions">
+                               <button type="button" class="btn-primary" onclick="app.saveNeteaseListening(this)">保存设置</button>
+                               <button type="button" class="btn-secondary" onclick="app.runNeteaseListeningNow(this)">立即跑一轮</button>
+                           </div>
+                           <div class="music-acc-auto-tip">默认关闭；开启后用平台账号的 Cookie 模拟播放，失败会自动换歌。</div>
+                       </div>
+                       <div class="music-acc-auto-tip" id="wy-listening-state"></div>
+                   </div>`
+                : '';
+
             // 登录入口不再单列一行：概念版的「扫码 / 手机号」和「粘贴 Cookie」一起收进
             // 「＋ 账号 ▾」菜单（见 openMusicAccountAddMenu），卡片少占两行大按钮。
             const vipLine = (isKglite && !items.length)
@@ -5925,6 +5985,7 @@ class App {
                     ${a.configured ? `<button type="button" class="btn-secondary" onclick="app.clearMusicAccount('${a.id}')">清除</button>` : ''}
                 </div>
                 ${autoSection}
+                ${neteaseListeningSection}
                 ${vipLine}
                 ${smsPanel}
                 <div class="music-acc-editor" id="music-acc-editor-${a.id}" style="display:none;" data-append="">
@@ -5950,6 +6011,8 @@ class App {
 
         // 概念版会员状态要额外打一次接口才知道，渲染后补上（不阻塞列表出现）
         void this.loadKugouLiteVip();
+        // 网易云自动听歌设置回填（仅 wy 卡片有设置区，无该卡片时直接返回）
+        void this.loadNeteaseListening();
     }
 
     /** 账号列表折叠 / 展开（多号平台列表太长时用；状态存在内存里，重渲染后仍然保持） */
@@ -6100,12 +6163,12 @@ class App {
 
         const items = (platformData.qrLogins || []).map(q => ({
             label: q.label,
-            onClick: () => this.startMusicAccountQR(platform, q.driver),
+            onClick: () => this.startMusicAccountQR(platform, q.driver, 'append'),
         }));
         if (platformData.smsLogin) {
             items.push({
                 label: platformData.smsLogin.label || '手机号登录',
-                onClick: () => this.editMusicAccountSms(platform)
+                onClick: () => this.editMusicAccountSms(platform, 'append')
             });
         }
         items.push({ label: '粘贴 Cookie', onClick: () => this.editMusicAccount(platform, 'append') });
@@ -6485,6 +6548,155 @@ class App {
                 el.className = 'music-acc-acct-vip is-bad';
                 el.textContent = `读取失败：${e.message}`;
             });
+        }
+    }
+
+    // ============================================================
+    // 网易云「自动听歌刷等级」设置区（对齐概念版自动领会员的交互）
+    // ============================================================
+
+    /** 收起状态下标题行的摘要文字 */
+    _wyListeningSummaryText(cfg) {
+        const c = cfg || {};
+        if (c.enabled !== true) return '已关闭（默认关）';
+        const hour = typeof c.startHour === 'number' ? c.startHour : 9;
+        const target = typeof c.dailyTarget === 'number' ? c.dailyTarget : 20;
+        const play = typeof c.playSeconds === 'number' ? c.playSeconds : 129;
+        let text = `${String(hour).padStart(2, '0')}:00 起 · ${target} 首/天 · 每首 ${play} 秒`;
+        if (c.gapMinSeconds != null || c.gapMaxSeconds != null) {
+            text += ` · 歌曲间隔 ${this._gapText(c.gapMinSeconds, c.gapMaxSeconds)}`;
+        }
+        return text;
+    }
+
+    /** 折叠 / 展开设置区 */
+    toggleNeteaseListening() {
+        this._wyListeningOpen = !this._wyListeningOpen;
+        const body = document.getElementById('wy-listening-body');
+        const btn = document.getElementById('wy-listening-toggle');
+        if (body) body.style.display = this._wyListeningOpen ? '' : 'none';
+        if (btn) btn.textContent = this._wyListeningOpen ? '收起 ▴' : '设置 ▾';
+        const summaryEl = document.getElementById('wy-listening-summary');
+        if (summaryEl) {
+            summaryEl.style.display = this._wyListeningOpen ? 'none' : '';
+            if (!this._wyListeningOpen) this.refreshNeteaseListeningSummary();
+        }
+    }
+
+    /** 表单改动时实时刷新摘要 */
+    refreshNeteaseListeningSummary() {
+        const el = document.getElementById('wy-listening-summary');
+        if (!el) return;
+        const prev = this._wyListening || {};
+        const numOf = (id, fallback) => {
+            const x = document.getElementById(id);
+            if (!x || String(x.value).trim() === '') return fallback;
+            const n = Number(x.value);
+            return Number.isFinite(n) ? n : fallback;
+        };
+        const onEl = document.getElementById('wy-listening-enabled');
+        el.textContent = this._wyListeningSummaryText({
+            enabled: onEl ? onEl.checked : prev.enabled,
+            startHour: numOf('wy-listening-start-hour', prev.startHour),
+            dailyTarget: numOf('wy-listening-daily-target', prev.dailyTarget),
+            playSeconds: numOf('wy-listening-play-seconds', prev.playSeconds),
+            gapMinSeconds: numOf('wy-listening-gap-min', prev.gapMinSeconds),
+            gapMaxSeconds: numOf('wy-listening-gap-max', prev.gapMaxSeconds),
+        });
+    }
+
+    /** 载入生效配置并回填网易云卡片设置区 */
+    async loadNeteaseListening() {
+        const card = document.querySelector('.music-acc-item[data-platform="wy"]');
+        if (!card) return;
+        try {
+            const res = await this.request('/api/music/accounts');
+            const cfg = (res && res.data && res.data.neteaseListening) || {};
+            this._wyListening = cfg;
+            const fill = (id, val) => { const el = document.getElementById(id); if (el) el.value = val };
+            const onEl = document.getElementById('wy-listening-enabled');
+            if (onEl) onEl.checked = cfg.enabled === true;
+            fill('wy-listening-start-hour', typeof cfg.startHour === 'number' ? String(cfg.startHour) : '9');
+            fill('wy-listening-daily-target', typeof cfg.dailyTarget === 'number' ? cfg.dailyTarget : 20);
+            fill('wy-listening-play-seconds', typeof cfg.playSeconds === 'number' ? cfg.playSeconds : 129);
+            fill('wy-listening-gap-min', typeof cfg.gapMinSeconds === 'number' ? cfg.gapMinSeconds : 30);
+            fill('wy-listening-gap-max', typeof cfg.gapMaxSeconds === 'number' ? cfg.gapMaxSeconds : 90);
+            fill('wy-listening-playlist-id', cfg.playlistId || '3988682');
+            fill('wy-listening-check-wait', typeof cfg.checkWaitSeconds === 'number' ? cfg.checkWaitSeconds : 45);
+            const summaryEl = document.getElementById('wy-listening-summary');
+            if (summaryEl) {
+                summaryEl.textContent = this._wyListeningSummaryText(cfg);
+                summaryEl.style.display = this._wyListeningOpen ? 'none' : '';
+            }
+        } catch (e) {
+            const stateEl = document.getElementById('wy-listening-state');
+            if (stateEl) stateEl.textContent = `读取配置失败：${e.message}`;
+        }
+    }
+
+    /** 保存设置 */
+    async saveNeteaseListening(btn) {
+        if (btn && btn.disabled) return;
+        if (btn) { btn.disabled = true; btn.textContent = '保存中…'; }
+        try {
+            const numVal = (id) => {
+                const el = document.getElementById(id);
+                if (!el || String(el.value).trim() === '') return undefined;
+                const n = Number(el.value);
+                return Number.isFinite(n) ? n : undefined;
+            };
+            const onEl = document.getElementById('wy-listening-enabled');
+            const playlistEl = document.getElementById('wy-listening-playlist-id');
+            const patch = {
+                neteaseListeningEnabled: onEl ? onEl.checked : undefined,
+                neteaseListeningStartHour: numVal('wy-listening-start-hour'),
+                neteaseListeningDailyTarget: numVal('wy-listening-daily-target'),
+                neteaseListeningPlaySeconds: numVal('wy-listening-play-seconds'),
+                neteaseListeningGapMin: numVal('wy-listening-gap-min'),
+                neteaseListeningGapMax: numVal('wy-listening-gap-max'),
+                neteaseListeningPlaylistId: playlistEl ? playlistEl.value.trim() : undefined,
+                neteaseListeningCheckWaitSeconds: numVal('wy-listening-check-wait'),
+            };
+            const res = await this.request('/api/music/accounts/config', {
+                method: 'POST',
+                body: JSON.stringify(patch)
+            });
+            const cfg = (res && res.data && res.data.neteaseListening) || {};
+            this._wyListening = cfg;
+            const summaryEl = document.getElementById('wy-listening-summary');
+            if (summaryEl) {
+                summaryEl.textContent = this._wyListeningSummaryText(cfg);
+                summaryEl.style.display = this._wyListeningOpen ? 'none' : '';
+            }
+            showSuccess('已保存网易云自动听歌设置');
+        } catch (e) {
+            showError(`保存失败：${e.message}`);
+        } finally {
+            if (btn) { btn.disabled = false; btn.textContent = '保存设置'; }
+        }
+    }
+
+    /** 立即跑一轮（force 无视开关与账本；测试/手动兜底用） */
+    async runNeteaseListeningNow(btn) {
+        if (btn && btn.disabled) return;
+        const old = btn ? btn.textContent : '';
+        if (btn) { btn.disabled = true; btn.textContent = '运行中…'; }
+        const stateEl = document.getElementById('wy-listening-state');
+        if (stateEl) stateEl.textContent = '已开始，跑一轮需要一段时间（每首真实等待+上报）…';
+        try {
+            const res = await this.request('/api/music/accounts/netease/listening/run', { method: 'POST' });
+            const d = (res && res.data) || {};
+            const lines = (d.accounts || []).map(a => {
+                if (a.skipped) return `${a.label}：跳过（${a.reason || '—'}）`;
+                return `${a.label}：${a.played} 首（${(a.songs || []).filter(s => s.ok).length} 成功）`;
+            });
+            if (stateEl) stateEl.textContent = lines.length ? lines.join('；') : (d.halted || '本轮结束');
+            showSuccess('本轮自动听歌已结束');
+        } catch (e) {
+            if (stateEl) stateEl.textContent = `运行失败：${e.message}`;
+            showError(`运行失败：${e.message}`);
+        } finally {
+            if (btn) { btn.disabled = false; btn.textContent = old || '立即跑一轮'; }
         }
     }
 

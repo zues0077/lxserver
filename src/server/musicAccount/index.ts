@@ -2190,3 +2190,4 @@ export { buildExtensionZip } from './extensionZip'
 
 // ---- 网易云每日签到领奖（低风险权益维护） ----
 export { startNeteaseBenefits, rescheduleNeteaseBenefits, runNeteaseBenefits, getNeteaseBenefitsConfig } from './neteaseBenefits'
+export { startNeteaseListening, rescheduleNeteaseListening, runNeteaseListening, getNeteaseListeningConfig } from './neteaseListening'

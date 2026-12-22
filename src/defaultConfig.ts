@@ -114,6 +114,17 @@ const config: LX.Config = {
   'musicAccount.netease.gapMinSeconds': 60, // 多账号之间的错峰间隔（秒，随机区间）
   'musicAccount.netease.gapMaxSeconds': 600,
 
+  // 网易云自动听歌刷等级（实验性）：默认关、显式开启（有风控风险）
+  // 用账号 Cookie 模拟真实网页播放（取链→拉流→真实等待→weblog 双事件上报），让周榜/等级 +1
+  'musicAccount.netease.listeningEnabled': false, // 自动听歌总开关（默认关）
+  'musicAccount.netease.listeningStartHour': 9, // 每天几点跑（0-23）
+  'musicAccount.netease.listeningDailyTarget': 20, // 每号每天播放首数（1-100）
+  'musicAccount.netease.listeningPlaySeconds': 129, // 每首真实等待秒数（30-600，与上报 time 一致）
+  'musicAccount.netease.listeningGapMinSeconds': 30, // 每首之间的错峰间隔（秒）下限
+  'musicAccount.netease.listeningGapMaxSeconds': 90, // 每首之间的错峰间隔（秒）上限
+  'musicAccount.netease.listeningPlaylistId': '3988682', // 取歌的歌单 ID
+  'musicAccount.netease.listeningCheckWaitSeconds': 45, // 上报后复查等待秒数（≥45s）
+
   // 访问路径配置
   'admin.path': '/admin', // 后台管理路径
   'player.path': '/', // 播放器路径，默认为根路径 /
