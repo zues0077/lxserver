@@ -387,12 +387,13 @@ const recommendInflight = new Map<string, Promise<Audiobook[]>>()
 export const AUDIOBOOK_CATEGORIES = ['有声小说', '评书', '儿童', '相声'] as const
 export type AudiobookCategory = typeof AUDIOBOOK_CATEGORIES[number]
 
-/** 分类 → 各源搜索词；缺省回退到分类名本身。可按源调词，避免某些源用栏目词搜不到 */
+/** 分类 → 各源搜索词；缺省回退到分类名本身。可按源调词，避免某些源用栏目词搜不到
+ *  B 方案：Ting Reader 是个人 NAS 书库不参与公共分类条，故不配置 tingreader 词 */
 const CATEGORY_SEARCH_WORDS: Record<AudiobookCategory, Partial<Record<string, string>>> = {
-  有声小说: { kw: '有声小说', bili: '有声小说', wy: '有声小说', tingreader: '小说', gateway: '有声小说' },
-  评书: { kw: '评书', bili: '单田芳 评书', wy: '评书', tingreader: '评书', gateway: '评书' },
-  儿童: { kw: '儿童', bili: '儿童故事', wy: '儿童', tingreader: '儿童', gateway: '儿童' },
-  相声: { kw: '相声', bili: '相声', wy: '相声', tingreader: '相声', gateway: '相声' },
+  有声小说: { kw: '有声小说', bili: '有声小说', wy: '有声小说', gateway: '有声小说' },
+  评书: { kw: '评书', bili: '单田芳 评书', wy: '评书', gateway: '评书' },
+  儿童: { kw: '儿童', bili: '儿童故事', wy: '儿童', gateway: '儿童' },
+  相声: { kw: '相声', bili: '相声', wy: '相声', gateway: '相声' },
 }
 
 /** 分类是否合法 */
@@ -411,12 +412,11 @@ export async function getCategoryRecommend(category: AudiobookCategory, req?: an
   } catch { gwList = ['gateway'] }
   // 基础源可并发（各源独立）；网关子源必须串行 + 间隔——gatewaySearch 无内部队列，
   // 番茄等同刻 ≥2 并发会整批回空（2026-12-16 实测），与 getRecommendBooks 的网关分支同口径。
-  const baseSources = AUDIOBOOK_SOURCES.filter((s) => s !== 'gateway') as string[]
+  // B 方案：Ting Reader 不参与公共分类条（个人 NAS 书库），分类推荐仅覆盖公共源。
+  const baseSources = AUDIOBOOK_SOURCES.filter((s) => s !== 'gateway' && s !== 'tingreader') as string[]
   const gwSources = gwList
-  const reqNasId = req && req.url ? (new URL(req.url, 'http://localhost').searchParams.get('nasId') || '') : ''
   const fetchOne = async (s: string): Promise<[string, Audiobook[]]> => {
-    // tingreader 按 NAS 分缓存，避免切换 NAS 命中另一台书库
-    const key = `${s}|cat:${category}${s === 'tingreader' && reqNasId ? '|nas:' + reqNasId : ''}`
+    const key = `${s}|cat:${category}`
     const cached = recommendCache.get(key)
     if (cached && Date.now() - cached.at < RECOMMEND_TTL) return [s, cached.list]
     const running = recommendInflight.get(key)
@@ -425,32 +425,13 @@ export async function getCategoryRecommend(category: AudiobookCategory, req?: an
     const task = (async () => {
       let list: Audiobook[] = []
       try {
-        if (s === 'tingreader') {
-          // 与 getRecommendBooks 同口径：传了 nasId 只搜该 NAS，否则遍历所有 NAS 去重合并
-          const nasList = tingAccounts.listNas()
-          const targets = reqNasId ? nasList.filter((n) => n.id === reqNasId) : nasList
-          const seen = new Set<string>()
-          for (const nasPublic of targets) {
-            try {
-              const nas = tingAccounts.getNasById(nasPublic.id)
-              if (!nas) continue
-              const baseUrl = tingAccounts.resolveNasBaseUrl(nas, req)
-              if (!baseUrl) continue
-              const ctx = { nasId: nas.id, baseUrl }
-              const r = await searchTing(wordOf(s), 1, ctx)
-              for (const b of r.list.slice(0, 12)) {
-                if (seen.has(b.id)) continue
-                seen.add(b.id); list.push(b)
-              }
-            } catch { /* 单个 NAS 失败不影响其他 */ }
-          }
-        } else if (isGatewaySource(s)) {
+        if (isGatewaySource(s)) {
           const r = await searchGateway(s, wordOf(s), 1)
           const { name } = await resolveGatewaySource(s).catch(() => ({ name: '' }))
           list = r.list.slice(0, 12).map((b) => ({ ...b, sourceLabel: b.sourceLabel || name }))
         } else {
           const r = await searchAudiobooks(s, wordOf(s), 1)
-          const label = ({ kw: '酷我', bili: 'B站', wy: '网易云', tingreader: 'Ting Reader' } as Record<string, string>)[s] || ''
+          const label = ({ kw: '酷我', bili: 'B站', wy: '网易云' } as Record<string, string>)[s] || ''
           list = r.list.slice(0, 12).map((b) => ({ ...b, sourceLabel: b.sourceLabel || label }))
         }
       } catch { list = [] }

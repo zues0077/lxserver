@@ -143,9 +143,9 @@
 
     let recommendLoaded = false
     const REC_CACHE_KEY = 'ab_recommend_all'
-    // 分类推荐缓存 key：与「热门」分开，避免切分类命中旧书墙；Ting Reader 按 NAS 分开缓存
-    const recCacheKey = (category, nasId) => category
-        ? `ab_recommend_cat_${category}${nasId ? '_' + nasId : ''}` : REC_CACHE_KEY
+    // 分类推荐缓存 key：与「热门」分开，避免切分类命中旧书墙（B 方案：Ting Reader 不走分类）
+    const recCacheKey = (category) => category
+        ? `ab_recommend_cat_${category}` : REC_CACHE_KEY
     // 与后端 recommendCache / seriesCache 的 TTL 对齐（30 分钟）：书墙数据本就不常变，
     // 5 分钟太短会让「进有声书」频繁退化成等一轮上游（bili 那条尤其慢，实测 1~6s）。
     const REC_CACHE_TTL = 30 * 60 * 1000
@@ -262,6 +262,9 @@
     function renderCategories() {
         const box = $('ab-categories')
         if (!box) return
+        // B 方案：Ting Reader 是个人 NAS 书库，不套公共四分类；分类条整体隐藏（含 CustomSelectManager 之外的普通容器）
+        const hide = currentSource() === 'tingreader'
+        box.classList.toggle('hidden', hide)
         box.innerHTML = CATEGORY_TABS.map((c) => {
             const label = c === '' ? '热门' : c
             const active = state.category === c
@@ -278,7 +281,7 @@
         const searchInput = $('ab-search-input')
         if (searchInput) searchInput.value = ''
         renderCategories()
-        //NAS 选择框只在非 Ting Reader 源时隐藏：Ting Reader 下切分类仍按所选 NAS 搜书，必须保留
+        // NAS 选择框只在非 Ting Reader 源时隐藏（B 方案下此分支不会在 tingreader 下走到）
         const nasSel = $('ab-nas-select')
         if (state.source !== 'tingreader' && nasSel) nasSel.classList.add('hidden')
         await loadRecommend()
@@ -323,16 +326,16 @@
         // 切分类时直接显示加载中、等新数据一次渲染，不做缓存秒显——否则会先闪旧内容再跳成新内容。
         // 缓存仍保留：接口失败时兜底，且缓存只按 category 存完整 groups（全部/单源共用），
         // 命中时仅当该源有数据才用，避免旧缓存把空书墙钉住。
+        // B 方案：Ting Reader 不走分类条，分类视图只服务公共源，不带 nasId。
         if (state.category) {
             const shownOf = (groups) => state.source === 'all' ? groups
                 : Object.keys(groups).filter((s) => s === state.source || s.startsWith(state.source + ':')).reduce((o, s) => (o[s] = groups[s], o), {})
-            const nasId = state.source === 'tingreader' ? state.nasId : ''
-            const cached = readRecCache(state.category, nasId)
+            const cached = readRecCache(state.category)
             if (grid) grid.innerHTML = '<div class="col-span-full p-8 text-center t-text-muted">加载中…</div>'
             try {
-                const url = `/category-recommend?category=${encodeURIComponent(state.category)}${nasId ? '&nasId=' + encodeURIComponent(nasId) : ''}`
+                const url = `/category-recommend?category=${encodeURIComponent(state.category)}`
                 const groups = (await api(url)).groups || {}
-                writeRecCache(groups, state.category, nasId)
+                writeRecCache(groups, state.category)
                 const r = renderAllGroups(shownOf(groups))
                 state.books = r.flat
                 state.bookAllPage = 1
@@ -441,6 +444,9 @@
         closeDetail()
         const searchInput = $('ab-search-input')
         if (searchInput) searchInput.value = ''
+        // B 方案：Ting Reader 不参与公共分类条；切到它时清空分类，回到「热门」/其它源状态一致
+        if (state.source === 'tingreader' && state.category) state.category = ''
+        renderCategories()
         const nasSel = $('ab-nas-select')
         if (state.source === 'tingreader') {
             if (nasSel) nasSel.classList.remove('hidden')

@@ -28,16 +28,17 @@ test('isAudiobookCategory：合法分类 true，空串/未知/注入串 false', 
   assert.equal(isAudiobookCategory('儿童<script>'), false)
 })
 
-test('词表覆盖：每类都为 5 个基础源配了分类词（B站/网关严格单词）', () => {
-  // 从源码提取 CATEGORY_SEARCH_WORDS 块，确保每类行都含 kw/bili/wy/tingreader/gateway 五个源
+test('词表覆盖：每类都为 4 个公共基础源配了分类词（B 方案不含 tingreader；B站/网关严格单词）', () => {
+  // 从源码提取 CATEGORY_SEARCH_WORDS 块，确保每类行都含 kw/bili/wy/gateway 四个源
   const block = indexSrc.match(/const CATEGORY_SEARCH_WORDS[\s\S]*?\n}/)?.[0] || ''
   assert.ok(block, '缺 CATEGORY_SEARCH_WORDS 词表')
   for (const cat of AUDIOBOOK_CATEGORIES) {
     const line = block.split('\n').find((l) => l.trim().startsWith(cat + ':'))
     assert.ok(line, `${cat} 缺词表行`)
-    for (const src of ['kw', 'bili', 'wy', 'tingreader', 'gateway']) {
+    for (const src of ['kw', 'bili', 'wy', 'gateway']) {
       assert.ok(line!.includes(src + ':'), `${cat} 缺 ${src} 分类词`)
     }
+    assert.ok(!line!.includes('tingreader:'), `${cat} 不应含 tingreader 分类词（B 方案）`)
   }
 })
 
@@ -75,15 +76,28 @@ test('前端对齐：分类 tab 与 DOM 容器、切换入口齐全', () => {
   assert.ok(mgrSrc.includes('/category-recommend?category='), 'loadRecommend 未走分类接口')
 })
 
-test('分类推荐覆盖 Ting Reader：遍历多 NAS 并传 ctx，不能无上下文返回空', () => {
+test('B 方案：后端分类推荐不含 tingreader 分支与 nas 缓存，热门推荐保留 tingreader', () => {
   const fn = indexSrc.slice(indexSrc.indexOf('export async function getCategoryRecommend'), indexSrc.indexOf('export async function getRecommendBooks'))
-  assert.ok(fn.includes("if (s === 'tingreader')"), '分类推荐未对 tingreader 单独处理')
-  assert.ok(fn.includes('tingAccounts.listNas()'), '未遍历所有 NAS')
-  assert.ok(fn.includes('resolveNasBaseUrl(nas, req)'), '未解析 NAS 地址')
-  assert.ok(fn.includes('searchTing(wordOf(s), 1, ctx)'), '未用分类词+上下文搜书')
+  assert.ok(!fn.includes("s === 'tingreader'"), '分类推荐不应含 tingreader 分支')
+  assert.ok(!fn.includes('|nas:'), '分类推荐不应有 nas 缓存 key')
+  assert.ok(!fn.includes('reqNasId'), '分类推荐不应解析 nasId')
+  assert.ok(fn.includes("s !== 'gateway' && s !== 'tingreader'"), '分类推荐基础源应排除 tingreader')
+  const hot = indexSrc.slice(indexSrc.indexOf('export async function getRecommendBooks'), indexSrc.indexOf('export async function getRecommendAll'))
+  assert.ok(hot.includes("if (source === 'tingreader')"), '热门推荐必须保留 tingreader 逻辑')
 })
 
-test('搜索与分类互斥：search() 会重置分类', () => {
+test('B 方案：前端 Ting Reader 隐藏分类条，切源时清空分类，回到其它源恢复', () => {
+  const renderFn = mgrSrc.slice(mgrSrc.indexOf('function renderCategories()'), mgrSrc.indexOf('async function selectCategory('))
+  assert.ok(renderFn.includes("currentSource() === 'tingreader'"), 'renderCategories 必须按当前源判断是否隐藏')
+  assert.ok(renderFn.includes("box.classList.toggle('hidden', hide)"), '隐藏分类条必须作用于 #ab-categories 容器本身')
+  const changeFn = mgrSrc.slice(mgrSrc.indexOf('async function changeSource()'), mgrSrc.indexOf('function changeNas()'))
+  assert.ok(changeFn.includes("state.source === 'tingreader' && state.category"), '切到 tingreader 时应判定分类状态')
+  assert.ok(changeFn.includes("state.category = ''"), '切到 tingreader 时必须清空分类')
+  assert.ok(changeFn.includes('renderCategories()'), '切源后必须重新渲染分类条显隐/高亮')
+  assert.ok(!mgrSrc.includes('/category-recommend?category=${encodeURIComponent(state.category)}${nasId'), '分类请求不应再带 nasId')
+})
+
+test('搜索与分类互斥：search() 会重置分类（并同步分类条显隐）', () => {
   const searchFn = mgrSrc.slice(mgrSrc.indexOf('async function search()'), mgrSrc.indexOf('async function search()') + 400)
   assert.ok(searchFn.includes("state.category = ''"), '搜索时未清空分类')
 })
