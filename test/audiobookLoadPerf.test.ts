@@ -53,7 +53,7 @@ test('前端推荐缓存放 localStorage（不是 sessionStorage）+ 30 分钟 T
   assert.match(readFn, /localStorage\.getItem\(/, '读缓存必须走 localStorage（关标签页不丢）')
   assert.match(writeFn, /localStorage\.setItem\(/, '写缓存必须走 localStorage')
   // 缓存 key 由 recCacheKey 生成（分类视图带 category 后缀，避免与「全部」串味）；仍禁止 lx_url_ 前缀
-  assert.match(js, /const recCacheKey = \(category\)/, '分类缓存 key 生成函数必须在')
+  assert.match(js, /const recCacheKey = \(category[^)]*\)/, '分类缓存 key 生成函数必须在')
   assert.match(js, /localStorage\.getItem\(recCacheKey\(/, '读缓存必须走 recCacheKey（带分类隔离）')
   assert.match(js, /localStorage\.setItem\(recCacheKey\(/, '写缓存必须走 recCacheKey（带分类隔离）')
   assert.doesNotMatch(js, /REC_CACHE_KEY = 'lx_url_/, '缓存 key 不能撞 lx_url_ 前缀')

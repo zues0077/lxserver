@@ -75,6 +75,14 @@ test('前端对齐：分类 tab 与 DOM 容器、切换入口齐全', () => {
   assert.ok(mgrSrc.includes('/category-recommend?category='), 'loadRecommend 未走分类接口')
 })
 
+test('分类推荐覆盖 Ting Reader：遍历多 NAS 并传 ctx，不能无上下文返回空', () => {
+  const fn = indexSrc.slice(indexSrc.indexOf('export async function getCategoryRecommend'), indexSrc.indexOf('export async function getRecommendBooks'))
+  assert.ok(fn.includes("if (s === 'tingreader')"), '分类推荐未对 tingreader 单独处理')
+  assert.ok(fn.includes('tingAccounts.listNas()'), '未遍历所有 NAS')
+  assert.ok(fn.includes('resolveNasBaseUrl(nas, req)'), '未解析 NAS 地址')
+  assert.ok(fn.includes('searchTing(wordOf(s), 1, ctx)'), '未用分类词+上下文搜书')
+})
+
 test('搜索与分类互斥：search() 会重置分类', () => {
   const searchFn = mgrSrc.slice(mgrSrc.indexOf('async function search()'), mgrSrc.indexOf('async function search()') + 400)
   assert.ok(searchFn.includes("state.category = ''"), '搜索时未清空分类')

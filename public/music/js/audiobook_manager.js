@@ -143,25 +143,26 @@
 
     let recommendLoaded = false
     const REC_CACHE_KEY = 'ab_recommend_all'
-    // 分类推荐缓存 key：与「全部」分开，避免切分类命中旧书墙
-    const recCacheKey = (category) => category ? `ab_recommend_cat_${category}` : REC_CACHE_KEY
+    // 分类推荐缓存 key：与「热门」分开，避免切分类命中旧书墙；Ting Reader 按 NAS 分开缓存
+    const recCacheKey = (category, nasId) => category
+        ? `ab_recommend_cat_${category}${nasId ? '_' + nasId : ''}` : REC_CACHE_KEY
     // 与后端 recommendCache / seriesCache 的 TTL 对齐（30 分钟）：书墙数据本就不常变，
     // 5 分钟太短会让「进有声书」频繁退化成等一轮上游（bili 那条尤其慢，实测 1~6s）。
     const REC_CACHE_TTL = 30 * 60 * 1000
 
     // 缓存放 localStorage 而不是 sessionStorage：sessionStorage 关标签页就丢，
     // 用户隔一会儿重新打开要重新等一遍。书墙数据 ~100KB，占 localStorage 无压力。
-    function readRecCache(category) {
+    function readRecCache(category, nasId) {
         try {
-            const raw = localStorage.getItem(recCacheKey(category || ''))
+            const raw = localStorage.getItem(recCacheKey(category || '', nasId))
             if (!raw) return null
             const c = JSON.parse(raw)
             if (!c || Date.now() - c.at > REC_CACHE_TTL) return null
             return c.groups
         } catch (_) { return null }
     }
-    function writeRecCache(groups, category) {
-        try { localStorage.setItem(recCacheKey(category || ''), JSON.stringify({ at: Date.now(), groups })) } catch (_) {}
+    function writeRecCache(groups, category, nasId) {
+        try { localStorage.setItem(recCacheKey(category || '', nasId), JSON.stringify({ at: Date.now(), groups })) } catch (_) {}
     }
 
     /** 把四组推荐渲染成「网络 / 我的书库」两区书墙，返回 {flat, html}；flat 供 openDetail 按索引取书 */
@@ -277,9 +278,9 @@
         const searchInput = $('ab-search-input')
         if (searchInput) searchInput.value = ''
         renderCategories()
-        // 分类视图无需 NAS 选择，隐藏
+        //NAS 选择框只在非 Ting Reader 源时隐藏：Ting Reader 下切分类仍按所选 NAS 搜书，必须保留
         const nasSel = $('ab-nas-select')
-        if (nasSel) nasSel.classList.add('hidden')
+        if (state.source !== 'tingreader' && nasSel) nasSel.classList.add('hidden')
         await loadRecommend()
     }
 
@@ -325,11 +326,13 @@
         if (state.category) {
             const shownOf = (groups) => state.source === 'all' ? groups
                 : Object.keys(groups).filter((s) => s === state.source || s.startsWith(state.source + ':')).reduce((o, s) => (o[s] = groups[s], o), {})
-            const cached = readRecCache(state.category)
+            const nasId = state.source === 'tingreader' ? state.nasId : ''
+            const cached = readRecCache(state.category, nasId)
             if (grid) grid.innerHTML = '<div class="col-span-full p-8 text-center t-text-muted">加载中…</div>'
             try {
-                const groups = (await api(`/category-recommend?category=${encodeURIComponent(state.category)}`)).groups || {}
-                writeRecCache(groups, state.category)
+                const url = `/category-recommend?category=${encodeURIComponent(state.category)}${nasId ? '&nasId=' + encodeURIComponent(nasId) : ''}`
+                const groups = (await api(url)).groups || {}
+                writeRecCache(groups, state.category, nasId)
                 const r = renderAllGroups(shownOf(groups))
                 state.books = r.flat
                 state.bookAllPage = 1

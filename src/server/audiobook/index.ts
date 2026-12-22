@@ -413,8 +413,10 @@ export async function getCategoryRecommend(category: AudiobookCategory, req?: an
   // 番茄等同刻 ≥2 并发会整批回空（2026-12-16 实测），与 getRecommendBooks 的网关分支同口径。
   const baseSources = AUDIOBOOK_SOURCES.filter((s) => s !== 'gateway') as string[]
   const gwSources = gwList
+  const reqNasId = req && req.url ? (new URL(req.url, 'http://localhost').searchParams.get('nasId') || '') : ''
   const fetchOne = async (s: string): Promise<[string, Audiobook[]]> => {
-    const key = `${s}|cat:${category}`
+    // tingreader 按 NAS 分缓存，避免切换 NAS 命中另一台书库
+    const key = `${s}|cat:${category}${s === 'tingreader' && reqNasId ? '|nas:' + reqNasId : ''}`
     const cached = recommendCache.get(key)
     if (cached && Date.now() - cached.at < RECOMMEND_TTL) return [s, cached.list]
     const running = recommendInflight.get(key)
@@ -423,7 +425,26 @@ export async function getCategoryRecommend(category: AudiobookCategory, req?: an
     const task = (async () => {
       let list: Audiobook[] = []
       try {
-        if (isGatewaySource(s)) {
+        if (s === 'tingreader') {
+          // 与 getRecommendBooks 同口径：传了 nasId 只搜该 NAS，否则遍历所有 NAS 去重合并
+          const nasList = tingAccounts.listNas()
+          const targets = reqNasId ? nasList.filter((n) => n.id === reqNasId) : nasList
+          const seen = new Set<string>()
+          for (const nasPublic of targets) {
+            try {
+              const nas = tingAccounts.getNasById(nasPublic.id)
+              if (!nas) continue
+              const baseUrl = tingAccounts.resolveNasBaseUrl(nas, req)
+              if (!baseUrl) continue
+              const ctx = { nasId: nas.id, baseUrl }
+              const r = await searchTing(wordOf(s), 1, ctx)
+              for (const b of r.list.slice(0, 12)) {
+                if (seen.has(b.id)) continue
+                seen.add(b.id); list.push(b)
+              }
+            } catch { /* 单个 NAS 失败不影响其他 */ }
+          }
+        } else if (isGatewaySource(s)) {
           const r = await searchGateway(s, wordOf(s), 1)
           const { name } = await resolveGatewaySource(s).catch(() => ({ name: '' }))
           list = r.list.slice(0, 12).map((b) => ({ ...b, sourceLabel: b.sourceLabel || name }))
