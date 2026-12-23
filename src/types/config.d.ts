@@ -368,6 +368,15 @@ declare namespace LX {
     /** 网易云：多账号之间签到领奖的错峰间隔（秒）上限 */
     'musicAccount.netease.gapMaxSeconds'?: number
 
+    /** 网易云：听歌得云贝（探索小众歌曲，每日 10 首 × 30 秒），默认开 */
+    'musicAccount.netease.yunbeiListenEnabled'?: boolean
+
+    /** 网易云：听歌得云贝每首等待秒数（≥30，默认 31 留余量） */
+    'musicAccount.netease.yunbeiListenWaitSeconds'?: number
+
+    /** 网易云：红心 3 首会员单曲（VIP 成长任务日任务，红心后立刻取消），默认开 */
+    'musicAccount.netease.vipHeartEnabled'?: boolean
+
     /** 网易云：是否开启自动听歌刷等级（默认关，有风控风险需显式开启） */
     'musicAccount.netease.listeningEnabled'?: boolean
 

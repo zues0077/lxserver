@@ -37,6 +37,11 @@ export interface NeteaseBenefitsConfig {
   startHour: number
   gapMinSeconds: number
   gapMaxSeconds: number
+  /** 听歌得云贝（探索小众歌曲）：每首听满 30s，每日 10 首 */
+  yunbeiListenEnabled: boolean
+  yunbeiListenWaitSeconds: number
+  /** 红心 3 首会员单曲（VIP 成长任务日任务；用完即取消红心，不污染账号） */
+  vipHeartEnabled: boolean
 }
 
 export function getNeteaseBenefitsConfig(): NeteaseBenefitsConfig {
@@ -50,6 +55,10 @@ export function getNeteaseBenefitsConfig(): NeteaseBenefitsConfig {
     startHour: num('musicAccount.netease.startHour', 8, 0, 23),
     gapMinSeconds: lo,
     gapMaxSeconds: hi,
+    yunbeiListenEnabled: c['musicAccount.netease.yunbeiListenEnabled'] !== false,
+    // 官方 H5 用 Date.now()+30000 判断听满；多留 1 秒余量，下限 30
+    yunbeiListenWaitSeconds: num('musicAccount.netease.yunbeiListenWaitSeconds', 31, 30, 180),
+    vipHeartEnabled: c['musicAccount.netease.vipHeartEnabled'] !== false,
   }
 }
 
@@ -281,6 +290,102 @@ async function taskSignCalendar(cookie: string): Promise<string> {
   return `本月已签 ${days} 天`
 }
 
+/** 7. 听歌得云贝（探索小众歌曲 taskId 6718451）：取歌 → 等满 30s → 领取，每日最多 10 首 */
+async function taskYunbeiListen(cookie: string): Promise<string> {
+  const cfg = getNeteaseBenefitsConfig()
+  if (!cfg.yunbeiListenEnabled) return '已关闭'
+  const list = await weapiPost('/weapi/ad/power/yunbei/distribution/list', { csrf_token: '' }, cookie)
+  if (!ok(list)) return `进度查询失败 code=${list?.code ?? '?'}`
+  const dailyLimit = 10
+  const single = Number(list?.data?.singleAmount) || 150
+  let times = Number(list?.data?.times) || 0
+  const startTimes = times
+  if (times >= dailyLimit) return `今日已听满 ${times}/${dailyLimit} 首`
+  while (times < dailyLimit) {
+    const rec = await weapiPost('/weapi/ad/power/yunbei/distribution/recommend/song', { offset: 0, limit: 1, csrf_token: '' }, cookie)
+    const song = Array.isArray(rec?.data) ? rec.data[0] : (rec?.data?.songs?.[0] || rec?.data?.list?.[0])
+    if (!ok(rec) || !song) return `取歌失败 code=${rec?.code ?? '?'}（已听 ${times}/${dailyLimit}）`
+    // 听满 30s 才算一次（官方 H5 用 Date.now()+30000 倒计时，配置默认多留 1 秒余量）
+    await sleep(cfg.yunbeiListenWaitSeconds * 1000)
+    let r = await weapiPost('/weapi/ad/power/yunbei/distribution/create', { yunbeiAmount: single, csrf_token: '' }, cookie)
+    if (!ok(r)) {
+      await sleep(3000)
+      r = await weapiPost('/weapi/ad/power/yunbei/distribution/create', { yunbeiAmount: single, csrf_token: '' }, cookie)
+    }
+    if (!ok(r)) return `领取失败 code=${r?.code ?? '?'}（已听 ${times}/${dailyLimit}）`
+    await sleep(800)
+    const after = await weapiPost('/weapi/ad/power/yunbei/distribution/list', { csrf_token: '' }, cookie)
+    const t = Number(after?.data?.times)
+    times = Number.isFinite(t) && t > times ? t : times + 1
+    await sleep(pickGapSeconds(2, 5) * 1000)
+  }
+  return `听歌得云贝 ${times}/${dailyLimit} 首（+${(times - startTimes) * single} 云贝）`
+}
+
+/** 8. 红心 3 首会员单曲（VIP 成长任务 5045011）：红心完立刻取消，任务进度只增不减 */
+async function taskVipHeart(cookie: string): Promise<string> {
+  const cfg = getNeteaseBenefitsConfig()
+  if (!cfg.vipHeartEnabled) return '已关闭'
+  const acct = await weapiPost('/weapi/w/nuser/account/get', { csrf_token: '' }, cookie)
+  const uid = acct?.account?.id
+  if (!uid) return `账号信息查询失败 code=${acct?.code ?? '?'}`
+  const readMission = async (): Promise<{ status: number; done: number; target: number } | null> => {
+    const r = await weapiPost('/weapi/middle/vip/mission/user/progress/list', { taskType: 'app_vip_task_center', userId: uid, csrf_token: '' }, cookie)
+    const hit = Array.isArray(r?.data) ? r.data.find((m: any) => String(m?.basicMissionDTO?.missionId) === '5045011') : null
+    if (!hit) return null
+    return { status: Number(hit.missionStatus) || 0, done: Number(hit.progressRate) || 0, target: Number(hit.totalCompleteNum) || 3 }
+  }
+  const st0 = await readMission()
+  if (!st0) return 'VIP 任务 5045011 未找到'
+  if (st0.status === 100 || st0.done >= st0.target) return `今日已完成 ${st0.done}/${st0.target}`
+  const need = st0.target - st0.done
+  // 候选：每日推荐里的会员单曲（fee=1）
+  const daily = await weapiPost('/weapi/v1/discovery/recommend/songs', { limit: 40, total: true, csrf_token: '' }, cookie)
+  const songs = (daily?.data?.dailySongs || []).filter((s: any) => s?.fee === 1 && s?.id)
+  if (!songs.length) return `每日推荐里没有会员单曲（code=${daily?.code ?? '?'}）`
+  let liked = 0
+  for (const s of songs) {
+    if (liked >= need) break
+    // 用 /weapi/song/like：/api/song/like 会吃 -460 网络环境风险
+    const r = await weapiPost('/weapi/song/like', { trackId: String(s.id), userid: uid, like: true, csrf_token: '' }, cookie)
+    if (!ok(r)) {
+      // -460 走风控：立刻停手不重试
+      return liked > 0 ? `红心 ${liked} 首后触发风控 code=${r?.code ?? '?'}` : `红心失败 code=${r?.code ?? '?'}`
+    }
+    liked++
+    await sleep(pickGapSeconds(2, 4) * 1000)
+    // 取消红心：已实测任务进度不回退，也不污染账号红心列表
+    await weapiPost('/weapi/song/like', { trackId: String(s.id), userid: uid, like: false, csrf_token: '' }, cookie)
+    await sleep(pickGapSeconds(2, 4) * 1000)
+  }
+  await sleep(1500)
+  const st1 = await readMission()
+  if (!st1) return `红心 ${liked} 首，进度查询失败`
+  return `红心 ${liked} 首，任务进度 ${st1.done}/${st1.target}${st1.status === 100 ? '（已完成，成长值随一键领发放）' : ''}`
+}
+
+/** 9. VIP 成长任务：把接口允许的页面类任务提交一遍，并回读 9 条任务进度（只做能做的，不能做的如实报） */
+async function taskVipMissions(cookie: string): Promise<string> {
+  // handle：实测只有 vip_growth_page_view 有实效（成长值明细直接多一条「浏览活动页面 会员任务 +2」）；
+  // 其它 actionType 要么返回 400 不支持，要么返回 true 但不推进任务状态，不重复试。
+  const handle = await weapiPost('/weapi/vipnewcenter/app/level/task/handle', { actionType: 'vip_growth_page_view', csrf_token: '' }, cookie)
+  await sleep(1500)
+  const ext = await weapiPost('/weapi/vipnewcenter/app/level/task/external', { type: 1, csrf_token: '' }, cookie)
+  await sleep(1200)
+  const acct = await weapiPost('/weapi/w/nuser/account/get', { csrf_token: '' }, cookie)
+  const uid = acct?.account?.id
+  if (!uid) return `页面任务已提交（handle=${ok(handle)} external=${ok(ext)}），任务进度查询失败`
+  const prog = await weapiPost('/weapi/middle/vip/mission/user/progress/list', { taskType: 'app_vip_task_center', userId: uid, csrf_token: '' }, cookie)
+  const list = Array.isArray(prog?.data) ? prog.data : []
+  if (!list.length) return `页面任务已提交（handle=${ok(handle)} external=${ok(ext)}），任务进度为空 code=${prog?.code ?? '?'}`
+  const done = list.filter((m: any) => Number(m?.missionStatus) === 100).length
+  const pending = list
+    .filter((m: any) => Number(m?.missionStatus) !== 100)
+    .map((m: any) => `${m?.basicMissionDTO?.name || '?'}(${Number(m?.progressRate) || 0}/${Number(m?.totalCompleteNum) || 1})`)
+  return `页面任务已提交（handle=${ok(handle)} external=${ok(ext)}）；VIP 任务 ${done}/${list.length} 完成`
+    + (pending.length ? `；未完成：${pending.join('、')}` : '')
+}
+
 // ---------------- 单账号执行 ----------------
 
 export interface NeteaseBenefitsAccountResult {
@@ -296,7 +401,13 @@ export interface NeteaseBenefitsAccountResult {
  * 单个任务失败不影响后续任务；整个账号的异常由调用方捕获。
  */
 async function runAccountBenefits(acct: { id: string; label: string; cookie: string }): Promise<Record<string, string>> {
+  // 顺序：红心会员单曲（快，推 VIP 成长任务）→ 听歌得云贝（每首等 30s，最长约 6 分钟）→ 签到领奖 → 成长值一键领
+  // 顺序：VIP 成长任务（页面类提交）→ 红心会员单曲（推 VIP 成长任务）→ 听歌得云贝（每首等 30s）
+  // → 签到领奖 → 成长值一键领（放最后，前面完成的成长任务一起领掉）
   const tasks: Array<[string, (cookie: string) => Promise<string>]> = [
+    ['VIP成长任务', taskVipMissions],
+    ['红心会员单曲', taskVipHeart],
+    ['听歌得云贝', taskYunbeiListen],
     ['云贝签到', taskYunbeiSign],
     ['签到日历', taskSignCalendar],
     ['连签奖励', taskContinuousSignReward],
@@ -404,7 +515,7 @@ function scheduleNeteaseBenefits(): void {
   const when = new Date(at)
   const pad = (n: number) => String(n).padStart(2, '0')
   console.log(
-    `[平台账号] 网易云福利已排程：每天 ${pad(cfg.startHour)}:00 跑一次（云贝签到/连签奖励/黑胶乐签/成长值/任务领奖），`
+    `[平台账号] 网易云福利已排程：每天 ${pad(cfg.startHour)}:00 跑一次（VIP成长任务/红心会员单曲/听歌得云贝/云贝签到/连签奖励/黑胶乐签/成长值/任务领奖），`
     + `账号间隔 ${cfg.gapMinSeconds}~${cfg.gapMaxSeconds} 秒随机；下次 ${when.getMonth() + 1}/${when.getDate()} ${pad(when.getHours())}:${pad(when.getMinutes())}`,
   )
 }

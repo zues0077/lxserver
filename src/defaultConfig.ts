@@ -113,6 +113,13 @@ const config: LX.Config = {
   'musicAccount.netease.startHour': 8, // 每天几点跑（0-23）
   'musicAccount.netease.gapMinSeconds': 60, // 多账号之间的错峰间隔（秒，随机区间）
   'musicAccount.netease.gapMaxSeconds': 600,
+  // 听歌得云贝（探索小众歌曲 taskId 6718451）：每首听满 30s、每日 10 首 × 150 云贝
+  // 官方 H5 用 Date.now()+30000 判满，等待 31 秒留余量；链路已实测真实到账
+  'musicAccount.netease.yunbeiListenEnabled': true,
+  'musicAccount.netease.yunbeiListenWaitSeconds': 31,
+  // 红心 3 首会员单曲（VIP 成长任务 5045011，日任务 +3 成长值）
+  // 用 /weapi/song/like（/api/song/like 会吃 -460 风控）；红心后立刻取消，任务进度不回退
+  'musicAccount.netease.vipHeartEnabled': true,
 
   // 网易云自动听歌刷等级（实验性）：默认关、显式开启（有风控风险）
   // 用账号 Cookie 模拟真实网页播放（取链→拉流→真实等待→weblog 双事件上报），让周榜/等级 +1
