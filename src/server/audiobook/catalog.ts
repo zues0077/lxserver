@@ -10,15 +10,21 @@
  *   - QQ：从 M-Encoding:m1 请求体解出 module/method 后改投明文通道
  *     POST https://t.y.qq.com/cgi-bin/musicu.fcg，music.recommend.SearchClassHubSrv.GetClassDetail
  *     → Shelfs[]/v_card[]，type=400,jumptype=10025 为有声书专辑
- *   - 网易云：分类树 /api/voice/category/tag/navigation?fromRN=1 需平板真机头/cookie（裸请求 code:301），
- *     服务端长期接入需凭据，暂不纳入。
+ *   - 网易云：/api/voice/category/tag/navigation?fromRN=1 与分类书单接口需真机头
+ *     x-music-u（=cookie MUSIC_U）/ x-deviceid / x-appver；从平台账号 wy Cookie 提取，
+ *     无账号时降级不显示，不写日志、不缓存凭据。
  */
 import type { Audiobook } from './index'
+// musicAccount 在 server 运行时由全局注入，动态 require 避免 ESM 初始化顺序问题
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const musicAccount = require('../musicAccount')
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36'
 const KW_API = 'https://www.kuwo.cn'
 const MG_API = 'https://app.c.nf.migu.cn'
 const QQ_API = 'https://t.y.qq.com/cgi-bin/musicu.fcg'
+const WY_API = 'https://interface3.music.163.com'
+const WY_APPVER = '9.6.48'
 const MG_PAGE_ID = '6a4b387ffda9f1204bf8e1fb'
 const QQ_COMM = {
   cv: 4747474, ct: 24, format: 'json', inCharset: 'utf-8', outCharset: 'utf-8',
@@ -30,6 +36,8 @@ export interface CatalogNode {
   name: string
   /** 平台原生分类 ID，便于下钻 */
   nativeId?: string
+  /** 按题材归入的分组（QQ 35 节点；非官方「全部分类」映射） */
+  group?: string
   children?: CatalogNode[]
 }
 export interface CatalogPlatform { source: string; name: string; nodes: CatalogNode[] }
@@ -48,6 +56,8 @@ export async function kwCatalog(): Promise<CatalogNode[]> {
   const url = `${KW_API}/openapi/v1/radio/classify/getRadioInfo?kweexVersion=1.3.4&feiyan=1&apiv=3&type=tiaopinE&f=web`
   const data = await getJson(url, { headers: KW_HEADERS })
   const roots = (data?.data?.child || []).find((x: any) => x.type === 'all_radio_classify')?.child || []
+  // 内容错配（评书/相声下是名著且详情 0 章）与播客/音乐榜单解读节点已下线
+  const BLOCKED_KW = new Set(['1219', '1217'])
   return roots.map((g: any) => {
     const p = g?.route?.params?.url?.params || {}
     return {
@@ -55,18 +65,18 @@ export async function kwCatalog(): Promise<CatalogNode[]> {
       name: String(g.name || g.lable || ''),
       nativeId: p.categoryId ? String(p.categoryId) : undefined,
       children: [
-        { id: `kw:${p.categoryId || ''}`, name: '全部', nativeId: p.categoryId ? String(p.categoryId) : undefined },
+        ...(p.categoryId ? [{ id: `kw:${p.categoryId}`, name: '全部', nativeId: String(p.categoryId) }] : []),
         ...(g.child || []).map((c: any) => {
           const cp = c?.route?.params?.url?.params || {}
           return {
-            id: `kw:${cp.classifyId || ''}`,
+            id: `kw:${cp.classifyId || cp.categoryId || ''}`,
             name: String(c.name || c.lable || ''),
-            nativeId: cp.classifyId ? String(c.classifyId) : undefined,
+            nativeId: cp.classifyId || cp.categoryId ? String(cp.classifyId || cp.categoryId) : '',
           }
-        }).filter((n: CatalogNode) => n.name && n.nativeId),
+        }).filter((n: CatalogNode) => n.name && n.nativeId && n.nativeId !== 'undefined'),
       ],
     }
-  }).filter((n: CatalogNode) => n.name && n.children?.length)
+  }).filter((n: CatalogNode) => n.name && n.children?.length && !BLOCKED_KW.has(n.nativeId || ''))
 }
 
 export async function kwShelf(classifyId: string): Promise<CatalogShelf[]> {
@@ -79,7 +89,7 @@ export async function kwShelf(classifyId: string): Promise<CatalogShelf[]> {
       // urlType=2 的 url 是酷我专辑 ID（已核对 /r.s?stype=albuminfo&albumid=<url> 返回同名专辑）
       id: String(it.url || it.id || ''),
       title: String(it.name || ''),
-      author: '',
+      author: String(it.singer || it.artist || it.author || ''),
       cover: String(it.imgUrl || ''),
       chaptersCount: Number(it.songNum) || 0,
       source: 'kw' as const,
@@ -123,7 +133,7 @@ export async function mgShelf(dataId: string): Promise<CatalogShelf[]> {
       title: String(it.txt || ''),
       author: String(it.singer || ''),
       cover: String(it.img || ''),
-      chaptersCount: 0,
+      chaptersCount: Number(it.chapterCount || it.songNum || it.episodeCount || it.totalEpisode || 0) || 0,
       source: 'mg',
       description: it.txt2 ? String(it.txt2) : undefined,
     }))
@@ -131,18 +141,28 @@ export async function mgShelf(dataId: string): Promise<CatalogShelf[]> {
 }
 
 // ---------------- QQ ----------------
-// 全部分类词表（8 大组，App「全部分类」页实测）；ClassID 是运营专题 ID，需从配置反查，
-// 这里先提供可匿名实测的 ClassID=218（精神食粮 / Literature）作为一个真实书单入口。
-export const QQ_CATEGORY_GROUPS: { name: string; items: string[] }[] = [
-  { name: '有声小说', items: ['全部', '玄幻奇幻', '悬疑推理', '都市传说', '恐怖灵异', '武侠仙侠', '古代言情', '现代言情', '穿越架空', '官场商战', '游戏竞技', '科幻科技', '历史军事', '青春校园'] },
-  { name: '人文历史', items: ['全部', '历史通识', '法律讲堂', '生活札记', '心理百科', '生活哲学', '悬案秘闻', '人物传记', '读书思考', '公开课', '红色教育', '军事战争', '艺术美学', '档案纪实'] },
-  { name: '出版文学', items: ['全部', '文学小说', '国学经典', '诗歌散文', '外国文字', '影视原著'] },
-  { name: '知识充电', items: ['全部', '自我提升', '语言学习', '职场晋升', '商业财经', '健康养生', '考试培训', '自然科学'] },
-  { name: '相声曲艺', items: ['全部', '相声', '评书', '小品', '戏曲'] },
-  { name: '儿童', items: ['全部', '儿歌童话', '儿童故事', '卡通动画', '安抚哄睡', '国学诗词', '英语启蒙', '科普益智', '童话寓言', '儿童文学', '历史神话', '艺术美育', '教辅教材', '宝宝胎教', '父母课堂'] },
-  { name: '助眠解压', items: ['全部', '功能音乐', '白噪音', '助眠故事', '情绪疗愈'] },
-  { name: '广播剧', items: ['全部', '言情', '古风', '现代'] },
-]
+// 已匿名实测有声书卡 >0 的 QQ ClassID（来源 qq-classid-enum.md 176 个全量扫描），
+// 按题材归入 8 大组（基于 Title/En/400卡数；非官方「全部分类」映射）。
+// 已剔除播客（qq:168 小宇宙）、音乐榜单解读（qq:51 巅峰榜）等越界内容。
+export const QQ_GROUPS = ['有声小说', '人文历史', '出版文学', '知识充电', '相声曲艺', '儿童', '助眠解压', '广播剧']
+const QQ_CLASS_NODES: CatalogNode[] = ([
+  ['103', '玄幻奇幻', '有声小说'], ['101', '悬疑推理', '有声小说'], ['100', '女频甜宠', '有声小说'],
+  ['122', '盗墓笔记', '有声小说'], ['126', '剑来', '有声小说'], ['97', '影视原著', '有声小说'],
+  ['99', '畅销书', '有声小说'], ['208', '趣听历史', '人文历史'], ['31', '国学', '人文历史'],
+  ['218', '精神食粮', '出版文学'], ['32', '文学', '出版文学'], ['210', '成长疗愈', '知识充电'],
+  ['102', '学生充电站', '知识充电'], ['34', '专注', '知识充电'], ['109', '相声评书', '相声曲艺'],
+  ['188', '德云社', '相声曲艺'], ['166', '戏曲专区', '相声曲艺'], ['96', '英语启蒙', '儿童'],
+  ['91', '绘本故事', '儿童'], ['28', '儿歌', '儿童'], ['29', '故事', '儿童'], ['30', '动画', '儿童'],
+  ['105', '幼儿园', '儿童'], ['81', '宝宝哄睡', '儿童'], ['84', '贝乐虎', '儿童'], ['86', '奇喵宇宙', '儿童'],
+  ['88', '宝宝巴士', '儿童'], ['89', '儿歌多多', '儿童'], ['94', '碰碰狐', '儿童'], ['193', '西游记儿童故事', '儿童'],
+  ['194', '护芽专区', '儿童'], ['46', '助眠', '助眠解压'], ['15', '疗愈', '助眠解压'],
+  ['135', '广播剧', '广播剧'], ['192', '喜马拉雅有声书精选', '有声小说'],
+] as [string, string, string][]).map(([nativeId, name, group]) => ({ id: `qq:${nativeId}`, name, nativeId, group }))
+
+function uniqBooks(books: Audiobook[]): Audiobook[] {
+  const seen = new Set<string>()
+  return books.filter((b) => (seen.has(b.id) ? false : (seen.add(b.id), true)))
+}
 
 export async function qqShelf(classId = '218'): Promise<CatalogShelf[]> {
   const payload = {
@@ -166,16 +186,16 @@ export async function qqShelf(classId = '218'): Promise<CatalogShelf[]> {
     for (const v of Object.values(x)) walk(v)
   }
   walk(d.Shelfs || [])
-  const books: Audiobook[] = cards
+  const books: Audiobook[] = uniqBooks(cards
     .filter((c) => Number(c.type) === 400 && Number(c.jumptype) === 10025 && c.id)
     .map((c) => ({
       id: String(c.id),
       title: String(c.title || ''),
       author: '',
       cover: String(c.cover || ''),
-      chaptersCount: 0,
+      chaptersCount: Number(c.chapterCount || c.songNum || c.totalTrack || c.trackNum || 0) || 0,
       source: 'qq' as const,
-    }))
+    })))
   const shelves: CatalogShelf[] = []
   for (const s of d.Shelfs || []) {
     const title = String(s.title_template || '').trim()
@@ -188,31 +208,107 @@ export async function qqShelf(classId = '218'): Promise<CatalogShelf[]> {
       for (const v of Object.values(x)) walk2(v)
     }
     walk2(s)
-    const bs = sc.filter((c) => Number(c.type) === 400 && Number(c.jumptype) === 10025 && c.id)
-      .map((c) => ({ id: String(c.id), title: String(c.title || ''), author: '', cover: String(c.cover || ''), chaptersCount: 0, source: 'qq' as const }))
+    const bs = uniqBooks(sc.filter((c) => Number(c.type) === 400 && Number(c.jumptype) === 10025 && c.id)
+      .map((c) => ({
+        id: String(c.id), title: String(c.title || ''), author: '', cover: String(c.cover || ''),
+        chaptersCount: Number(c.chapterCount || c.songNum || c.totalTrack || c.trackNum || 0) || 0, source: 'qq' as const,
+      })))
     if (bs.length) shelves.push({ title, books: bs })
   }
   return shelves.length ? shelves : [{ title: String(d.ClassHeadInfo?.Title || '分类书单'), books }]
 }
 
+// ---------------- 网易云 ----------------
+// 平板 9.6.48 登录态实测：x-music-u == cookie MUSIC_U，x-deviceid == cookie deviceId。
+// 无 wy 账号时返回空节点，/catalog 不展示网易云入口；凭据只用于本次请求头，不入缓存/日志。
+function wyHeaders(): Record<string, string> | null {
+  const cookie = musicAccount.getCookie('wy') || ''
+  const musicU = /(?:^|;\s*)MUSIC_U=([^;]+)/.exec(cookie)?.[1]
+  if (!musicU) return null
+  const deviceId = /(?:^|;\s*)deviceId=([^;]+)/.exec(cookie)?.[1] || ''
+  return {
+    'User-Agent': 'Mozilla/5.0 (Linux; Android 9) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36',
+    'x-music-u': decodeURIComponent(musicU),
+    'x-deviceid': decodeURIComponent(deviceId),
+    'x-appver': WY_APPVER,
+    Cookie: cookie,
+  }
+}
+
+export async function wyCatalog(): Promise<CatalogNode[]> {
+  const headers = wyHeaders()
+  if (!headers) return []
+  const data = await getJson(`${WY_API}/api/voice/category/tag/navigation?fromRN=1`, { headers })
+  const roots: any[] = Array.isArray(data?.data) ? data.data : (data?.data?.categories || [])
+  return roots.map((g: any) => {
+    const tag = g.categoryTag || {}
+    const children: CatalogNode[] = (g.subCategoryTagList || [])
+      .map((c: any) => {
+        const t = c.categoryTag || c
+        const id = String(t.resourceId || '')
+        // 按实测 resourceType 编码 tag=1 / secCategory=2；书单接口 firstQueryType 须与之一致
+        const queryType = t.resourceType === 'secCategory' ? '2' : '1'
+        return id ? { id: `wy:${id}|${queryType}`, name: String(t.resourceName || '') } : null
+      })
+      .filter((n: CatalogNode | null): n is CatalogNode => !!n && !!n.name)
+    return {
+      id: `wy:${tag.resourceId || ''}`,
+      name: String(tag.resourceName || ''),
+      nativeId: tag.resourceId ? String(tag.resourceId) : undefined,
+      children,
+    }
+  }).filter((n: CatalogNode) => n.name && (n.children?.length || 0))
+}
+
+export async function wyShelf(nodeId: string): Promise<CatalogShelf[]> {
+  const headers = wyHeaders()
+  if (!headers) return []
+  const tag = (nodeId.startsWith('wy:') ? nodeId.slice(3) : nodeId).split('|')
+  const firstQueryId = tag[0]
+  const firstQueryType = tag[1] || '1'
+  if (!firstQueryId) return []
+  const url = `${WY_API}/api/dj/radio/category/indep/radio/list?limit=20&sortType=rcmd&firstQueryId=${encodeURIComponent(firstQueryId)}&firstQueryType=${encodeURIComponent(firstQueryType)}&secQueryId=&secQueryType=&fromRN=1`
+  const data = await getJson(url, { headers })
+  const books: Audiobook[] = (data?.data?.radioList || [])
+    .map((it: any): Audiobook => ({
+      id: String(it.id || ''),
+      title: String(it.name || ''),
+      author: String(it.desc || ''),
+      cover: String(it.picUrl || ''),
+      chaptersCount: Number(it.programCount || 0) || 0,
+      source: 'wy' as const,
+    }))
+    .filter((b: Audiobook) => b.id && b.title)
+  return books.length ? [{ title: '分类书单', books }] : []
+}
+
 // ---------------- 统一出口 ----------------
 let catalogCache: { at: number; data: CatalogPlatform[] } | null = null
 const CATALOG_TTL = 30 * 60 * 1000
+const shelfInflight = new Map<string, Promise<CatalogShelf[]>>()
+function setBoundedCache(map: Map<string, { at: number; shelves: CatalogShelf[] }>, key: string, value: { at: number; shelves: CatalogShelf[] }, limit = 200) {
+  if (map.size >= limit) {
+    const cutoff = Date.now() - 30 * 60 * 1000
+    for (const [k, v] of map) if (v.at <= cutoff) map.delete(k)
+    if (map.size >= limit) map.delete(map.keys().next().value!)
+  }
+  map.set(key, value)
+}
 
 export async function getAudiobookCatalog(): Promise<CatalogPlatform[]> {
   if (catalogCache && Date.now() - catalogCache.at < CATALOG_TTL) return catalogCache.data
-  const [kw, mg] = await Promise.all([
+  const [kw, mg, wy] = await Promise.all([
     kwCatalog().catch(() => [] as CatalogNode[]),
     mgCatalog().catch(() => [] as CatalogNode[]),
+    wyCatalog().catch(() => [] as CatalogNode[]),
   ])
   const platforms: CatalogPlatform[] = [
     { source: 'kw', name: '酷我', nodes: kw },
     { source: 'mg', name: '咪咕', nodes: mg },
-    { source: 'qq', name: 'QQ音乐', nodes: [
-      { id: 'qq:218', name: '精神食粮（Literature）', nativeId: '218' },
-    ] },
+    { source: 'qq', name: 'QQ音乐', nodes: QQ_CLASS_NODES },
   ]
-  catalogCache = { at: Date.now(), data: platforms }
+  if (wy.length) platforms.push({ source: 'wy', name: '网易云', nodes: wy })
+  if (kw.length || mg.length || wy.length) catalogCache = { at: Date.now(), data: platforms }
   return platforms
 }
 
@@ -223,11 +319,19 @@ export async function getAudiobookShelf(source: string, nodeId: string): Promise
   const key = `${source}:${nodeId}`
   const hit = shelfCache.get(key)
   if (hit && Date.now() - hit.at < SHELF_TTL) return hit.shelves
-  let shelves: CatalogShelf[]
-  if (source === 'kw') shelves = await kwShelf(nodeId.replace(/^kw:/, ''))
-  else if (source === 'mg') shelves = await mgShelf(nodeId.replace(/^mg:/, ''))
-  else if (source === 'qq') shelves = await qqShelf(nodeId.replace(/^qq:/, ''))
-  else throw new Error(`不支持的分类来源: ${source}`)
-  shelfCache.set(key, { at: Date.now(), shelves })
-  return shelves
+  const running = shelfInflight.get(key)
+  if (running) return running
+  const task = (async () => {
+    let shelves: CatalogShelf[]
+    if (source === 'kw') shelves = await kwShelf(nodeId.replace(/^kw:/, ''))
+    else if (source === 'mg') shelves = await mgShelf(nodeId.replace(/^mg:/, ''))
+    else if (source === 'qq') shelves = await qqShelf(nodeId.replace(/^qq:/, ''))
+    else if (source === 'wy') shelves = await wyShelf(nodeId)
+    else throw new Error(`不支持的分类来源: ${source}`)
+    if (shelves.some((x) => x.books && x.books.length))
+      setBoundedCache(shelfCache, key, { at: Date.now(), shelves })
+    return shelves
+  })().finally(() => { shelfInflight.delete(key) })
+  shelfInflight.set(key, task)
+  return task
 }

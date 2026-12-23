@@ -86,13 +86,12 @@ test('B 方案：后端分类推荐不含 tingreader 分支与 nas 缓存，热�
   assert.ok(hot.includes("if (source === 'tingreader')"), '热门推荐必须保留 tingreader 逻辑')
 })
 
-test('B 方案：前端 Ting Reader 隐藏分类条，切源时清空分类，回到其它源恢复', () => {
+test('B 方案：前端 Ting Reader 隐藏分类条，切源统一清空分类', () => {
   const renderFn = mgrSrc.slice(mgrSrc.indexOf('function renderCategories()'), mgrSrc.indexOf('async function selectCategory('))
   assert.ok(renderFn.includes("currentSource() === 'tingreader'"), 'renderCategories 必须按当前源判断是否隐藏')
   assert.ok(renderFn.includes("box.classList.toggle('hidden', hide)"), '隐藏分类条必须作用于 #ab-categories 容器本身')
   const changeFn = mgrSrc.slice(mgrSrc.indexOf('async function changeSource()'), mgrSrc.indexOf('function changeNas()'))
-  assert.ok(changeFn.includes("state.source === 'tingreader' && state.category"), '切到 tingreader 时应判定分类状态')
-  assert.ok(changeFn.includes("state.category = ''"), '切到 tingreader 时必须清空分类')
+  assert.ok(changeFn.includes("        state.category = ''"), '切源时应无条件清空分类（@catalog 不属于单个音源，G8-2）')
   assert.ok(changeFn.includes('renderCategories()'), '切源后必须重新渲染分类条显隐/高亮')
   assert.ok(!mgrSrc.includes('/category-recommend?category=${encodeURIComponent(state.category)}${nasId'), '分类请求不应再带 nasId')
 })

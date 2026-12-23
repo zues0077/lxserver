@@ -8,8 +8,8 @@
     const API_BASE = '/api/music/audiobook'
     const SOURCE_LABELS = { kw: '酷我', bili: 'B站', wy: '网易云', mg: '咪咕', qq: 'QQ音乐', tingreader: 'Ting Reader', gateway: 'zues-ting' }
     // 平台会员文案：权限提示用，与后端 payLabel 对齐
-    const PAY_LABELS = { kw: '酷我听书 VIP', wy: '网易云黑胶 VIP', mg: '咪咕会员', qq: 'QQ 绿钻 / 有声书会员', tx: 'QQ 绿钻 / 有声书会员' }
-    const payLabelOf = (src, fallback) => PAY_LABELS[src] || fallback || '平台会员'
+    const PAY_LABELS = { kw: '酷我听书 VIP', wy: '网易云黑胶 VIP', mg: '咪咕会员', qq: 'QQ 听书会员 / 绿钻', tx: 'QQ 听书会员 / 绿钻' }
+    const payLabelOf = (src, fallback) => fallback || PAY_LABELS[src] || '平台会员'
     // 动态源标签（/sources 同步过来，含网关子源 gateway:fanqie 等插件名）
     const sourceLabels = Object.assign({}, SOURCE_LABELS)
     const sourceLabelOf = (src) => sourceLabels[src] || SOURCE_LABELS[src] || ''
@@ -265,6 +265,19 @@
 
     // ---------------- 分类条（关键词分类 + 真实分类树）----------------
     const CATEGORY_TABS = ['', '有声小说', '评书', '儿童', '相声', '@catalog'] // ''=热门推荐；@catalog=平台 App 真实分类树
+    const CATALOG_TREE_KEY = 'ab_catalog_tree'
+    const CATALOG_SHELF_PREFIX = 'ab_catalog_shelf_'
+    const CATALOG_CACHE_TTL = 30 * 60 * 1000
+    function readAbCache(key) {
+        try { const v = JSON.parse(localStorage.getItem(key) || 'null'); if (v && Date.now() - v.at < CATALOG_CACHE_TTL) return v.data } catch (_) {}
+        return null
+    }
+    function writeAbCache(key, data) {
+        try {
+            if (Array.isArray(data) ? !data.length : !data) return
+            localStorage.setItem(key, JSON.stringify({ at: Date.now(), data }))
+        } catch (_) {}
+    }
 
     function renderCategories() {
         const box = $('ab-categories')
@@ -275,6 +288,8 @@
         box.classList.toggle('hidden', hide)
         if (catBox) catBox.classList.toggle('hidden', hide || state.category !== '@catalog')
         box.innerHTML = CATEGORY_TABS.map((c) => {
+            // 仅音源下拉为「全部」时启用真实分类，避免选了咪咕却显示酷我树
+            if (c === '@catalog' && currentSource() !== 'all') return ''
             const label = c === '' ? '热门' : (c === '@catalog' ? '真实分类' : c)
             const active = state.category === c
             return `<button onclick="window.AudiobookManager.selectCategory('${esc(c)}')"
@@ -311,9 +326,43 @@
     }
 
     async function loadCatalog() {
-        if (state.catalog) return
-        try { state.catalog = (await api('/catalog')).platforms || [] } catch (_) { state.catalog = [] }
+        // stale-while-revalidate：先用本地缓存秒显树，再异步拉新覆盖
+        const cached = readAbCache(CATALOG_TREE_KEY)
+        if (cached && !state.catalog) { state.catalog = cached; renderCatalogTree() }
+        try {
+            const data = await api('/catalog')
+            if (data?.platforms?.length) {
+                state.catalog = data.platforms
+                writeAbCache(CATALOG_TREE_KEY, data.platforms)
+            }
+        } catch (_) {}
         renderCatalogTree()
+    }
+
+    function currentCatalogNode() {
+        const platforms = (state.catalog || []).filter((p) => (p.nodes || []).length)
+        const cur = platforms.find((p) => p.source === state.catalogPlatform) || platforms[0]
+        if (!cur) return null
+        const nodes = [];
+        (cur.nodes || []).forEach((g) => (g.children?.length ? g.children : [g]).forEach((n) => nodes.push(n)))
+        return { platform: cur, node: state.catalogNode || nodes[0] || null }
+    }
+
+    function renderCatalogShelves(shelves) {
+        const grid = $('ab-book-grid')
+        const empty = $('ab-empty')
+        const flat = []
+        let html = ''
+        for (const s of (shelves || [])) {
+            if (!(s.books || []).length) continue
+            html += `<div class="col-span-full flex items-center gap-2 mt-3 mb-1"><span class="text-sm font-semibold t-text-main">${esc(s.title)}</span><span class="text-xs t-text-muted">${s.books.length} 本</span></div>`
+            for (const b of s.books) { html += bookCard(b, flat.length); flat.push(b) }
+        }
+        state.books = flat
+        state.bookAllPage = 1
+        recommendLoaded = true
+        if (grid) grid.innerHTML = html || '<div class="col-span-full p-8 text-center t-text-muted">该分类暂无书籍</div>'
+        if (empty && !flat.length) { grid && (grid.innerHTML = ''); empty.classList.remove('hidden'); empty.classList.add('flex') }
     }
 
     async function selectCatalogPlatform(source) {
@@ -337,37 +386,25 @@
     async function loadCatalogShelf() {
         const grid = $('ab-book-grid')
         const empty = $('ab-empty')
-        if (grid) grid.innerHTML = '<div class="col-span-full p-8 text-center t-text-muted">加载中…</div>'
         if (empty) { empty.classList.add('hidden'); empty.classList.remove('flex') }
-        const platforms = (state.catalog || []).filter((p) => (p.nodes || []).length)
-        const cur = platforms.find((p) => p.source === state.catalogPlatform) || platforms[0]
-        if (!cur) { if (grid) grid.innerHTML = '<div class="col-span-full p-8 text-center t-text-muted">暂无可用分类</div>'; return }
-        const nodes = [];
-        (cur.nodes || []).forEach((g) => (g.children?.length ? g.children : [g]).forEach((n) => nodes.push(n)))
-        // 未选具体节点时取该平台第一个分类，避免空书墙
-        const node = state.catalogNode || nodes[0]
-        if (!node) { if (grid) grid.innerHTML = '<div class="col-span-full p-8 text-center t-text-muted">暂无可用分类</div>'; return }
+        const sel = currentCatalogNode()
+        if (!sel || !sel.node) { if (grid) grid.innerHTML = '<div class="col-span-full p-8 text-center t-text-muted">暂无可用分类</div>'; return }
+        const key = CATALOG_SHELF_PREFIX + sel.platform.source + '_' + sel.node.id
+        const cached = readAbCache(key)
+        if (cached && cached.length) renderCatalogShelves(cached)
+        else if (grid) grid.innerHTML = '<div class="col-span-full p-8 text-center t-text-muted">加载中…</div>'
         try {
-            const data = await api(`/catalog/shelf?source=${encodeURIComponent(cur.source)}&node=${encodeURIComponent(node.id)}`)
-            const flat = []
-            let html = ''
-            for (const s of (data.shelves || [])) {
-                if (!(s.books || []).length) continue
-                html += `<div class="col-span-full flex items-center gap-2 mt-3 mb-1"><span class="text-sm font-semibold t-text-main">${esc(s.title)}</span><span class="text-xs t-text-muted">${s.books.length} 本</span></div>`
-                for (const b of s.books) { html += bookCard(b, flat.length); flat.push(b) }
-            }
-            state.books = flat
-            state.bookAllPage = 1
-            recommendLoaded = true
-            if (grid) grid.innerHTML = html || '<div class="col-span-full p-8 text-center t-text-muted">该分类暂无书籍</div>'
-            if (empty && !flat.length) { grid.innerHTML = ''; empty.classList.remove('hidden'); empty.classList.add('flex') }
+            const data = await api(`/catalog/shelf?source=${encodeURIComponent(sel.platform.source)}&node=${encodeURIComponent(sel.node.id)}`)
+            if (data?.shelves?.length) writeAbCache(key, data.shelves)
+            renderCatalogShelves(data?.shelves || [])
         } catch (e) {
-            if (grid) grid.innerHTML = `<div class="col-span-full p-8 text-center text-red-500">分类书单加载失败：${esc(e.message || e)}</div>`
+            if (!cached && grid) grid.innerHTML = `<div class="col-span-full p-8 text-center text-red-500">分类书单加载失败：${esc(e.message || e)}</div>`
         }
     }
 
     async function selectCategory(category) {
         if (!CATEGORY_TABS.includes(category)) return
+        if (category === '@catalog' && currentSource() !== 'all') return
         if (state.category === category) return
         state.category = category
         closeDetail()
@@ -559,8 +596,11 @@
         closeDetail()
         const searchInput = $('ab-search-input')
         if (searchInput) searchInput.value = ''
-        // B 方案：Ting Reader 不参与公共分类条；切到它时清空分类，回到「热门」/其它源状态一致
-        if (state.source === 'tingreader' && state.category) state.category = ''
+        // 切源统一回「热门」：@catalog 是平台独立树，不属于任何单个音源；
+        // 否则从 @catalog 切到 bili/kw 会带着 @catalog 请求 /category-recommend 得 400
+        state.category = ''
+        state.catalogPlatform = ''
+        state.catalogNode = null
         renderCategories()
         const nasSel = $('ab-nas-select')
         if (state.source === 'tingreader') {
@@ -753,7 +793,7 @@
     /** 统一章节权限：兼容旧的 needPay / permission 两种字段 */
     function chapterPermission(c) {
         if (!c) return 'free'
-        if (c.permission === 'vip' || c.permission === 'unavailable') return c.permission
+        if (c.permission === 'vip' || c.permission === 'preview' || c.permission === 'unavailable') return c.permission
         if (c.needPay) return 'vip'
         return 'free'
     }

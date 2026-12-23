@@ -38,6 +38,7 @@ import * as tingAdapter from './audiobook/tingreader'
 import * as gwAdapter from './audiobook/gateway'
 import { miguAudiobookUrl } from './audiobook/migu'
 import { getAudiobookCatalog, getAudiobookShelf } from './audiobook/catalog'
+import * as audiobookPreviewProbe from './audiobookPreviewProbe'
 import { createMsg2call } from 'message2call'
 import { ElFinderConnector, getSystemRoot } from './elfinderConnector'
 import formidable from 'formidable'
@@ -1127,7 +1128,9 @@ const MUSIC_SWITCH_CANDIDATE_MS = (() => {
   const raw = Number(process.env.MUSIC_SWITCH_CANDIDATE_MS)
   return Number.isFinite(raw) && raw >= 1000 ? Math.round(raw) : 5000
 })()
-const musicUrlFailures = new Map<string, { at: number; message: string; attempts: any[] }>()
+const musicUrlFailures = new Map<string, { at: number; message: string; attempts: any[]; reason?: string }>()
+// 异步 ffprobe 后验命中的试听 URL（10min 内同章再点直接标 isPreview，不阻塞首帧）
+const audiobookPreviewHits = new Map<string, number>()
 
 /**
  * 歌单/排行榜这类「读列表」路由的硬超时。
@@ -1238,7 +1241,7 @@ const readMusicUrlFailure = (key: string) => {
   return { ...hit, retryAfterMs: MUSIC_URL_FAIL_TTL_MS - age }
 }
 
-const rememberMusicUrlFailure = (key: string, message: string, attempts: any[] = []) => {
+const rememberMusicUrlFailure = (key: string, message: string, attempts: any[] = [], reason = '') => {
   if (!MUSIC_URL_FAIL_TTL_MS) return
   // 只留最近的 200 条：长跑之后不让它变成内存泄漏
   if (musicUrlFailures.size >= 200) {
@@ -1246,7 +1249,7 @@ const rememberMusicUrlFailure = (key: string, message: string, attempts: any[] =
     for (const [k, v] of musicUrlFailures) if (v.at <= cutoff) musicUrlFailures.delete(k)
     if (musicUrlFailures.size >= 200) musicUrlFailures.clear()
   }
-  musicUrlFailures.set(key, { at: Date.now(), message, attempts })
+  musicUrlFailures.set(key, { at: Date.now(), message, attempts, reason })
   musicUrlRecentFails.set(key, Date.now())
   musicUrlFailStamps.push(Date.now())
   if (musicUrlFailStamps.length > 20) musicUrlFailStamps.splice(0, musicUrlFailStamps.length - 20)
@@ -2101,18 +2104,63 @@ let cacheAuditRunning = false
  * 之后任何一次进页都是命中缓存（实测 3ms）。
  * 只预热、不阻塞启动；失败只是让第一次点击回到原来的耗时，不影响功能。
  */
+// [有声书续热] 配置化与可观测：沿用本文件的 process.env + Number + 下限钳制惯例，
+// 测试容器可设 AUDIOBOOK_WARM_INTERVAL_MS=60000 在 2~3 分钟内验证第二轮，生产默认 25min。
+const AUDIOBOOK_WARM_INTERVAL_MS = (() => {
+  const raw = Number(process.env.AUDIOBOOK_WARM_INTERVAL_MS)
+  if (raw === 0) return 0 // 显式 0 = 关闭周期续热，仅启动预热
+  return Number.isFinite(raw) && raw >= 60000 ? Math.round(raw) : 25 * 60 * 1000
+})()
+const AUDIOBOOK_WARM_DELAY_MS = (() => {
+  const raw = Number(process.env.AUDIOBOOK_WARM_DELAY_MS)
+  return Number.isFinite(raw) && raw >= 0 ? Math.round(raw) : 5000
+})()
+const audiobookWarmState = {
+  intervalMs: AUDIOBOOK_WARM_INTERVAL_MS,
+  delayMs: AUDIOBOOK_WARM_DELAY_MS,
+  enabled: AUDIOBOOK_WARM_INTERVAL_MS > 0,
+  running: false,
+  count: 0,
+  lastAt: 0,
+  lastDurationMs: 0,
+  lastStatus: 'idle',
+  lastError: '',
+}
 const scheduleAudiobookWarmOnStartup = () => {
+  const warmOnce = async (label: string) => {
+    // single-flight：上一轮还没跑完就跳过，避免 14 源 + 网关串行叠加成上游风暴
+    if (audiobookWarmState.running) return
+    audiobookWarmState.running = true
+    const t0 = Date.now()
+    try {
+      await getRecommendAll()
+      await getTingSeries().catch(() => {})
+      try { await getAudiobookCatalog() } catch (_) {}
+      audiobookWarmState.count += 1
+      audiobookWarmState.lastAt = Date.now()
+      audiobookWarmState.lastDurationMs = Date.now() - t0
+      audiobookWarmState.lastStatus = 'ok'
+      audiobookWarmState.lastError = ''
+      startupLog.info(`[有声书] ${label}完成（第${audiobookWarmState.count}次）：推荐/合集/分类树缓存已填充（${audiobookWarmState.lastDurationMs}ms）`)
+    } catch (error: any) {
+      audiobookWarmState.count += 1
+      audiobookWarmState.lastAt = Date.now()
+      audiobookWarmState.lastDurationMs = Date.now() - t0
+      audiobookWarmState.lastStatus = 'fail'
+      audiobookWarmState.lastError = String(error?.message || error)
+      startupLog.warn(`[有声书] ${label}失败（不影响服务）：${audiobookWarmState.lastError}`)
+    } finally {
+      audiobookWarmState.running = false
+    }
+  }
   const timer = setTimeout(() => {
-    void (async () => {
-      try {
-        const t0 = Date.now()
-        await getRecommendAll()
-        startupLog.info(`[有声书] 启动预热完成：推荐缓存已填充（${Date.now() - t0}ms）`)
-      } catch (error: any) {
-        startupLog.warn(`[有声书] 启动预热失败（不影响服务）：${error?.message || error}`)
-      }
-    })()
-  }, 5000)
+    void warmOnce('启动预热')
+    // 30min TTL 到期后无人续热会让首个进页用户独扛 14 个源冷请求；间隔可由环境变量调优
+    if (AUDIOBOOK_WARM_INTERVAL_MS > 0) {
+      const keepalive = setInterval(() => void warmOnce('周期续热'), AUDIOBOOK_WARM_INTERVAL_MS)
+      keepalive.unref?.()
+    }
+  }, AUDIOBOOK_WARM_DELAY_MS)
   timer.unref?.()
 }
 
@@ -3454,7 +3502,8 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         // 宿主正在进行的批量动作（音源巡检等）：这类卡顿的真凶是宿主自己
         hostActivity: getActiveHostActivities(),
         // 日志分类层的近期 bug 计数与最近摘要（P0/P1/P2）；近 1h 窗口
-        bugWatch: getBugWatchSummary()
+        bugWatch: getBugWatchSummary(),
+        audiobookWarm: { ...audiobookWarmState }
       }))
       return
     }
@@ -11018,6 +11067,8 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
 
           // 辅助：通过 SSE 推送进度（内置竞态重试，最多等 600ms 让 SSE 连接就绪）
           let sseFailed = false
+          // 有声书章节禁止跨书换源：即使 JSON 解析或 ID 补全阶段提前抛错，也要给前端结构化 UNAVAILABLE
+          let _abNoCrossBookSwitch = false
           const pushProgress = async (attempt: any, retries = 10): Promise<void> => {
             if (!reqId || sseFailed) return
             if (musicProgressClients.has(reqId)) {
@@ -11041,6 +11092,9 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               throw new Error('Invalid songInfo')
             }
             const source = songInfo.source
+            // 有声书章节禁止跨书换源：章节 songInfo 无 singer、name 多为「第X集」，
+            // 按「歌名+歌手」全网匹配极易命中别书/别歌（#P1-5）。上游失败就如实报错，由前端标单章不可用。
+            _abNoCrossBookSwitch = !!(songInfo && (songInfo._abProgress || songInfo._qqAudiobookAlbumId || songInfo._mgAudiobook || songInfo._gwChapterId || songInfo._tingChapterId))
 
             // 缺平台 ID 先补一次（歌单导入 / 本地文件 / 第三方同步的曲子只有名字）。（歌单导入 / 本地文件 / 第三方同步的曲子只有名字）。
             // 不补的话，公开自定义源和平台账号都会报「缺少 songId/songmid/rid」，
@@ -11100,7 +11154,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                   attempts: [{ name: 'Ting Reader 直连', status: 'success' }],
                 }
               } catch (e: any) {
-                result = { error: `Ting Reader 取链失败: ${e?.message || e}` }
+                result = { error: `Ting Reader 取链失败: ${e?.message || e}`, _abReason: 'UNAVAILABLE' }
               }
             }
             // 咪咕有声书章节：长音频取链走专用 download-url/by-songid 接口（明文 mp3，短时效现算）。
@@ -11117,7 +11171,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                   attempts: [{ name: '咪咕有声书匿名取链', status: 'success' }],
                 }
               } catch (e: any) {
-                result = { error: `咪咕有声书取链失败: ${e?.message || e}` }
+                result = { error: `咪咕有声书取链失败: ${e?.message || e}`, _abReason: /440001/.test(String(e?.message || e)) ? 'UNAVAILABLE' : 'UPSTREAM_ERROR' }
               }
             }
             // zues-ting 网关章节：调自建网关 /audio 拿直链（现取现用，不缓存）。
@@ -11126,16 +11180,42 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               try {
                 const audio = await gwAdapter.gatewayAudio(String(songInfo._gwChapterId))
                 const gwName = String(songInfo._gwPluginName || '')
+                const sampleSec = Number(songInfo._abSampleDuration || 0) || 0
+                const audioUrl = String(audio.url || '')
+                const audioSize = Number(audio?.headers?.['content-length'] || 0) || 0
+                const declaredSec = parseIntervalSeconds(songInfo.interval || songInfo._abDeclaredDuration || songInfo._gwDuration)
+                const estKbps = audioSize > 0 && declaredSec > 0 ? (audioSize * 8) / declaredSec / 1000 : 0
+                const urlPaySignal = /audiopay\/[^\s]*buy_key=|\/_preview_|\/trial|\/sample/i.test(decodeURIComponent(audioUrl))
+                const isPreview = songInfo._abIsPreview === true || sampleSec > 0 || urlPaySignal || (estKbps > 0 && estKbps < 64)
                 result = {
-                  url: audio.url,
+                  url: audioUrl,
                   type: 'local',
                   source,
                   quality: '128k',
                   sourceName: gwName || '网关',
                   attempts: [{ name: 'zues-ting 网关', status: 'success' }],
+                  ...(isPreview ? {
+                    isPreview: true,
+                    // 修正 P0 公式：估算分支不能回填 declaredSec（整集时长），
+                    // 低码率时按 64kbps 反推试听秒数，否则留给异步 ffprobe 后验
+                    previewDurationSec: sampleSec || (estKbps > 0 && estKbps < 64 ? Math.round(audioSize * 8 / 64000) : 0),
+                  } : {}),
+                }
+                // 无显式/URL/码率信号的高码率短试听：异步 ffprobe 时长后验（不阻塞首帧），
+                // 命中后记入短时缓存，下一次点同一章直接带 isPreview。
+                if (!isPreview && /^https?:\/\//i.test(audioUrl)) {
+                  void audiobookPreviewProbe.judgePreview(audioUrl, declaredSec, urlPaySignal).then((v) => {
+                    if (v.isPreview) {
+                      audiobookPreviewHits.set(audioUrl, v.previewDurationSec)
+                      console.warn(`[有声书] 异步试听后验命中: ${songInfo.name} 流时长 ${v.streamDurationSec}s / 声明 ${declaredSec}s`)
+                    }
+                  }).catch(() => {})
+                } else if (!isPreview && audiobookPreviewHits.has(audioUrl)) {
+                  result.isPreview = true
+                  result.previewDurationSec = audiobookPreviewHits.get(audioUrl)
                 }
               } catch (e: any) {
-                result = { error: `网关取链失败: ${e?.message || e}` }
+                result = { error: `网关取链失败: ${e?.message || e}`, _abReason: 'UPSTREAM_ERROR' }
               }
             }
             // 失败短缓存用的键：平台 + 曲目标识 + 音质（换音质/换平台视为新请求）
@@ -11186,6 +11266,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                 err.attempts = remembered.attempts
                 err.failureCached = true
                 err.retryAfterMs = remembered.retryAfterMs
+                err.reason = remembered.reason
                 throw err
               }
             }
@@ -11493,12 +11574,15 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               && (/^https?:\/\//i.test(resolvedUrl) || resolvedUrl.startsWith('/'))
               && !placeholder
             if (!urlUsable) {
-              const errMsg = !resolvedUrl
+              const upstreamErr = result && result.error ? String(result.error) : ''
+              const errMsg = upstreamErr || (!resolvedUrl
                 ? '音源未返回播放地址（上游返回为空）'
-                : `音源返回的地址不可用（${resolvedUrl.slice(0, 60)}）`
+                : `音源返回的地址不可用（${resolvedUrl.slice(0, 60)}）`)
+              const abReason = result && result._abReason ? String(result._abReason) : ''
               const err: any = new Error(errMsg)
               err.attempts = attempts
-              rememberMusicUrlFailure(failKey, errMsg, attempts)
+              if (abReason) err.reason = abReason
+              rememberMusicUrlFailure(failKey, errMsg, attempts, abReason)
               throw err
             }
 
@@ -11719,11 +11803,13 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             // 保证响应体里 error 一定是有内容的字符串，前端能直接弹提示
             const errText = describeError(err)
             console.error('[歌曲播放] 音频地址解析失败:', errText)
+            const reason = err && err.reason ? String(err.reason) : (_abNoCrossBookSwitch ? 'UNAVAILABLE' : '')
             // [Fix] Return 500 but with specific error JSON to let frontend show detailed toast
             res.writeHead(500, { 'Content-Type': 'application/json' })
             res.end(JSON.stringify({
               error: errText,
               code: 500,
+              ...(reason ? { reason } : {}),
               attempts: err && err.attempts,
               // 命中失败短缓存时告诉前端「多久后可重试」，前端据此退避而不是立刻重来
               failureCached: err && err.failureCached === true,

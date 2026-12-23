@@ -53,10 +53,12 @@ export interface AudiobookChapter {
   songInfo: any
   /** 付费内容：只展示、不取链（兼容旧字段） */
   needPay?: boolean
-  /** 统一权限口径：free=可播 / vip=需平台会员或单购 / unavailable=源暂不可用 */
-  permission?: 'free' | 'vip' | 'unavailable'
-  /** 需要会员时的平台文案（如「QQ 绿钻 / 有声书会员」） */
+  /** 统一权限口径：free=可播 / vip=需平台会员或单购 / preview=试听片段 / unavailable=源暂不可用 */
+  permission?: 'free' | 'vip' | 'preview' | 'unavailable'
+  /** 需要会员时的平台文案（如「QQ 听书会员 / 绿钻」） */
   payLabel?: string
+  /** 试听片段时长（秒） */
+  sampleDuration?: number
 }
 
 export interface AudiobookDetail {
@@ -357,21 +359,38 @@ async function detailGateway(source: string, bookId: string, page: number): Prom
   const cached = gwBookCache.get(fullId) || gwBookCache.get(bookId)
   // 网关需逐页向上游拉目录：番茄实测 0.9s（缓存）~数十秒（冷拉），给足 180s
   const data = await gateway.gatewayChapters(fullId, effectivePlugin === 'fanqie' ? 180000 : 120000)
-  const chapters: AudiobookChapter[] = (data.chapters || []).map((c: any) => ({
-    id: String(c.id),
-    title: cleanText(c.title),
-    duration: normalizeDuration(c.duration),
-    source: 'gateway' as const,
-    songInfo: {
+  const chapters: AudiobookChapter[] = (data.chapters || []).map((c: any) => {
+    // 网关插件字段归一：qtfm/bookan/ximalaya/lizhi 只输出 c.free 布尔，必须补读 c.free===false
+    const paidFlag = c.free === false || c.isPaid === true || c.isPay === true || Number(c.price) > 0 ||
+      String(c.accessPermission || '').toLowerCase() === 'vip' ||
+      (/^\s*vip\s*$/i.test(String(c.isfree || '')) === false && c.isfree !== undefined && Number(c.isfree) === 0)
+    const sampleSec = Number(c.sampleDuration || c.previewDuration || c.tryDuration) || 0
+    const previewFlag = sampleSec > 0 || c.isPreview === true || c.preview === true || /_preview_/i.test(String(c.id || ''))
+    const permission = paidFlag ? 'vip' : previewFlag ? 'preview' : 'free'
+    return {
       id: String(c.id),
-      name: cleanText(c.title),
-      source: 'gateway',
-      // 网关章节 id 已含 source 前缀与复合引用，取链时原样透传给 /audio
-      _gwChapterId: String(c.id),
-      _gwDuration: c.duration,
-      _gwPluginName: pluginName || name || '',
-    },
-  }))
+      title: cleanText(c.title),
+      duration: normalizeDuration(c.duration),
+      source: 'gateway' as const,
+      needPay: paidFlag,
+      permission,
+      payLabel: paidFlag ? '该平台会员 / 需付费' : undefined,
+      sampleDuration: sampleSec || undefined,
+      songInfo: {
+        id: String(c.id),
+        name: cleanText(c.title),
+        source: 'gateway',
+        // 网关章节 id 已含 source 前缀与复合引用，取链时原样透传给 /audio
+        _gwChapterId: String(c.id),
+        _gwDuration: c.duration,
+        _gwPluginName: pluginName || name || '',
+        ...(paidFlag ? { _abNeedPay: true } : {}),
+        ...(previewFlag ? { _abIsPreview: true } : {}),
+        ...(sampleSec > 0 ? { _abSampleDuration: sampleSec } : {}),
+        ...(Number(c.duration) > 0 ? { _abDeclaredDuration: Number(c.duration) } : {}),
+      },
+    }
+  })
   const book: Audiobook = {
     id: fullId,
     title: cached?.book.title || '',
@@ -404,6 +423,15 @@ const recommendCache = new Map<string, { at: number; list: Audiobook[] }>()
 // 同源推荐并发合并：启动预热（scheduleAudiobookWarmOnStartup）和用户首次进页可能同时到，
 // 各算一轮就会把同一批关键词打两遍
 const recommendInflight = new Map<string, Promise<Audiobook[]>>()
+const seriesInflight = new Map<string, Promise<any>>()
+function setAudiobookCache<T>(map: Map<string, { at: number; [k: string]: any }>, key: string, value: { at: number; [k: string]: any }, limit = 300) {
+  if (map.size >= limit) {
+    const cutoff = Date.now() - 30 * 60 * 1000
+    for (const [k, v] of map) if (v.at <= cutoff) map.delete(k)
+    if (map.size >= limit) map.delete(map.keys().next().value!)
+  }
+  map.set(key, value)
+}
 
 // ---------------- 分类推荐（关键词实现）----------------
 // 全仓没有任何源透传分类字段（含网关），「分类」= 用分类词去各源搜索；不是 App 的栏目接口。
@@ -469,9 +497,19 @@ export async function getCategoryRecommend(category: AudiobookCategory, req?: an
 
   const baseEntries = await Promise.all(baseSources.map(fetchOne))
   const gwEntries: [string, Audiobook[]][] = []
+  // 网关子源同刻 ≥2 并发会触发番茄等上游整批回空，所以 cache-miss 仍串行 + 间隔；
+  // 全热命中缓存时不再空等 400ms × 7（实测原实现全热仍有 2.8s 固定地板）。
+  const gwCacheHit = new Set(gwSources.filter((s) => {
+    const hit = recommendCache.get(`${s}|cat:${category}`)
+    return hit && Date.now() - hit.at < RECOMMEND_TTL
+  }))
+  let lastMiss = false
   for (let i = 0; i < gwSources.length; i++) {
-    if (i > 0) await new Promise((r) => setTimeout(r, GATEWAY_RECOMMEND_GAP_MS))
-    gwEntries.push(await fetchOne(gwSources[i]))
+    const s = gwSources[i]
+    const isHit = gwCacheHit.has(s)
+    if (i > 0 && lastMiss && !isHit) await new Promise((r) => setTimeout(r, GATEWAY_RECOMMEND_GAP_MS))
+    gwEntries.push(await fetchOne(s))
+    lastMiss = !isHit
   }
   const out: Record<string, Audiobook[]> = {}
   for (const [k, v] of [...baseEntries, ...gwEntries]) out[k] = v
@@ -509,7 +547,7 @@ export async function getRecommendBooks(source: string, req?: any): Promise<Audi
       if (seen.has(b.id)) continue
       seen.add(b.id); list.push(b)
     }
-    recommendCache.set(realCacheKey, { at: Date.now(), list })
+    if (list.length) setAudiobookCache(recommendCache, realCacheKey, { at: Date.now(), list })
     return list
   }
   const cached = recommendCache.get(source)
@@ -563,7 +601,7 @@ export async function getRecommendBooks(source: string, req?: any): Promise<Audi
       list.push({ ...b, sourceLabel: b.sourceLabel || srcLabel[source] || '' })
     }
   }
-  recommendCache.set(source, { at: Date.now(), list })
+  if (list.length) setAudiobookCache(recommendCache, source, { at: Date.now(), list })
   return list
 }
 
@@ -643,7 +681,10 @@ export async function getTingSeries(req?: any, nasIdFilter = ''): Promise<{ grou
   const cacheKey = `series:${nasIdFilter}:${ctxs.map((c) => c.ctx.baseUrl).join('|')}`
   const cached = seriesCache.get(cacheKey)
   if (cached && Date.now() - cached.at < SERIES_TTL) return cached.data
+  const running = seriesInflight.get(cacheKey)
+  if (running) return running
 
+  const task = (async (): Promise<{ groups: TingSeriesGroup[]; orphans: Audiobook[]; totalSeries: number; totalBooks: number }> => {
   const groups: TingSeriesGroup[] = []
   const groupedKeys = new Set<string>() // `${nasId}:${bookId}` 已进入合集的书
   const orphansRaw: Audiobook[] = []
@@ -691,8 +732,12 @@ export async function getTingSeries(req?: any, nasIdFilter = ''): Promise<{ grou
   const seen = new Set<string>()
   const orphans = orphansRaw.filter((b) => (seen.has(b.id) ? false : (seen.add(b.id), true)))
   const data = { groups, orphans, totalSeries: groups.length, totalBooks }
-  seriesCache.set(cacheKey, { at: Date.now(), data })
+  // 只缓成功/非空：全空多半是 Ting Reader 抖动，不锁 30 分钟
+  if (groups.length || orphans.length) setAudiobookCache(seriesCache, cacheKey, { at: Date.now(), data })
   return data
+  })().finally(() => { seriesInflight.delete(cacheKey) })
+  seriesInflight.set(cacheKey, task)
+  return task
 }
 
 // ---------------- gateway 章节缓存 ----------------

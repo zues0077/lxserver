@@ -6085,13 +6085,14 @@ async function resolveSongUrl(song, quality, isSilent = false, isRetry = false, 
             error.message.includes('not supported')
         );
 
-        // 解析降级/换源优先级
+        // 解析降级/换源优先级；有声书禁用跨平台换源（章节名「第X集」会匹配到别的书）
         const order = (settings.playbackErrorPriority || 'platform,quality,next').split(',');
+        const isAbChapter = currentPlayingScope === 'audiobook' || !!(song && song._abProgress);
         const steps = [];
         for (const key of order) {
             if (key === 'quality' && settings.enableAutoDegradeQuality !== false) {
                 steps.push('degrade');
-            } else if (key === 'platform' && settings.enableAutoSwitchSource !== false) {
+            } else if (key === 'platform' && settings.enableAutoSwitchSource !== false && !isAbChapter) {
                 steps.push('switch_platform');
             }
         }
@@ -8483,11 +8484,12 @@ async function playSong(song, index, forceQuality = null, noPlay = false, isRetr
 
     if (!isRetry) {
         const order = (settings.playbackErrorPriority || 'platform,quality,next').split(',');
+        const isAbChapter = currentPlayingScope === 'audiobook' || !!(song && song._abProgress);
         const steps = [];
         for (const key of order) {
             if (key === 'quality' && settings.enableAutoDegradeQuality !== false) {
                 steps.push('degrade');
-            } else if (key === 'platform' && settings.enableAutoSwitchSource !== false) {
+            } else if (key === 'platform' && settings.enableAutoSwitchSource !== false && !isAbChapter) {
                 steps.push('switch_platform');
             } else if (key === 'next' && settings.enableAutoSkipOnError !== false) {
                 steps.push('skip_next');
@@ -8679,7 +8681,7 @@ async function playSong(song, index, forceQuality = null, noPlay = false, isRetr
             // 「当前正在听试听」属于必须知情的状态；按歌 15 秒去重，预读阶段不弹
             if (!RecoveryToast.isActive() && notifyPreviewIssue(song, 'active')) {
                 const sec = Number(urlResult.previewDurationSec) > 0 ? `，仅约 ${Math.round(urlResult.previewDurationSec)} 秒` : '';
-                showToast('info', `《${song.name}》当前为试听片段${sec}，不是完整版`, 4000);
+                showToast('info', `《${String(song.name || '').slice(0, 20)}${String(song.name || '').length > 20 ? '…' : ''}》当前为试听片段${sec}，不是完整版`, 4000);
             }
         } else if (urlResult.sourceType !== 'normal') {
             // 非在线解析（如命中本地/服务器缓存），WebSocket 进度不会触发，需手动显示

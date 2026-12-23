@@ -84,8 +84,11 @@ export async function detailQQ(bookId: string, page = 1): Promise<AudiobookDetai
     const s = it.songInfo || {}
     const pay = s.pay || {}
     const file = s.file || {}
+    const priceTrack = Number(pay.price_track) || 0
+    const sizeTry = Number(file.size_try) || 0
+    const timeFree = Number(file.time_free) || 0
     // price_track>0 或存在试听段 size_try>0 即会员/单购受限；free 仅指 price=0 且非试听
-    const needPay = Number(pay.price_track) > 0 || Number(file.size_try) > 0
+    const needPay = priceTrack > 0 || sizeTry > 0
     return {
       id: String(s.id || s.mid || i),
       title: String(s.name || `第${i + 1}集`),
@@ -101,10 +104,13 @@ export async function detailQQ(bookId: string, page = 1): Promise<AudiobookDetai
         albumName: String(s.album?.name || s.album?.title || ''),
         interval: Number(s.interval) || 0,
         _qqAudiobookAlbumId: albumID,
+        _qqPriceTrack: priceTrack,
+        _qqSizeTry: sizeTry,
+        _qqTimeFree: timeFree,
       },
       needPay,
       permission: needPay ? 'vip' : 'free',
-      payLabel: 'QQ 绿钻 / 有声书会员',
+      payLabel: 'QQ 听书会员 / 绿钻',
     }
   })
   const firstSong = (data.songList || [])[0]?.songInfo || {}

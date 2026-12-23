@@ -47,11 +47,12 @@ test('账号显隐：能力位只回布尔且 /sources 暴露 capabilities', () 
   assert.ok(htmlSrc.includes('id="ab-account-locked"'), '缺账号页入口按钮')
 })
 
-test('统一权限提示：free/vip/unavailable 三态与平台文案', () => {
-  assert.ok(indexSrc.includes("permission?: 'free' | 'vip' | 'unavailable'"), '缺统一权限类型')
+test('统一权限提示：free/vip/preview/unavailable 四态与平台文案', () => {
+  assert.ok(indexSrc.includes("permission?: 'free' | 'vip' | 'preview' | 'unavailable'"), '缺统一权限类型')
   assert.ok(indexSrc.includes("payLabel: '酷我听书 VIP'") && indexSrc.includes("payLabel: '网易云黑胶 VIP'"), 'kw/wy 未带会员文案')
-  assert.ok(qqSrc.includes("payLabel: 'QQ 绿钻 / 有声书会员'"), 'qq 未带会员文案')
+  assert.ok(qqSrc.includes("payLabel: 'QQ 听书会员 / 绿钻'"), 'qq 未带会员文案')
   assert.ok(mgrSrc.includes('function chapterPermission('), '前端未统一权限判定')
+  assert.ok(mgrSrc.includes("c.permission === 'preview'"), '前端未识别 preview 试听态')
   assert.ok(mgrSrc.includes('function payNotice('), '前端缺会员提示')
   assert.ok(mgrSrc.includes('该章节暂不可用，请试试其他有声书源'), 'unavailable 未与 vip 区分')
 })
