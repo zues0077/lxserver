@@ -10,9 +10,11 @@
  *   - QQ：从 M-Encoding:m1 请求体解出 module/method 后改投明文通道
  *     POST https://t.y.qq.com/cgi-bin/musicu.fcg，music.recommend.SearchClassHubSrv.GetClassDetail
  *     → Shelfs[]/v_card[]，type=400,jumptype=10025 为有声书专辑
- *   - 网易云：/api/voice/category/tag/navigation?fromRN=1 与分类书单接口需真机头
- *     x-music-u（=cookie MUSIC_U）/ x-deviceid / x-appver；从平台账号 wy Cookie 提取，
- *     无账号时降级不显示，不写日志、不缓存凭据。
+ *   - 网易云：/api/voice/category/tag/navigation?fromRN=1 与分类书单接口；
+ *     分类树唯一必需头是 x-music-u（=cookie MUSIC_U），书单匿名可用。
+ *     从平台账号 wy Cookie 提取，无账号时降级不显示，不写日志、不缓存凭据。
+ *     注意：本接口是平板 RN 分类接口，与「网易云自动听歌/刷等级」是两套链路——
+ *     听歌 weblog 上报另需 UA/os=osx + 13 字段设备指纹（见 neteaseListening.ts），不可混用。
  */
 import type { Audiobook } from './index'
 // musicAccount 在 server 运行时由全局注入，动态 require 避免 ESM 初始化顺序问题
