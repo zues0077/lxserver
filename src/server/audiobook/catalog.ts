@@ -24,7 +24,6 @@ const KW_API = 'https://www.kuwo.cn'
 const MG_API = 'https://app.c.nf.migu.cn'
 const QQ_API = 'https://t.y.qq.com/cgi-bin/musicu.fcg'
 const WY_API = 'https://interface3.music.163.com'
-const WY_APPVER = '9.6.48'
 const MG_PAGE_ID = '6a4b387ffda9f1204bf8e1fb'
 const QQ_COMM = {
   cv: 4747474, ct: 24, format: 'json', inCharset: 'utf-8', outCharset: 'utf-8',
@@ -219,20 +218,13 @@ export async function qqShelf(classId = '218'): Promise<CatalogShelf[]> {
 }
 
 // ---------------- 网易云 ----------------
-// 平板 9.6.48 登录态实测：x-music-u == cookie MUSIC_U，x-deviceid == cookie deviceId。
-// 无 wy 账号时返回空节点，/catalog 不展示网易云入口；凭据只用于本次请求头，不入缓存/日志。
+// 实测（网易云分类头集实测结论.md）：分类树接口唯一必需头是 x-music-u（=cookie MUSIC_U），
+// 完整 Cookie / UA / x-deviceid / x-appver 均为多余；无 wy 账号时降级不显示，凭据不入缓存/日志。
 function wyHeaders(): Record<string, string> | null {
   const cookie = musicAccount.getCookie('wy') || ''
   const musicU = /(?:^|;\s*)MUSIC_U=([^;]+)/.exec(cookie)?.[1]
   if (!musicU) return null
-  const deviceId = /(?:^|;\s*)deviceId=([^;]+)/.exec(cookie)?.[1] || ''
-  return {
-    'User-Agent': 'Mozilla/5.0 (Linux; Android 9) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36',
-    'x-music-u': decodeURIComponent(musicU),
-    'x-deviceid': decodeURIComponent(deviceId),
-    'x-appver': WY_APPVER,
-    Cookie: cookie,
-  }
+  return { 'x-music-u': decodeURIComponent(musicU) }
 }
 
 export async function wyCatalog(): Promise<CatalogNode[]> {
