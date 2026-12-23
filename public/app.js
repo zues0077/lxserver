@@ -5709,7 +5709,7 @@ class App {
             const itemBadge = (it) => {
                 const h = it.health;
                 const v = it.lastVerify || {};
-                if (h === 'expired') return { cls: 'bad', text: '已失效' };
+                if (h === 'expired') return { cls: 'bad', text: it.healthText || '已失效' };
                 if (h === 'stale') return { cls: '', text: '待复查' };
                 if (h === 'unchecked') return { cls: '', text: '未校验' };
                 if (h === 'structural') return { cls: '', text: it.healthText || '待确认' };
@@ -6297,7 +6297,7 @@ class App {
 
     /** 补领阈值的人话：0 表示不限（不看剩余，每轮都补） */
     _kgliteRemainText(h) {
-        const n = typeof h === 'number' ? h : 24;
+        const n = typeof h === 'number' ? h : 0;
         return n <= 0 ? '每轮都补' : `剩余 <${n}h 才补`;
     }
 
@@ -6385,7 +6385,7 @@ class App {
      * （不占常驻高度，也不用管 5 个号把卡片撑长）。
      * 昨天没有这个号的记录、但今天有 → 退一步显示「今日」，免得当天刚领完什么都看不到。
      */
-    renderKugouLiteClaimGains(report) {
+    renderKugouLiteClaimGains(report, accounts) {
         const byId = (day) => {
             const m = {};
             ((day && day.accounts) || []).forEach(a => {
@@ -6403,6 +6403,20 @@ class App {
             if (h >= 24 && h % 24 === 0) return `${h / 24} 天`;
             return `${h} 小时`;
         };
+        const uptimeText = (n) => {
+            const h = Math.round((Number(n) || 0) * 10) / 10;
+            if (h >= 24) return `${Math.round((h / 24) * 10) / 10} 天`;
+            return `${h} 小时`;
+        };
+        // 账号当前剩余时长（来自 loadKugouLiteVip 的 accounts），用来解释「为什么今天没补」
+        const remainMap = {};
+        (accounts || []).forEach(a => {
+            if (a && a.id && typeof a.remainHours === 'number' && a.ok !== false) remainMap[a.id] = a.remainHours;
+        });
+        const minRemain = (() => {
+            const n = Number(this._kgliteAuto && this._kgliteAuto.minRemainHours);
+            return Number.isFinite(n) && this._kgliteAuto ? n : 0;
+        })();
 
         document.querySelectorAll('.music-acc-acct').forEach(row => {
             if (!row.dataset) return;
@@ -6410,15 +6424,32 @@ class App {
             const yHit = id ? yMap[id] : null;
             const tHit = id ? tMap[id] : null;
             const hit = (yHit && yHit.gainedHours > 0) ? yHit : ((tHit && tHit.gainedHours > 0) ? tHit : null);
-            if (!hit) {
+            if (hit) {
+                const isToday = hit === tHit;
+                const date = String(((isToday ? t : y) || {}).date || '').slice(5);
+                row.dataset.gainTip = `${isToday ? '今日已新增' : '昨日新增'} ${hoursText(hit.gainedHours)}`
+                    + (date ? ` · ${date}` : '')
+                    + (hit.rounds > 1 ? ` · ${hit.rounds} 轮` : '');
+                return;
+            }
+            // 新增为 0 时也别把气泡删掉：用户悬停时要能看出「任务正常、只是没到补领条件」，
+            // 而不是只剩「VIP 到期」原生 title、看起来像任务坏了（2026-12-23 需求）。
+            if (!tHit && !(id && remainMap[id] != null)) {
                 delete row.dataset.gainTip;
                 return;
             }
-            const isToday = hit === tHit;
-            const date = String(((isToday ? t : y) || {}).date || '').slice(5);
-            row.dataset.gainTip = `${isToday ? '今日已新增' : '昨日新增'} ${hoursText(hit.gainedHours)}`
-                + (date ? ` · ${date}` : '')
-                + (hit.rounds > 1 ? ` · ${hit.rounds} 轮` : '');
+            const parts = ['今日未补领'];
+            const remain = id ? remainMap[id] : undefined;
+            if (typeof remain === 'number') parts.push(`剩余 ${uptimeText(remain)}`);
+            if (minRemain > 0) {
+                parts.push(`阈值 ${minRemain} 小时`);
+                if (typeof remain === 'number' && remain >= minRemain) parts.push('未到补领条件');
+            } else {
+                parts.push('每轮都补');
+            }
+            if (tHit && tHit.rounds > 0) parts.push(`已跑 ${tHit.rounds} 轮`);
+            if (tHit && tHit.adExhausted) parts.push('今日额度已用光');
+            row.dataset.gainTip = parts.join(' · ');
         });
 
         const yList = (y && y.accounts || []).filter(a => a && a.gainedHours > 0);
@@ -6515,7 +6546,7 @@ class App {
             const gapMaxEl = document.getElementById('kglite-gap-max');
             if (gapMaxEl) gapMaxEl.value = typeof d.gapMaxSeconds === 'number' ? d.gapMaxSeconds : 600;
             const minEl = document.getElementById('kglite-min-remain');
-            if (minEl) minEl.value = typeof d.minRemainHours === 'number' ? d.minRemainHours : 24;
+            if (minEl) minEl.value = typeof d.minRemainHours === 'number' ? d.minRemainHours : 0;
             const roundsEl = document.getElementById('kglite-rounds');
             if (roundsEl) roundsEl.value = typeof d.rounds === 'number' ? d.rounds : 3;
             // 登录态续期：开关 + 天数区间 + 每个账号的下次时间
@@ -6567,7 +6598,7 @@ class App {
             const res = await this.request('/api/music/accounts/kglite/vip');
             const d = res?.data || {};
             fillSettings(d);
-            this.renderKugouLiteClaimGains(d.claimReport);
+            this.renderKugouLiteClaimGains(d.claimReport, d.accounts);
 
             // 后台还在跑「全部领取」：刷新页面/切回来也能接着看结果，不用重新点
             if (d.claimAll && d.claimAll.running && !this._kgliteClaimPolling) {

@@ -8331,6 +8331,8 @@ async function runRecoveryFlow(error, savedResumeTime, state = currentRecoverySt
                 state.triedApiSourcesByPlatform[matchedSong.source] = [];
             }
             state.currentApiSourceName = '';
+            // 换平台时一并清掉上一平台的 sourceId：换平台后播放上报不能沿用上一平台的 account:* 值
+            state.currentApiSourceId = '';
             state.samePlatformExhausted = false; // 新平台重置源耗尽状态
             const bestNextQuality = window.QualityManager.getBestQuality(matchedSong, settings.preferredQuality || 'flac');
             state.currentQuality = bestNextQuality;
@@ -8504,6 +8506,9 @@ async function playSong(song, index, forceQuality = null, noPlay = false, isRetr
             triedPlatforms: [song.source],
             triedApiSourcesByPlatform: { [song.source]: [] },
             currentApiSourceName: '',
+            // 取链返回的 sourceId（如 account:wy / extra:soda / local-cache）。新建时必须有初值，
+            // 否则播放上报读脏值或被后续赋值漏掉这一首
+            currentApiSourceId: '',
             samePlatformExhausted: false,
             failureStage: 'resolve',
             stageAdjusted: false,

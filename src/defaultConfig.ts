@@ -100,7 +100,7 @@ const config: LX.Config = {
   // （固定间隔会形成等差时间序列，比人工操作更像脚本）
   'musicAccount.kglite.gapMinSeconds': 60,
   'musicAccount.kglite.gapMaxSeconds': 600,
-  'musicAccount.kglite.minRemainHours': 24, // 剩余会员低于这么多小时才补领；够用就跳过（避免把额度攒到几个月后）
+  'musicAccount.kglite.minRemainHours': 0, // 剩余会员低于这么多小时才补领；0=不限，每轮都补（默认不跳过 —— 2026-12-23 用户要求）
   // 登录态静默续期：概念版 App token 约 60 天过期，过期后只能重新扫码/收短信。
   // 每账号在 [最短, 最长] 天里随机续一次，账号之间按账号数自动错开（不是固定星期几）。
   'musicAccount.kglite.tokenRefresh': true,
@@ -127,6 +127,17 @@ const config: LX.Config = {
   // 单账号差异化覆盖：按账号 id 索引，子项 { listeningEnabled?: boolean, benefitsEnabled?: boolean, dailyTarget?: number }
   // 未设置的账号走全局默认；用于主号/小号进度不同时分别停任务或设不同首数
   'musicAccount.netease.accountOverrides': {},
+
+  // 播放层听歌时长上报：用户正常听歌时，播放器累计真实已播秒数后回调上报，
+  // 服务端用网易云账号发 weblog（startplay + play），让平台把「用户确实听了这首歌」记进账号记录。
+  // 只对「账号取链」成功的播放生效（sourceId === account:<source>）；退回自定义音源不报。
+  // 独立账本 + 独立限流，不占自动听歌任务的每日首数配额。
+  'musicAccount.playbackReport.enabled': true, // 总开关（默认开；用户 2026-12-23 拍板）
+  'musicAccount.playbackReport.sources': { wy: true }, // 分平台开关（一期只开 wy）
+  'musicAccount.playbackReport.minSeconds': 30, // 至少播满多少秒才上报（前端也读这个值）
+  'musicAccount.playbackReport.minIntervalSeconds': 3, // 同账号两次上报最小间隔（秒）
+  'musicAccount.playbackReport.sameSongCooldownMinutes': 30, // 同账号同歌冷却（分钟）
+  'musicAccount.playbackReport.dailyLimit': 200, // 单账号每日上报上限（次）
 
   // 访问路径配置
   'admin.path': '/admin', // 后台管理路径

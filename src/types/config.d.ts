@@ -322,9 +322,23 @@ declare namespace LX {
     'musicAccount.kglite.gapMaxSeconds'?: number
 
     /**
-     * 酷狗概念版：剩余 VIP 低于这个小时数才自动补领（避免把额度攒到几年后）
+     * 酷狗概念版：剩余 VIP 低于这个小时数才自动补领。
+     * 0 = 不限（默认，每轮都补；不再「剩余够多就跳过」）
      */
     'musicAccount.kglite.minRemainHours'?: number
+
+    /** 播放层听歌时长上报（一期 wy）：总开关，默认开 */
+    'musicAccount.playbackReport.enabled'?: boolean
+    /** 分平台开关：{ wy: true }，一期只开 wy */
+    'musicAccount.playbackReport.sources'?: Record<string, boolean>
+    /** 至少播满多少秒才上报（前端阈值也读这个值） */
+    'musicAccount.playbackReport.minSeconds'?: number
+    /** 同账号两次上报最小间隔（秒） */
+    'musicAccount.playbackReport.minIntervalSeconds'?: number
+    /** 同账号同歌冷却（分钟） */
+    'musicAccount.playbackReport.sameSongCooldownMinutes'?: number
+    /** 单账号每日上报上限（次） */
+    'musicAccount.playbackReport.dailyLimit'?: number
 
     /**
      * 酷狗概念版：是否开启登录态静默续期。

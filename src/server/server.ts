@@ -8610,7 +8610,10 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           'user.enablePublicNonAdminAccess': global.lx.config['user.enablePublicNonAdminAccess'] || false,
           'user.enablePublicNonAdminLocalMusic': global.lx.config['user.enablePublicNonAdminLocalMusic'] || false,
           'user.enablePublicNonAdminBrowserDownload': global.lx.config['user.enablePublicNonAdminBrowserDownload'] ?? true,
-          'user.enablePublicNonAdminServerCache': global.lx.config['user.enablePublicNonAdminServerCache'] ?? false
+          'user.enablePublicNonAdminServerCache': global.lx.config['user.enablePublicNonAdminServerCache'] ?? false,
+          // 播放层听歌时长上报：播放器读这两个值决定要不要计时/上报（阈值不硬编码在页面里）
+          'playbackReport.enabled': global.lx.config['musicAccount.playbackReport.enabled'] !== false,
+          'playbackReport.minSeconds': musicAccount.getPlaybackReportConfig().minSeconds
         }))
         return
       }
@@ -12666,6 +12669,37 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         return
       }
 
+      // 播放层听歌时长上报：播放器按真实已播秒数回调；服务端只认「账号取链」的播放
+      if (pathname === '/api/music/playback/report' && req.method === 'POST') {
+        const username = verifyUserAuth(req)
+        if (!username) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        void readBody(req).then(async body => {
+          try {
+            const parsed = body ? JSON.parse(body) : {}
+            const result = await musicAccount.reportPlayback({ ...parsed, username })
+            res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+            res.end(JSON.stringify({
+              success: true,
+              data: {
+                accepted: result.accepted,
+                reported: result.reported,
+                seconds: result.seconds,
+                deduped: result.deduped,
+                reason: result.reason,
+              },
+            }))
+          } catch (err: any) {
+            res.writeHead(400, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ success: false, error: err?.message || String(err) }))
+          }
+        })
+        return
+      }
+
       // [新增] 排行榜 - 获取榜单列表 API
       if (pathname === '/api/music/leaderboard/boards' && req.method === 'GET') {
         const source = urlObj.searchParams.get('source') || 'kg'
@@ -13424,8 +13458,14 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             'musicAccount.kglite.startHour': global.lx.config['musicAccount.kglite.startHour'] ?? 6,
             'musicAccount.kglite.gapMinSeconds': musicAccount.getKugouLiteAutoClaimConfig().gapMinSeconds,
             'musicAccount.kglite.gapMaxSeconds': musicAccount.getKugouLiteAutoClaimConfig().gapMaxSeconds,
-            'musicAccount.kglite.minRemainHours': global.lx.config['musicAccount.kglite.minRemainHours'] ?? 24,
+            'musicAccount.kglite.minRemainHours': global.lx.config['musicAccount.kglite.minRemainHours'] ?? 0,
             'musicAccount.kglite.rounds': global.lx.config['musicAccount.kglite.rounds'] ?? 3,
+            // 播放层听歌时长上报（一期 wy）
+            'musicAccount.playbackReport.enabled': global.lx.config['musicAccount.playbackReport.enabled'] !== false,
+            'musicAccount.playbackReport.minSeconds': musicAccount.getPlaybackReportConfig().minSeconds,
+            'musicAccount.playbackReport.minIntervalSeconds': musicAccount.getPlaybackReportConfig().minIntervalSeconds,
+            'musicAccount.playbackReport.sameSongCooldownMinutes': musicAccount.getPlaybackReportConfig().sameSongCooldownMinutes,
+            'musicAccount.playbackReport.dailyLimit': musicAccount.getPlaybackReportConfig().dailyLimit,
             // 登录态续期：每账号 6~8 天随机一次，账号之间自动错开
             'musicAccount.kglite.tokenRefresh': musicAccount.getKugouLiteTokenRefreshConfig().enabled,
             'musicAccount.kglite.tokenRefreshMinDays': musicAccount.getKugouLiteTokenRefreshConfig().minDays,
@@ -13764,7 +13804,27 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               }
               if (newConfig['musicAccount.kglite.minRemainHours'] !== undefined) {
                 const m = Number(newConfig['musicAccount.kglite.minRemainHours'])
-                global.lx.config['musicAccount.kglite.minRemainHours'] = Number.isFinite(m) ? Math.min(720, Math.max(0, Math.floor(m))) : 24
+                global.lx.config['musicAccount.kglite.minRemainHours'] = Number.isFinite(m) ? Math.min(720, Math.max(0, Math.floor(m))) : 0
+              }
+              // 播放层听歌时长上报（一期 wy）：总开关 + 四个限流阈值
+              if (newConfig['musicAccount.playbackReport.enabled'] !== undefined) {
+                global.lx.config['musicAccount.playbackReport.enabled'] = !!newConfig['musicAccount.playbackReport.enabled']
+              }
+              if (newConfig['musicAccount.playbackReport.minSeconds'] !== undefined) {
+                const m = Number(newConfig['musicAccount.playbackReport.minSeconds'])
+                if (Number.isFinite(m)) global.lx.config['musicAccount.playbackReport.minSeconds'] = Math.min(600, Math.max(5, Math.floor(m)))
+              }
+              if (newConfig['musicAccount.playbackReport.minIntervalSeconds'] !== undefined) {
+                const m = Number(newConfig['musicAccount.playbackReport.minIntervalSeconds'])
+                if (Number.isFinite(m)) global.lx.config['musicAccount.playbackReport.minIntervalSeconds'] = Math.min(600, Math.max(0, Math.floor(m)))
+              }
+              if (newConfig['musicAccount.playbackReport.sameSongCooldownMinutes'] !== undefined) {
+                const m = Number(newConfig['musicAccount.playbackReport.sameSongCooldownMinutes'])
+                if (Number.isFinite(m)) global.lx.config['musicAccount.playbackReport.sameSongCooldownMinutes'] = Math.min(1440, Math.max(0, Math.floor(m)))
+              }
+              if (newConfig['musicAccount.playbackReport.dailyLimit'] !== undefined) {
+                const m = Number(newConfig['musicAccount.playbackReport.dailyLimit'])
+                if (Number.isFinite(m)) global.lx.config['musicAccount.playbackReport.dailyLimit'] = Math.min(5000, Math.max(1, Math.floor(m)))
               }
               if (kgliteScheduleDirty) musicAccount.rescheduleKugouLiteVipAutoClaim()
 
@@ -14338,6 +14398,9 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             // 数据来自各自账本文件，不发任何外部请求；无记录时对应字段为 null。
             neteaseListeningReport: musicAccount.getNeteaseListeningReport(),
             neteaseBenefitsReport: musicAccount.getNeteaseBenefitsReport(),
+            // 播放层听歌时长上报（一期 wy）：面板回填 + 当天计数
+            playbackReport: musicAccount.getPlaybackReportConfig(),
+            playbackReportSummary: musicAccount.getPlaybackReportSummary(),
           },
         }))
         return
@@ -14653,6 +14716,13 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             if (typeof patch.kgliteMinRemainHours === 'number' && Number.isFinite(patch.kgliteMinRemainHours)) {
               global.lx.config['musicAccount.kglite.minRemainHours'] = Math.min(720, Math.max(0, Math.floor(patch.kgliteMinRemainHours)))
             }
+            // 播放层听歌时长上报（一期 wy）：总开关 + 阈值
+            if (typeof patch.playbackReportEnabled === 'boolean') {
+              global.lx.config['musicAccount.playbackReport.enabled'] = patch.playbackReportEnabled
+            }
+            if (typeof patch.playbackReportMinSeconds === 'number' && Number.isFinite(patch.playbackReportMinSeconds)) {
+              global.lx.config['musicAccount.playbackReport.minSeconds'] = Math.min(600, Math.max(5, Math.floor(patch.playbackReportMinSeconds)))
+            }
             if (typeof patch.kgliteRounds === 'number' && Number.isFinite(patch.kgliteRounds)) {
               global.lx.config['musicAccount.kglite.rounds'] = Math.min(24, Math.max(1, Math.floor(patch.kgliteRounds)))
               kgliteDirty = true
@@ -14762,7 +14832,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               kgliteStartHour: global.lx.config['musicAccount.kglite.startHour'] ?? 6,
               kgliteGapMinSeconds: kgliteCfg.gapMinSeconds,
               kgliteGapMaxSeconds: kgliteCfg.gapMaxSeconds,
-              kgliteMinRemainHours: global.lx.config['musicAccount.kglite.minRemainHours'] ?? 24,
+              kgliteMinRemainHours: global.lx.config['musicAccount.kglite.minRemainHours'] ?? 0,
               kgliteRounds: global.lx.config['musicAccount.kglite.rounds'] ?? 3,
               kgliteTokenRefresh: musicAccount.getKugouLiteTokenRefreshConfig().enabled,
               kgliteTokenRefreshMinDays: musicAccount.getKugouLiteTokenRefreshConfig().minDays,
@@ -14772,6 +14842,8 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               neteaseBenefitsGapMin: neteaseBenefitsCfg.gapMinSeconds,
               neteaseBenefitsGapMax: neteaseBenefitsCfg.gapMaxSeconds,
               neteaseListening: neteaseListeningCfg,
+              playbackReportEnabled: global.lx.config['musicAccount.playbackReport.enabled'] !== false,
+              playbackReportMinSeconds: musicAccount.getPlaybackReportConfig().minSeconds,
               autoSwitch: global.lx.config['musicAccount.autoSwitch'] || {},
               healthCheck: musicAccount.getHealthCheckState(),
             } }))

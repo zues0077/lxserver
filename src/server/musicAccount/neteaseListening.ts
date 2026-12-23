@@ -346,7 +346,7 @@ async function eapiPost(apiPath: string, data: any, cookieRaw: string): Promise<
 }
 
 /** weblog 双事件：startplay → 最近播放；play → 周榜/等级 */
-async function reportWeblog(songId: string, sourceId: string, seconds: number, cookie: string): Promise<{ startplay: Resp; play: Resp }> {
+export async function reportWeblog(songId: string, sourceId: string, seconds: number, cookie: string): Promise<{ startplay: Resp; play: Resp }> {
   const startplay = {
     logs: JSON.stringify([{ action: 'startplay', json: { id: songId, type: 'song', mainsite: '1', mainsiteWeb: '1', content: `id=${sourceId}` } }]),
   }
@@ -360,6 +360,25 @@ async function reportWeblog(songId: string, sourceId: string, seconds: number, c
   await sleep(300)
   const r2 = await eapiPost(WEBLOG_SIGN_PATH, play, cookie)
   return { startplay: r1, play: r2 }
+}
+
+/**
+ * 播放层听歌时长上报：对外的单曲上报入口。
+ *
+ * 与自动听歌任务（runAccountListening）共用同一条 weblog 通道（startplay + play），
+ * 但由「用户正常播放」触发、走独立账本与独立限流，不占自动听歌的每日首数配额。
+ * 先补设备指纹字段再发，否则扫码/F12 Cookie 计数不稳定（设备字段补齐是已实测的必要条件）。
+ */
+export async function reportNeteasePlay(
+  cookieRaw: string,
+  songId: string,
+  playlistId: string,
+  seconds: number,
+): Promise<{ ok: boolean; startCode?: number; playCode?: number }> {
+  const cookie = ensureCookieIdentity(cookieRaw)
+  const report = await reportWeblog(songId, playlistId, seconds, cookie)
+  const ok = report.play?.code === 200 && report.startplay?.code === 200
+  return { ok, startCode: report.startplay?.code, playCode: report.play?.code }
 }
 
 /** 从歌单取歌曲 id（weapi /weapi/playlist/detail）

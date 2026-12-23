@@ -1,0 +1,280 @@
+/**
+ * 播放层听歌时长上报（listen_report.js）
+ *
+ * 目标：用户正常听歌时，把「真的听了多久」如实报给服务端，由服务端用平台账号的
+ * Cookie 去告诉平台（一期只支持网易云 wy）。这样播放器里听过的歌也会像官方 App 一样
+ * 进入账号的播放记录。
+ *
+ * 几条硬规则（与服务端 playbackReport.ts 的口径对齐）：
+ *   1. 只上报「账号取链成功」的播放：/api/music/url 返回的 sourceId === 'account:<source>'。
+ *      extra:（汽水/B站服务端通道）、local-cache、preview 等一律不报。
+ *   2. 计时用墙钟（performance.now），只在真正在播放时累加；
+ *      上传的秒数再与 audio 实际进度取小，避免拖动进度条把时长「刷」上去。
+ *   3. 阈值（最短多少秒才算一次有效收听）由服务端 /api/music/config 下发，页面不写死。
+ *   4. 次数去重由服务端负责（同账号同歌冷却 / 每日上限 / 最小间隔），前端不做 localStorage 账本。
+ *   5. 上报时机：达到阈值后不立刻发，而是在暂停 / 播完 / 切歌 / 页面隐藏时把累计秒数发一次，
+ *      否则一首 4 分钟的歌只会记 30 秒。
+ *
+ * 注意：app.js 里的 currentRecoveryState / audio / currentSourceType 是脚本级 let，
+ * 不挂在 window 上，只能用裸标识符 + typeof 判空访问（它们与本文件共享同一全局词法环境）。
+ */
+(function () {
+    'use strict';
+
+    var REPORT_PATH = '/api/music/playback/report';
+    var MIN_SECONDS_FALLBACK = 30; // 服务端配置读不到时的保守兜底；读不到配置时本文件不发任何请求
+    var MAX_SECONDS_PER_REPORT = 600; // 与草稿口径一致：单次上报最多 600 秒
+
+    var cfg = { enabled: false, minSeconds: MIN_SECONDS_FALLBACK, loaded: false };
+    var session = null; // 当前这一「播放实例」的累计状态
+    var sessionDisabled = false; // 服务端明确回绝（开关关/无权限/无账号）后，本页不再发
+
+    function nowMs() {
+        return (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    }
+
+    function todayKey() {
+        var d = new Date();
+        return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    }
+
+    function readAudio() {
+        try {
+            if (typeof audio !== 'undefined' && audio) return audio;
+        } catch (e) { /* 忽略 */ }
+        return null;
+    }
+
+    function readRecoveryState() {
+        try {
+            if (typeof currentRecoveryState !== 'undefined' && currentRecoveryState) return currentRecoveryState;
+        } catch (e) { /* 忽略 */ }
+        return null;
+    }
+
+    function readSourceType() {
+        try {
+            if (typeof currentSourceType !== 'undefined') return String(currentSourceType || '');
+        } catch (e) { /* 忽略 */ }
+        return '';
+    }
+
+    function isXiaoAiRouting() {
+        try {
+            if (typeof isRoutingToXiaoAi === 'function' && isRoutingToXiaoAi()) return true;
+        } catch (e) { /* 忽略 */ }
+        return false;
+    }
+
+    /** 从当前播放上下文里抽出一次性的快照（歌 / 平台 / 取链来源 / 时长） */
+    function snapshotContext() {
+        var song = (typeof window !== 'undefined' && window.currentPlayingSong) || null;
+        var rs = readRecoveryState();
+        var source = '';
+        if (song && song.source) source = String(song.source);
+        if (!source) {
+            try {
+                if (typeof currentRecoveryState !== 'undefined' && currentRecoveryState && currentRecoveryState.currentSong && currentRecoveryState.currentSong.source) {
+                    source = String(currentRecoveryState.currentSong.source);
+                }
+            } catch (e) { /* 忽略 */ }
+        }
+        var sourceId = rs && rs.currentApiSourceId ? String(rs.currentApiSourceId) : '';
+        // 网易云的曲目 id 取数字部分：songmid / songId / meta.songmid 都可能是候选
+        var rawId = '';
+        if (song) {
+            rawId = song.songmid || song.songId || (song.meta && (song.meta.songmid || song.meta.songId)) || '';
+        }
+        var songId = String(rawId || '').replace(/^wy_/, '').trim();
+        if (source === 'wy' && !/^\d+$/.test(songId)) songId = '';
+        var a = readAudio();
+        var durationSec = 0;
+        if (a && Number.isFinite(a.duration) && a.duration > 0) durationSec = a.duration;
+        else if (song && Number(song.interval)) durationSec = Number(song.interval);
+        return {
+            source: source,
+            sourceId: sourceId,
+            songId: songId,
+            durationSec: durationSec,
+            sourceType: readSourceType(),
+        };
+    }
+
+    /** 是否够格上报：必须是账号取链 + 普通播放（不是试听/缓存/投送）+ wy 数字 id */
+    function isEligible(snap) {
+        if (!cfg.enabled) return false;
+        if (sessionDisabled) return false;
+        if (!snap || snap.source !== 'wy') return false;
+        if (!snap.sourceId || snap.sourceId !== 'account:' + snap.source) return false;
+        if (!snap.songId) return false;
+        // 试听片段 / 本地回链（缓存）不算一次完整收听
+        if (snap.sourceType && snap.sourceType !== 'normal') return false;
+        if (isXiaoAiRouting()) return false;
+        return true;
+    }
+
+    function sessionKey(snap) {
+        return snap.source + '|' + snap.sourceId + '|' + snap.songId;
+    }
+
+    function newSession(snap) {
+        return {
+            key: sessionKey(snap),
+            snap: snap,
+            accMs: 0,
+            runningSince: 0,
+            maxTime: 0,
+            reported: false,
+            eligible: isEligible(snap),
+        };
+    }
+
+    function resumeClock() {
+        if (!session || session.runningSince) return;
+        session.runningSince = nowMs();
+    }
+
+    function pauseClock() {
+        if (!session || !session.runningSince) return;
+        var dt = nowMs() - session.runningSince;
+        if (dt > 0) session.accMs += dt;
+        session.runningSince = 0;
+    }
+
+    function currentSeconds() {
+        if (!session) return 0;
+        var totalMs = session.accMs + (session.runningSince ? Math.max(0, nowMs() - session.runningSince) : 0);
+        var wall = Math.floor(totalMs / 1000);
+        var cap = wall;
+        // 用 audio 实际进度做上界：拖动进度条不会让时长凭空变多
+        if (session.maxTime > 0) cap = Math.min(wall, Math.ceil(session.maxTime));
+        if (session.snap && session.snap.durationSec > 0) cap = Math.min(cap, Math.ceil(session.snap.durationSec));
+        return Math.max(0, Math.min(MAX_SECONDS_PER_REPORT, cap));
+    }
+
+    /** 发一次上报（fire-and-forget；不阻塞播放） */
+    function sendReport(snap, seconds) {
+        if (sessionDisabled) return;
+        var headers = { 'Content-Type': 'application/json' };
+        try {
+            var auth = (typeof getUserAuthHeaders === 'function') ? getUserAuthHeaders() : {};
+            // 只带 token 头：未登录（无 x-user-token）就不发，避免触发 401 弹「登录失效」
+            if (!auth || !auth['x-user-token']) return;
+            Object.assign(headers, auth);
+        } catch (e) {
+            return;
+        }
+        var body = JSON.stringify({
+            source: snap.source,
+            sourceId: snap.sourceId,
+            songId: snap.songId,
+            playedSeconds: seconds,
+            durationSec: snap.durationSec || 0,
+            playlistId: '0',
+            playId: snap.sourceId + '|' + snap.songId + '|' + todayKey(),
+        });
+        try {
+            fetch(REPORT_PATH, { method: 'POST', headers: headers, body: body, credentials: 'same-origin' })
+                .then(function (res) {
+                    return res.json().catch(function () { return null; });
+                })
+                .then(function (json) {
+                    var d = json && json.data;
+                    if (!d) return;
+                    // 明确被服务端回绝的几种情况：本页从此不再发，省得每次都白打一遍
+                    if (d.reason === 'switch_off' || d.reason === 'source_off' || d.reason === 'account_channel_off'
+                        || d.reason === 'not_allowed' || d.reason === 'no_account') {
+                        sessionDisabled = true;
+                    }
+                    if (d.reported) {
+                        console.log('[播放上报] 已上报：' + (snap.songId || '') + ' ' + d.seconds + 's');
+                    }
+                })
+                .catch(function () { /* 上报失败不影响播放 */ });
+        } catch (e) { /* 忽略 */ }
+    }
+
+    /** 收尾当前播放实例：够格且达到阈值就把累计秒数报上去（每个实例只报一次） */
+    function flush(reason) {
+        if (!session) return;
+        pauseClock();
+        if (!session.eligible || session.reported) return;
+        var sec = currentSeconds();
+        if (sec < cfg.minSeconds) return;
+        session.reported = true;
+        sendReport(session.snap, sec);
+    }
+
+    /** 一次「playing」= 新的一轮播放开始：上下文变了就收尾旧的、开新的 */
+    function onPlaying() {
+        var snap = snapshotContext();
+        var key = sessionKey(snap);
+        if (session && session.key !== key) {
+            flush('switch');
+            session = newSession(snap);
+        } else if (!session) {
+            session = newSession(snap);
+        } else {
+            // 同一首继续播（暂停后恢复）：刷新一次快照里的时长等字段
+            session.snap.durationSec = snap.durationSec || session.snap.durationSec;
+        }
+        resumeClock();
+    }
+
+    function onTimeUpdate() {
+        if (!session) return;
+        var a = readAudio();
+        if (a && Number.isFinite(a.currentTime) && a.currentTime > session.maxTime) {
+            session.maxTime = a.currentTime;
+        }
+    }
+
+    function onPauseOrEnd() {
+        flush('pause');
+    }
+
+    function bindAudioEvents() {
+        var a = readAudio();
+        if (!a || typeof a.addEventListener !== 'function') return;
+        a.addEventListener('playing', onPlaying);
+        a.addEventListener('timeupdate', onTimeUpdate);
+        a.addEventListener('pause', onPauseOrEnd);
+        a.addEventListener('waiting', function () { pauseClock(); });
+        a.addEventListener('stalled', function () { pauseClock(); });
+        a.addEventListener('ended', function () { flush('ended'); });
+        a.addEventListener('emptied', function () { flush('switch'); });
+    }
+
+    function loadConfig() {
+        return fetch('/api/music/config', { credentials: 'same-origin' })
+            .then(function (res) { return res.json(); })
+            .then(function (json) {
+                if (!json || typeof json !== 'object') return;
+                cfg.enabled = json['playbackReport.enabled'] === true;
+                var ms = Number(json['playbackReport.minSeconds']);
+                cfg.minSeconds = Number.isFinite(ms) && ms > 0 ? Math.floor(ms) : MIN_SECONDS_FALLBACK;
+                cfg.loaded = true;
+            })
+            .catch(function () { /* 配置读不到 → enabled 保持 false，本页不上报 */ });
+    }
+
+    // 切到后台/关页面时也要把当前这一次收尾（否则「边听边切走」的时长就丢了）
+    document.addEventListener('visibilitychange', function () {
+        if (document.visibilityState === 'hidden') flush('hidden');
+    });
+    window.addEventListener('pagehide', function () { flush('pagehide'); });
+
+    window.ListenReport = {
+        config: cfg,
+        refresh: loadConfig,
+        _flush: flush,
+        _session: function () { return session; },
+    };
+
+    loadConfig();
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', bindAudioEvents);
+    } else {
+        bindAudioEvents();
+    }
+})();

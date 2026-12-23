@@ -1507,8 +1507,8 @@ export function getKugouLiteAutoClaimConfig(): {
     startHour: num('musicAccount.kglite.startHour', 6, 0, 23),
     gapMinSeconds: gap.min,
     gapMaxSeconds: gap.max,
-    // 0 = 不限阈值：不管还剩多久，每轮都补（填 0 是合法值，别再钳成 1）
-    minRemainHours: num('musicAccount.kglite.minRemainHours', 24, 0, 24 * 30),
+    // 0 = 不限阈值：不管还剩多久，每轮都补（填 0 是合法值，别再钳成 1）。未配置时的默认值也是 0。
+    minRemainHours: num('musicAccount.kglite.minRemainHours', 0, 0, 24 * 30),
     // 每天跑几轮：每轮都领满当日额度，所以 1 轮就够；多留几轮只是防容器重启错过那一轮（默认 3）
     rounds: num('musicAccount.kglite.rounds', 3, 1, 24),
   }
@@ -2214,3 +2214,5 @@ export { buildExtensionZip } from './extensionZip'
 // ---- 网易云每日签到领奖（低风险权益维护） ----
 export { startNeteaseBenefits, rescheduleNeteaseBenefits, runNeteaseBenefits, getNeteaseBenefitsConfig, getNeteaseBenefitsReport } from './neteaseBenefits'
 export { startNeteaseListening, rescheduleNeteaseListening, runNeteaseListening, getNeteaseListeningConfig, getNeteaseListeningReport } from './neteaseListening'
+// ---- 播放层听歌时长上报（一期 wy）：用户正常播放时由前端回调上报 ----
+export { reportPlayback, getPlaybackReportConfig, getPlaybackReportSummary } from './playbackReport'
