@@ -6366,7 +6366,7 @@ async function fetchAccountCapabilities() {
     }
     try {
         const headers = Object.assign({}, getUserAuthHeaders());
-        const res = await fetch(`${API_BASE}/api/music/account-capabilities`, { headers });
+        const res = await fetch(`${API_BASE}/account-capabilities`, { headers });
         const json = await res.json();
         if (!json || !json.success) return accountCapsCache.data;
         const data = { enabled: !!json.data?.enabled, sources: json.data?.sources || {} };
@@ -6390,7 +6390,7 @@ const accountHintShown = new Set();
 async function checkAccountHealthHints() {
     try {
         const headers = Object.assign({}, getUserAuthHeaders());
-        const res = await fetch(`${API_BASE}/api/music/account-hints`, { headers });
+        const res = await fetch(`${API_BASE}/account-hints`, { headers });
         const json = await res.json();
         const hints = (json && json.data && json.data.hints) || [];
         for (const h of hints) {
