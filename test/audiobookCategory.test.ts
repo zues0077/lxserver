@@ -67,8 +67,8 @@ test('后端路由：categories 与 category-recommend 已注册', () => {
 
 test('前端对齐：分类 tab 与 DOM 容器、切换入口齐全', () => {
   assert.ok(htmlSrc.includes('id="ab-categories"'), '缺分类条 DOM')
-  assert.ok(mgrSrc.includes("const CATEGORY_TABS = ['', '有声小说', '评书', '儿童', '相声']"), '前端分类 tab 与后端常量不一致')
-  assert.ok(mgrSrc.includes("const label = c === '' ? '热门' : c"), '首个标签应显示「热门」（热门推荐，非四分类并集）')
+  assert.ok(mgrSrc.includes("const CATEGORY_TABS = ['', '有声小说', '评书', '儿童', '相声', '@catalog']"), '前端分类 tab 与后端常量不一致')
+  assert.ok(mgrSrc.includes("const label = c === '' ? '热门' : (c === '@catalog' ? '真实分类' : c)"), '首个标签应显示「热门」（热门推荐，非四分类并集）')
   assert.ok(!mgrSrc.slice(mgrSrc.indexOf('if (state.category) {'), mgrSrc.indexOf('// Ting Reader 单源视图')).includes('缓存秒显'), '分类切换不应做缓存秒显，否则切分类会闪旧内容')
   assert.ok(mgrSrc.includes('function renderCategories()'), '缺分类渲染')
   assert.ok(mgrSrc.includes('async function selectCategory('), '缺分类切换')

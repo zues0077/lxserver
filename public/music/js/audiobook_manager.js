@@ -76,6 +76,9 @@
         series: null,   // Ting Reader 合集数据 {groups, orphans}
         sourceLabels: null,      // 能力位：源 id -> {account, anonymous, member}（只布尔，不带凭据）
         lockedSources: [],       // 未设账号且必须登录的源：不进主下拉，在折叠区留入口
+        catalog: null,           // 真实分类树（/catalog）
+        catalogPlatform: '',     // 当前选中的平台 source
+        catalogNode: null,       // 当前选中的分类节点（或 null=平台下全部分类）
     }
 
     const $ = (id) => document.getElementById(id)
@@ -260,21 +263,107 @@
         await loadRecommend()
     }
 
-    // ---------------- 分类条（关键词分类，与后端 AUDIOBOOK_CATEGORIES 对齐）----------------
-    const CATEGORY_TABS = ['', '有声小说', '评书', '儿童', '相声'] // ''=热门推荐（各源高热精选，非四分类并集）
+    // ---------------- 分类条（关键词分类 + 真实分类树）----------------
+    const CATEGORY_TABS = ['', '有声小说', '评书', '儿童', '相声', '@catalog'] // ''=热门推荐；@catalog=平台 App 真实分类树
 
     function renderCategories() {
         const box = $('ab-categories')
+        const catBox = $('ab-catalog')
         if (!box) return
         // B 方案：Ting Reader 是个人 NAS 书库，不套公共四分类；分类条整体隐藏（含 CustomSelectManager 之外的普通容器）
         const hide = currentSource() === 'tingreader'
         box.classList.toggle('hidden', hide)
+        if (catBox) catBox.classList.toggle('hidden', hide || state.category !== '@catalog')
         box.innerHTML = CATEGORY_TABS.map((c) => {
-            const label = c === '' ? '热门' : c
+            const label = c === '' ? '热门' : (c === '@catalog' ? '真实分类' : c)
             const active = state.category === c
             return `<button onclick="window.AudiobookManager.selectCategory('${esc(c)}')"
                 class="flex-shrink-0 px-3 py-1.5 rounded-lg text-xs md:text-sm whitespace-nowrap transition-colors ${active ? 'bg-emerald-500 text-white' : 't-bg-main t-text-muted hover:t-bg-page'}">${esc(label)}</button>`
         }).join('')
+        if (state.category === '@catalog') renderCatalogTree()
+    }
+
+    function renderCatalogTree() {
+        const pBox = $('ab-catalog-platforms')
+        const nBox = $('ab-catalog-nodes')
+        if (!pBox || !nBox) return
+        const platforms = (state.catalog || []).filter((p) => (p.nodes || []).length)
+        if (!platforms.length) {
+            pBox.innerHTML = '<span class="text-xs t-text-muted">真实分类加载中…</span>'
+            nBox.innerHTML = ''
+            return
+        }
+        if (!state.catalogPlatform || !platforms.some((p) => p.source === state.catalogPlatform)) state.catalogPlatform = platforms[0].source
+        pBox.innerHTML = platforms.map((p) => `<button onclick="window.AudiobookManager.selectCatalogPlatform('${esc(p.source)}')"
+            class="px-3 py-1.5 rounded-lg text-xs whitespace-nowrap transition-colors ${state.catalogPlatform === p.source ? 'bg-sky-500 text-white' : 't-bg-main t-text-muted hover:t-bg-page'}">${esc(p.name)}</button>`).join('')
+        const cur = platforms.find((p) => p.source === state.catalogPlatform)
+        const nodes = [];
+        (cur?.nodes || []).forEach((g) => {
+            if (g.children && g.children.length) g.children.forEach((c) => nodes.push({ ...c, group: g.name }))
+            else nodes.push(g)
+        })
+        const activeId = state.catalogNode ? state.catalogNode.id : ''
+        nBox.innerHTML = `<button onclick="window.AudiobookManager.selectCatalogNode('')"
+            class="px-2.5 py-1 rounded text-xs whitespace-nowrap border t-border-main ${!activeId ? 'bg-emerald-600/80 text-white' : 't-bg-main t-text-muted'}">全部分类</button>` +
+            nodes.map((n) => `<button onclick="window.AudiobookManager.selectCatalogNode('${esc(n.id)}')"
+                class="px-2.5 py-1 rounded text-xs whitespace-nowrap border t-border-main ${activeId === n.id ? 'bg-emerald-600/80 text-white' : 't-bg-main t-text-muted hover:t-bg-page'}"
+                title="${esc(n.group || '')}">${esc(n.name)}</button>`).join('')
+    }
+
+    async function loadCatalog() {
+        if (state.catalog) return
+        try { state.catalog = (await api('/catalog')).platforms || [] } catch (_) { state.catalog = [] }
+        renderCatalogTree()
+    }
+
+    async function selectCatalogPlatform(source) {
+        if (state.catalogPlatform === source) return
+        state.catalogPlatform = source
+        state.catalogNode = null
+        renderCatalogTree()
+        await loadCatalogShelf()
+    }
+
+    async function selectCatalogNode(nodeId) {
+        const platforms = (state.catalog || []).filter((p) => (p.nodes || []).length)
+        const cur = platforms.find((p) => p.source === state.catalogPlatform)
+        const nodes = [];
+        (cur?.nodes || []).forEach((g) => (g.children?.length ? g.children : [g]).forEach((n) => nodes.push(n)))
+        state.catalogNode = nodeId ? (nodes.find((n) => n.id === nodeId) || null) : null
+        renderCatalogTree()
+        await loadCatalogShelf()
+    }
+
+    async function loadCatalogShelf() {
+        const grid = $('ab-book-grid')
+        const empty = $('ab-empty')
+        if (grid) grid.innerHTML = '<div class="col-span-full p-8 text-center t-text-muted">加载中…</div>'
+        if (empty) { empty.classList.add('hidden'); empty.classList.remove('flex') }
+        const platforms = (state.catalog || []).filter((p) => (p.nodes || []).length)
+        const cur = platforms.find((p) => p.source === state.catalogPlatform) || platforms[0]
+        if (!cur) { if (grid) grid.innerHTML = '<div class="col-span-full p-8 text-center t-text-muted">暂无可用分类</div>'; return }
+        const nodes = [];
+        (cur.nodes || []).forEach((g) => (g.children?.length ? g.children : [g]).forEach((n) => nodes.push(n)))
+        // 未选具体节点时取该平台第一个分类，避免空书墙
+        const node = state.catalogNode || nodes[0]
+        if (!node) { if (grid) grid.innerHTML = '<div class="col-span-full p-8 text-center t-text-muted">暂无可用分类</div>'; return }
+        try {
+            const data = await api(`/catalog/shelf?source=${encodeURIComponent(cur.source)}&node=${encodeURIComponent(node.id)}`)
+            const flat = []
+            let html = ''
+            for (const s of (data.shelves || [])) {
+                if (!(s.books || []).length) continue
+                html += `<div class="col-span-full flex items-center gap-2 mt-3 mb-1"><span class="text-sm font-semibold t-text-main">${esc(s.title)}</span><span class="text-xs t-text-muted">${s.books.length} 本</span></div>`
+                for (const b of s.books) { html += bookCard(b, flat.length); flat.push(b) }
+            }
+            state.books = flat
+            state.bookAllPage = 1
+            recommendLoaded = true
+            if (grid) grid.innerHTML = html || '<div class="col-span-full p-8 text-center t-text-muted">该分类暂无书籍</div>'
+            if (empty && !flat.length) { grid.innerHTML = ''; empty.classList.remove('hidden'); empty.classList.add('flex') }
+        } catch (e) {
+            if (grid) grid.innerHTML = `<div class="col-span-full p-8 text-center text-red-500">分类书单加载失败：${esc(e.message || e)}</div>`
+        }
     }
 
     async function selectCategory(category) {
@@ -285,9 +374,13 @@
         const searchInput = $('ab-search-input')
         if (searchInput) searchInput.value = ''
         renderCategories()
-        // NAS 选择框只在非 Ting Reader 源时隐藏（B 方案下此分支不会在 tingreader 下走到）
         const nasSel = $('ab-nas-select')
         if (state.source !== 'tingreader' && nasSel) nasSel.classList.add('hidden')
+        if (category === '@catalog') {
+            await loadCatalog()
+            await loadCatalogShelf()
+            return
+        }
         await loadRecommend()
     }
 
@@ -909,7 +1002,7 @@
     }
 
     window.AudiobookManager = {
-        init, changeSource, changeNas, search, selectCategory, renderCategories, openDetail, closeDetail, playChapter, playAll, playSeries, toggleOrder, loadMore, loadMoreBooks,
+        init, changeSource, changeNas, search, selectCategory, renderCategories, selectCatalogPlatform, selectCatalogNode, openDetail, closeDetail, playChapter, playAll, playSeries, toggleOrder, loadMore, loadMoreBooks,
         continuePlay, reportProgress, openDetailById, getState: () => state, ensureProgress, onCoverError,
     }
 })()

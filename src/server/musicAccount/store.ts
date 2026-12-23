@@ -604,6 +604,9 @@ export function addCookie(
     if (opts.cookieHash) target.cookieHash = opts.cookieHash
     // 重新填了 Cookie 说明是新的登录态，旧的校验结果不再可信
     target.lastVerify = undefined
+    // 旧登录态的保活失败计数也一并作废：否则重导后立刻验证通过，
+    // 面板仍会因历史 keepaliveFailCount 残留红标「已失效」（咪咕实测）
+    target.keepaliveFailCount = 0
     if (opts.primary) items.forEach(i => { i.primary = i.id === target!.id })
     writeStore(store)
     return { success: true, itemId: target.id, created: false, total: items.length, matchedBy }
@@ -875,6 +878,9 @@ export function saveVerifyResult(id: string, result: VerifyRecord | undefined, i
   if (!target) return
   // 统一在这里盖版本戳：所有写入点（手查、巡检、概念版状态刷新）都不会漏
   target.lastVerify = result ? { ...result, byVersion: getAppVersion() } : undefined
+  // 在线校验通过 = 平台刚刚承认了这个登录态，旧的「短期凭证保温连续失败」记录作废；
+  // 不清理的话，咪咕即使手动验证显示「登录态有效」，仍会被历史失败计数压成红标「已失效」。
+  if (result?.ok) target.keepaliveFailCount = 0
   writeStore(store)
 }
 

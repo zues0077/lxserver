@@ -37,6 +37,7 @@ import * as gatewayStore from './gatewayConfigStore'
 import * as tingAdapter from './audiobook/tingreader'
 import * as gwAdapter from './audiobook/gateway'
 import { miguAudiobookUrl } from './audiobook/migu'
+import { getAudiobookCatalog, getAudiobookShelf } from './audiobook/catalog'
 import { createMsg2call } from 'message2call'
 import { ElFinderConnector, getSystemRoot } from './elfinderConnector'
 import formidable from 'formidable'
@@ -9716,6 +9717,31 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           console.error('[有声书] Ting Reader 合集章节加载失败:', err)
           res.writeHead(500, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ error: err?.message || '合集章节加载失败', books: [], list: [], total: 0 }))
+        }
+        return
+      }
+      // 真实分类树 / 书单（2026-12-23 平板抓包 + 匿名复测，酷我/咪咕/QQ 匿名可用）
+      if (pathname === '/api/music/audiobook/catalog' && req.method === 'GET') {
+        try {
+          sendJson(req, res, 200, { platforms: await getAudiobookCatalog() })
+        } catch (err: any) {
+          console.error('[有声书] 分类树加载失败:', err)
+          sendJson(req, res, 500, { error: err?.message || '分类树加载失败', platforms: [] })
+        }
+        return
+      }
+      if (pathname === '/api/music/audiobook/catalog/shelf' && req.method === 'GET') {
+        const source = urlObj.searchParams.get('source') || ''
+        const nodeId = urlObj.searchParams.get('node') || ''
+        if (!source || !nodeId) {
+          sendJson(req, res, 400, { error: '需要合法的 source 和 node' })
+          return
+        }
+        try {
+          sendJson(req, res, 200, { shelves: await getAudiobookShelf(source, nodeId), source, node: nodeId })
+        } catch (err: any) {
+          console.error(`[有声书] 分类书单加载失败 (${source} ${nodeId}):`, err)
+          sendJson(req, res, 500, { error: err?.message || '分类书单加载失败', shelves: [] })
         }
         return
       }
