@@ -2215,4 +2215,4 @@ export { buildExtensionZip } from './extensionZip'
 export { startNeteaseBenefits, rescheduleNeteaseBenefits, runNeteaseBenefits, getNeteaseBenefitsConfig, getNeteaseBenefitsReport } from './neteaseBenefits'
 export { startNeteaseListening, rescheduleNeteaseListening, runNeteaseListening, getNeteaseListeningConfig, getNeteaseListeningReport } from './neteaseListening'
 // ---- 播放层听歌时长上报（一期 wy）：用户正常播放时由前端回调上报 ----
-export { reportPlayback, getPlaybackReportConfig, getPlaybackReportSummary } from './playbackReport'
+export { reportPlayback, getPlaybackReportConfig, getPlaybackReportSummary, mergePlaybackReportSources, PLAYBACK_REPORT_SOURCES } from './playbackReport'

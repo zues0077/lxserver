@@ -2,8 +2,8 @@
  * 播放层听歌时长上报（listen_report.js）
  *
  * 目标：用户正常听歌时，把「真的听了多久」如实报给服务端，由服务端用平台账号的
- * Cookie 去告诉平台（一期只支持网易云 wy）。这样播放器里听过的歌也会像官方 App 一样
- * 进入账号的播放记录。
+ * Cookie 去告诉平台（wy 网易云 weblog / kglite 酷狗概念版 upload_songs）。这样播放器里
+ * 听过的歌也会像官方 App 一样进入账号的播放记录。
  *
  * 几条硬规则（与服务端 playbackReport.ts 的口径对齐）：
  *   1. 只上报「账号取链成功」的播放：/api/music/url 返回的 sourceId === 'account:<source>'。
@@ -25,9 +25,10 @@
     var MIN_SECONDS_FALLBACK = 30; // 服务端配置读不到时的保守兜底；读不到配置时本文件不发任何请求
     var MAX_SECONDS_PER_REPORT = 600; // 与草稿口径一致：单次上报最多 600 秒
 
-    var cfg = { enabled: false, minSeconds: MIN_SECONDS_FALLBACK, loaded: false };
+    var cfg = { enabled: false, minSeconds: MIN_SECONDS_FALLBACK, loaded: false, sources: {} };
     var session = null; // 当前这一「播放实例」的累计状态
-    var sessionDisabled = false; // 服务端明确回绝（开关关/无权限/无账号）后，本页不再发
+    var sessionDisabled = false; // 服务端明确回绝（开关关/无权限/无账号）后，本页暂不再发
+    var lastCfgAt = 0; // 最近一次读配置的时刻（节流：每 60 秒最多读一次）
 
     function nowMs() {
         return (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
@@ -85,8 +86,23 @@
         if (song) {
             rawId = song.songmid || song.songId || (song.meta && (song.meta.songmid || song.meta.songId)) || '';
         }
-        var songId = String(rawId || '').replace(/^wy_/, '').trim();
-        if (source === 'wy' && !/^\d+$/.test(songId)) songId = '';
+        var songId = String(rawId || '').replace(/^(wy|kglite|kg)_/, '').trim();
+        if (source === 'wy') {
+            if (!/^\d+$/.test(songId)) songId = '';
+        } else if (source === 'kglite') {
+            // 概念版：hash 是 32 位 hex；song.hash / meta.hash 优先（songmid 有时是别的）
+            var rawHash = (song && (song.hash || (song.meta && song.meta.hash) || song.songmid)) || rawId || '';
+            rawHash = String(rawHash || '').replace(/^kglite_/, '').toLowerCase();
+            songId = /^[0-9a-f]{32}$/.test(rawHash) ? rawHash : '';
+        } else {
+            songId = '';
+        }
+        // 酷狗概念版：mxid = MixSongID = album_audio_id，upload_songs 的 songs[].mxid 就是它。
+        // 老数据（歌单里没存过）拿不到时留 0，服务端会按 hash 现查一次。
+        var albumAudioId = 0;
+        if (source === 'kglite' && song) {
+            albumAudioId = Number(song.albumAudioId || (song.meta && song.meta.albumAudioId) || song.MixSongID) || 0;
+        }
         var a = readAudio();
         var durationSec = 0;
         if (a && Number.isFinite(a.duration) && a.duration > 0) durationSec = a.duration;
@@ -95,18 +111,23 @@
             source: source,
             sourceId: sourceId,
             songId: songId,
+            albumAudioId: albumAudioId,
             durationSec: durationSec,
             sourceType: readSourceType(),
         };
     }
 
-    /** 是否够格上报：必须是账号取链 + 普通播放（不是试听/缓存/投送）+ wy 数字 id */
+    /** 是否够格上报：必须是账号取链 + 普通播放（不是试听/缓存/投送）+ 该平台的曲目 id 合法 */
     function isEligible(snap) {
         if (!cfg.enabled) return false;
         if (sessionDisabled) return false;
-        if (!snap || snap.source !== 'wy') return false;
+        if (!snap || (snap.source !== 'wy' && snap.source !== 'kglite')) return false;
+        // 分平台开关：总闸开着也可能单独关掉某一家（面板里可手动开关）
+        if (cfg.sources && cfg.sources[snap.source] === false) return false;
         if (!snap.sourceId || snap.sourceId !== 'account:' + snap.source) return false;
         if (!snap.songId) return false;
+        // kglite：没有 mxid 也允许发（服务端按 hash 现查）；但 hash 不合法就没法查
+        if (snap.source === 'kglite' && !/^[0-9a-f]{32}$/.test(String(snap.songId || ''))) return false;
         // 试听片段 / 本地回链（缓存）不算一次完整收听
         if (snap.sourceType && snap.sourceType !== 'normal') return false;
         if (isXiaoAiRouting()) return false;
@@ -168,6 +189,7 @@
             source: snap.source,
             sourceId: snap.sourceId,
             songId: snap.songId,
+            albumAudioId: snap.albumAudioId || 0,
             playedSeconds: seconds,
             durationSec: snap.durationSec || 0,
             playlistId: '0',
@@ -181,8 +203,12 @@
                 .then(function (json) {
                     var d = json && json.data;
                     if (!d) return;
-                    // 明确被服务端回绝的几种情况：本页从此不再发，省得每次都白打一遍
-                    if (d.reason === 'switch_off' || d.reason === 'source_off' || d.reason === 'account_channel_off'
+                    // 明确被服务端回绝的几种情况：
+                    //   - 总闸/平台开关关：面板里随时能再打开，所以不锁死本页，改为重读一次配置（节流）
+                    //   - 无权限/无账号：短时间内改不了，本页后续不再发，省得每次都白打一遍
+                    if (d.reason === 'switch_off' || d.reason === 'source_off') {
+                        reloadConfigThrottled();
+                    } else if (d.reason === 'account_channel_off'
                         || d.reason === 'not_allowed' || d.reason === 'no_account') {
                         sessionDisabled = true;
                     }
@@ -246,6 +272,7 @@
     }
 
     function loadConfig() {
+        lastCfgAt = Date.now();
         return fetch('/api/music/config', { credentials: 'same-origin' })
             .then(function (res) { return res.json(); })
             .then(function (json) {
@@ -253,9 +280,17 @@
                 cfg.enabled = json['playbackReport.enabled'] === true;
                 var ms = Number(json['playbackReport.minSeconds']);
                 cfg.minSeconds = Number.isFinite(ms) && ms > 0 ? Math.floor(ms) : MIN_SECONDS_FALLBACK;
+                var srcs = json['playbackReport.sources'];
+                cfg.sources = (srcs && typeof srcs === 'object') ? srcs : {};
                 cfg.loaded = true;
             })
             .catch(function () { /* 配置读不到 → enabled 保持 false，本页不上报 */ });
+    }
+
+    /** 开关被服务端回绝后重读配置（60 秒内最多一次），这样面板里重新打开后页面不用刷新就能恢复上报 */
+    function reloadConfigThrottled() {
+        if (Date.now() - lastCfgAt < 60000) return;
+        loadConfig();
     }
 
     // 切到后台/关页面时也要把当前这一次收尾（否则「边听边切走」的时长就丢了）

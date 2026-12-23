@@ -138,6 +138,22 @@
         return currentSource() === 'tingreader' && state.nasId ? `&nasId=${encodeURIComponent(state.nasId)}` : ''
     }
 
+    // 取链失败后在会话内回填该章状态（不重打上游、不改后端）
+    // 章节 songInfo 无歌手、名多为「第X集」，跨书换源极易命中别书；上游失败就标单章不可用
+    function markChapterFailed(meta, reason) {
+        if (!meta || !meta.source || !meta.bookId || !meta.chapterId) return
+        const bk = state.detail && state.detail.source === meta.source && String(state.detail.id) === String(meta.bookId)
+            ? { chapters: state.chapters } : null
+        const list = bk && bk.chapters
+        if (!Array.isArray(list)) return
+        const ch = list.find((c) => String(c.id) === String(meta.chapterId))
+        if (!ch) return
+        ch.permission = 'unavailable'
+        ch.failReason = String(reason || '').slice(0, 200)
+        console.warn('[有声书] 单章取链失败，已回填状态:', meta.chapterId, ch.failReason)
+        if (typeof renderChapters === 'function') renderChapters()
+    }
+
     // 播放器 timeupdate 节流调用；上报当前章播放秒数（仅登录用户，后端鉴权）
     function reportProgress(meta, position, duration) {
         if (!meta || !meta.source || !meta.bookId || !meta.chapterId) return
@@ -1043,6 +1059,6 @@
 
     window.AudiobookManager = {
         init, changeSource, changeNas, search, selectCategory, renderCategories, selectCatalogPlatform, selectCatalogNode, openDetail, closeDetail, playChapter, playAll, playSeries, toggleOrder, loadMore, loadMoreBooks,
-        continuePlay, reportProgress, openDetailById, getState: () => state, ensureProgress, onCoverError,
+        continuePlay, reportProgress, markChapterFailed, openDetailById, getState: () => state, ensureProgress, onCoverError,
     }
 })()

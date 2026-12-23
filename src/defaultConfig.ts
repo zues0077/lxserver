@@ -136,11 +136,13 @@ const config: LX.Config = {
   'musicAccount.netease.accountOverrides': {},
 
   // 播放层听歌时长上报：用户正常听歌时，播放器累计真实已播秒数后回调上报，
-  // 服务端用网易云账号发 weblog（startplay + play），让平台把「用户确实听了这首歌」记进账号记录。
+  // 服务端用账号凭据告诉平台「听过这首」：
+  //   - wy：账号 Cookie 发 weblog（startplay + play），进网易云最近播放；
+  //   - kglite：概念版 App 协议 /playhistory/youth/v1/upload_songs（mxid = MixSongID），进概念版听歌历史。
   // 只对「账号取链」成功的播放生效（sourceId === account:<source>）；退回自定义音源不报。
   // 独立账本 + 独立限流，不占自动听歌任务的每日首数配额。
   'musicAccount.playbackReport.enabled': true, // 总开关（默认开；用户 2026-12-23 拍板）
-  'musicAccount.playbackReport.sources': { wy: true }, // 分平台开关（一期只开 wy）
+  'musicAccount.playbackReport.sources': { wy: true, kglite: false }, // 分平台开关（wy 默认开；kglite 默认关，用户 2026-12-23 拍板要手点）
   'musicAccount.playbackReport.minSeconds': 30, // 至少播满多少秒才上报（前端也读这个值）
   'musicAccount.playbackReport.minIntervalSeconds': 3, // 同账号两次上报最小间隔（秒）
   'musicAccount.playbackReport.sameSongCooldownMinutes': 30, // 同账号同歌冷却（分钟）

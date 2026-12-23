@@ -7291,10 +7291,16 @@ async function fetchSongUrl(song, quality, isRetry = false, isSilent = false, op
             } catch (e) { }
             // 服务端命中失败短缓存时会带 retryAfterMs：把它当本轮退避的起点，
             // 免得前端「立刻重试」把整条链路（含封面、健康检查）再打一遍。
-            const errObj = { message: errorMsg, attempts: result.attempts, status: res.status };
+            const errObj = { message: errorMsg, attempts: result.attempts, status: res.status, reason: result.reason || '' };
             if (result.failureCached && Number(result.retryAfterMs) > 0) {
                 errObj.serverBackoffMs = Number(result.retryAfterMs);
             }
+            // 有声书单章失败回填：不额外打上游，交给 AudiobookManager 标记该章不可用
+            try {
+                if (currentPlayingScope === 'audiobook' && song && song._abProgress && typeof window.AudiobookManager?.markChapterFailed === 'function') {
+                    window.AudiobookManager.markChapterFailed(song._abProgress, errObj.reason || errorMsg);
+                }
+            } catch (_) {}
             throw errObj;
         }
 
@@ -9674,7 +9680,9 @@ audio.addEventListener('timeupdate', () => {
     }
 
     // [有声书断点续播] 每 15 秒上报当前章节秒数到服务端（仅 audiobook scope、仅登录用户；后端鉴权）
+    // 试听片段不是整集：门禁掉上报，否则流结尾会被 95% 判据误标「已播完」并清零断点
     if (currentPlayingScope === 'audiobook' && window.currentPlayingSong && window.currentPlayingSong._abProgress
+        && currentSourceType !== 'preview'
         && Number.isFinite(current) && current > 0 && Number.isFinite(duration) && duration > 0) {
         if (!window._lastAbProgSave || now - window._lastAbProgSave > 15000) {
             window._lastAbProgSave = now;
@@ -15370,6 +15378,12 @@ function formatSongToLxMusicStandard(item) {
     if (s.meta && s.meta.songId && s.id && (String(s.id).includes('_') || s.source === 'mg')) {
         // 确保 picUrl 存在
         if (!s.meta.picUrl && picUrl) s.meta.picUrl = picUrl;
+        // 提前 return 会跳过下面的分源补全：酷狗混音 id（播放上报的 mxid）如果只挂在顶层，
+        // 这里补进 meta，别在「已格式化」这条快路径上丢掉
+        if (!s.meta.albumAudioId && (s.source === 'kg' || s.source === 'kglite')) {
+            const mx = Number(s.albumAudioId || s.MixSongID || s.mixsongid) || 0;
+            if (mx > 0) s.meta.albumAudioId = mx;
+        }
         return s;
     }
 
@@ -15435,6 +15449,10 @@ function formatSongToLxMusicStandard(item) {
 
             meta.songId = String(kgSongId || '');
             meta.hash = hash;
+            {
+                const kgMxid = Number(s.albumAudioId || (s.meta && s.meta.albumAudioId) || s.MixSongID) || 0;
+                if (kgMxid > 0) meta.albumAudioId = kgMxid;
+            }
 
             if (kgSongId && hash) {
                 rootItem.id = `${kgSongId}_${hash}`;
@@ -15444,6 +15462,16 @@ function formatSongToLxMusicStandard(item) {
                 rootItem.id = `kg_${kgSongId}`;
             }
             break;
+        case 'kglite': {
+            let liteHash = s.hash || (s.meta && s.meta.hash) || '';
+            if (!liteHash && String(songmid).includes('_')) liteHash = String(songmid).split('_')[1];
+            else if (!liteHash && String(songmid).length === 32) liteHash = songmid;
+            if (liteHash) meta.hash = String(liteHash).toLowerCase();
+            const liteMxid = Number(s.albumAudioId || (s.meta && s.meta.albumAudioId) || s.MixSongID) || 0;
+            if (liteMxid > 0) meta.albumAudioId = liteMxid;
+            rootItem.id = liteHash ? `kglite_${String(liteHash).toLowerCase()}` : songmid;
+            break;
+        }
         case 'mg':
             if (s.copyrightId || (s.meta && s.meta.copyrightId))
                 meta.copyrightId = s.copyrightId || s.meta.copyrightId;
@@ -18510,6 +18538,15 @@ function cleanSongData(song) {
     // 补全特定源的字段
     if (song.source === 'kg') {
         meta.hash = sourceMeta.hash || song.hash;
+        // 酷狗混音 id（= MixSongID = album_audio_id）：播放历史上报（upload_songs 的 mxid）要用，
+        // 歌单里存一份，播放时就不用再按 hash 去平台回查
+        const kgMxid = Number(sourceMeta.albumAudioId || song.albumAudioId || song.MixSongID) || 0;
+        if (kgMxid > 0) meta.albumAudioId = kgMxid;
+    } else if (song.source === 'kglite') {
+        meta.hash = sourceMeta.hash || song.hash || song.songmid;
+        // 概念版同理：搜索结果顶层带 albumAudioId（来自 MixSongID），落歌单时收进 meta 透传
+        const liteMxid = Number(sourceMeta.albumAudioId || song.albumAudioId || song.MixSongID) || 0;
+        if (liteMxid > 0) meta.albumAudioId = liteMxid;
     } else if (song.source === 'tx') {
         meta.strMediaMid = sourceMeta.strMediaMid || song.strMediaMid || song.mediaMid;
         meta.id = sourceMeta.id || song.songId || song.id; // tx often uses numerical ID here

@@ -2545,12 +2545,15 @@ export async function callUserApiGetMusicUrl(
         }
 
         // ========== 各平台特有字段 ==========
-        // 酷狗 (kg): hash, albumId
+        // 酷狗 (kg / kglite): hash, albumId, albumAudioId（= MixSongID，播放历史上报的 mxid）
         if (songInfo.meta.hash && !normalizedSongInfo.hash) {
             normalizedSongInfo.hash = songInfo.meta.hash
         }
         if (songInfo.meta.albumId && !normalizedSongInfo.albumId) {
             normalizedSongInfo.albumId = songInfo.meta.albumId
+        }
+        if (songInfo.meta.albumAudioId && !normalizedSongInfo.albumAudioId) {
+            normalizedSongInfo.albumAudioId = songInfo.meta.albumAudioId
         }
 
         // 咪咕 (mg): copyrightId, lrcUrl, mrcUrl, trcUrl
@@ -2594,6 +2597,9 @@ export async function callUserApiGetMusicUrl(
     }
     if (!normalizedSongInfo.albumId && songInfo.albumId) {
         normalizedSongInfo.albumId = songInfo.albumId
+    }
+    if (!normalizedSongInfo.albumAudioId && songInfo.albumAudioId) {
+        normalizedSongInfo.albumAudioId = songInfo.albumAudioId
     }
     if (!normalizedSongInfo.lrcUrl && songInfo.lrcUrl) {
         normalizedSongInfo.lrcUrl = songInfo.lrcUrl

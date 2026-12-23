@@ -110,6 +110,9 @@ export function adaptExtraSearchItem(raw: any, source: string): any {
     _interval: raw?._interval || interval,
     albumName,
     albumId,
+    // 酷狗概念版：混音 id（= 标准版 MixSongID = privilege 的 album_audio_id），
+    // 播放历史上报 upload_songs 的 mxid 就是它。搜索结果里叫 MixSongID，取不到就给明确数字 0。
+    ...(source === 'kglite' ? { albumAudioId: Number(raw?.MixSongID || raw?.mixsongid || raw?.albumAudioId || raw?.album_audio_id) || 0 } : {}),
     types,
     _types: raw?._types || {},
     hash,
@@ -119,6 +122,7 @@ export function adaptExtraSearchItem(raw: any, source: string): any {
       picUrl: raw?.img || '',
       albumName,
       albumId,
+      ...(source === 'kglite' ? { albumAudioId: Number(raw?.MixSongID || raw?.mixsongid || raw?.albumAudioId || raw?.album_audio_id) || 0 } : {}),
     },
   }
 }

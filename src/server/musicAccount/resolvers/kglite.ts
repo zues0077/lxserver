@@ -64,6 +64,12 @@ const AD_ID = 12307537187
 const LISTEN_MIXSONGID = 666075191
 const LISTEN_CLIENT_VER = 10566
 const LISTEN_UA = 'Android13-1070-10566-201-0-ReportPlaySongToServerProtocol-wifi'
+/**
+ * 播放历史（听歌时长）上报专用的客户端版本与 UA —— 抓包实测（2026-12-23）：
+ * clientver 必须是 11640、UA 必须带 HistoryCloudUploadSongsProtocol，认错了静默 status=0。
+ */
+const UPLOAD_SONGS_CLIENT_VER = 11640
+const UPLOAD_SONGS_UA = 'Android9-1070-11640-201-0-HistoryCloudUploadSongsProtocol-wifi'
 
 const GATEWAY = 'https://gateway.kugou.com'
 /** 登录态续期走登录域，不是 gateway；而且这个域上游用的就是**明文 http** */
@@ -112,6 +118,12 @@ interface LiteCallOpts {
   ua?: string
   /** GET 时把参数拼进查询串；POST 时仍然拼（酷狗习惯参数与 body 并存） */
   timeout?: number
+  /**
+   * token/userid 是否随 query 一起参与签名（默认 true，概念版大多数接口如此）。
+   * upload_songs 例外：抓包（2026-12-23）里 query 只有 dfid/mid/uuid/appid/clientver/clienttime，
+   * 凭据只在 body 里 —— 多签两个参数签名就对不上，必须传 false。
+   */
+  credsInQuery?: boolean
 }
 
 /**
@@ -121,7 +133,7 @@ interface LiteCallOpts {
 async function liteCall(
   path: string,
   cookie: string,
-  { method = 'GET', params = {}, data = null, router = '', host = GATEWAY, ua = '', timeout = 12000 }: LiteCallOpts = {},
+  { method = 'GET', params = {}, data = null, router = '', host = GATEWAY, ua = '', timeout = 12000, credsInQuery = true }: LiteCallOpts = {},
 ): Promise<{ http: number; body: any }> {
   const c = extractCreds(cookie)
   const clienttime = Math.floor(Date.now() / 1000)
@@ -134,8 +146,10 @@ async function liteCall(
     clientver: CLIENT_VER,
     clienttime,
     ...params,
-    token: c.token,
-    userid: c.userid,
+  }
+  if (credsInQuery) {
+    full.token = c.token
+    full.userid = c.userid
   }
   const bodyStr = data ? JSON.stringify(data) : ''
   // 签名覆盖「除 signature 自身外的全部参数」，按参数名排序拼接
@@ -449,6 +463,93 @@ export async function resolve(songInfo: any, quality: string, cookie: string): P
   return {
     ok: false,
     error: `概念版取链失败${tried.length ? `（已尝试 ${tried.join('、')}）` : ''}${lastError ? `：${lastError}` : ''}`,
+  }
+}
+
+// —— 播放历史上报（听歌时长） ——
+
+export interface LitePlayReportResult {
+  ok: boolean
+  status?: number
+  errorCode?: number
+  /** 服务端回的最新播放游标，形如 `时间:时间:mxid` */
+  bp?: string
+}
+
+/**
+ * 上报一次「真实听过」：概念版 App 的 /playhistory/youth/v1/upload_songs。
+ *
+ * 抓包口径（2026-12-23，26 条样本一致）：
+ *   - query 只有 dfid / mid / uuid / appid=3116 / clientver=11640 / clienttime，**没有 token/userid**；
+ *     签名只覆盖这几个参数 + body，所以 liteCall 必须传 credsInQuery:false（多签两个参数必错）；
+ *   - userid / token 放在 body 里（token 是概念版 App token，不是网页 Cookie）；
+ *   - UA 必须是 HistoryCloudUploadSongsProtocol 这一版、clientver 11640，认错了静默 status=0；
+ *   - songs[].mxid = MixSongID = album_audio_id（不是 hash）；ot 是这次播放结束的时间戳
+ *     （抓包里比 clienttime 早 0~720 秒，就是「播完的时间」），op 固定 1。
+ */
+export async function reportLitePlay(
+  cookie: string,
+  mxid: number,
+  opts: { playedSeconds?: number } = {},
+): Promise<LitePlayReportResult> {
+  const creds = extractCreds(cookie)
+  if (!creds.token || !creds.userid || !creds.mid) {
+    return { ok: false, errorCode: 0 }
+  }
+  const now = Math.floor(Date.now() / 1000)
+  const played = Math.max(1, Math.floor(Number(opts.playedSeconds) || 0))
+  const resp = await liteCall('/playhistory/youth/v1/upload_songs', cookie, {
+    method: 'POST',
+    params: { clientver: UPLOAD_SONGS_CLIENT_VER },
+    data: {
+      songs: [{ mxid, op: 1, ot: now - played, pc: 1 }],
+      userid: Number(creds.userid) || creds.userid,
+      token: creds.token,
+      type: 1,
+    },
+    ua: UPLOAD_SONGS_UA,
+    credsInQuery: false,
+    timeout: 15000,
+  })
+  const b: any = resp.body || {}
+  const status = Number(b.status)
+  const errorCode = Number(b.error_code ?? b.errcode)
+  return {
+    ok: status === 1 && errorCode === 0,
+    status: Number.isFinite(status) ? status : undefined,
+    errorCode: Number.isFinite(errorCode) ? errorCode : undefined,
+    bp: b?.data?.bp ? String(b.data.bp) : undefined,
+  }
+}
+
+/**
+ * 按 hash 查 mxid（album_audio_id）：给「歌曲对象里没带 MixSongID」的老歌单数据兜底。
+ * 实测 privilege 接口只要 hash 正确就回 album_audio_id，album_id 传 0 也照常返回（2026-12-23）。
+ * 匿名（无账号凭据）也能查，失败/查不到返回 0。
+ */
+export async function lookupAlbumAudioId(hash: string, cookie: string): Promise<number> {
+  const h = String(hash || '').trim().toLowerCase()
+  if (!/^[0-9a-f]{32}$/.test(h)) return 0
+  try {
+    const resp = await liteCall('/v2/get_res_privilege/lite', cookie, {
+      method: 'POST',
+      router: ROUTER_MEDIA,
+      data: {
+        appid: APP_ID,
+        area_code: 1,
+        behavior: 'play',
+        clientver: CLIENT_VER,
+        need_hash_offset: 1,
+        relate: 1,
+        support_verify: 1,
+        resource: [{ type: 'audio', page_id: 0, hash: h, album_id: 0 }],
+        qualities: ['128', '320', 'flac', 'high'],
+      },
+    })
+    const row = (resp.body as any)?.data?.[0]
+    return Math.floor(Number(row?.album_audio_id) || 0) || 0
+  } catch {
+    return 0
   }
 }
 
@@ -1232,6 +1333,8 @@ export interface LiteSong {
   singer: string
   album: string
   albumId: number
+  /** 概念版「混音 id」= 标准版 MixSongID = privilege 的 album_audio_id；播放历史上报的 mxid 就是它 */
+  albumAudioId: number
   hash: string
   songmid: string
   interval: number
@@ -1296,7 +1399,10 @@ export async function searchSongs(
   const info: any[] = b?.data?.lists || b?.data?.info || []
   const list: LiteSong[] = info.map((it: any) => {
     const hash = String(it.FileHash || it.hash || '').toLowerCase()
-    const albumId = Number(it.AlbumID || it.Audioid || it.album_id || it.album_audio_id) || 0
+    // 注意：AlbumID 与 Audioid 都只是「专辑 id」，不是 mixid；以前把 album_audio_id 兜进
+    // albumId 会污染取链参数，现在单独有 albumAudioId（mxid）字段
+    const albumId = Number(it.AlbumID || it.Audioid || it.album_id) || 0
+    const albumAudioId = Number(it.MixSongID || it.album_audio_id || it.mixsongid || it.audio_group_id) || 0
     const dur = Number(it.Duration || it.duration || it.timelength) || 0
     return {
       id: `kglite_${hash}`,
@@ -1305,6 +1411,7 @@ export async function searchSongs(
       singer: decodeHtmlEntities(it.SingerName || it.singername || ''),
       album: decodeHtmlEntities(it.AlbumName || it.album_name || ''),
       albumId,
+      albumAudioId,
       hash,
       songmid: hash,
       interval: dur,

@@ -47,9 +47,40 @@ test('服务端：路由、配置键、默认开', () => {
   assert.match(server, /'playbackReport\.enabled':\s*global\.lx\.config\['musicAccount\.playbackReport\.enabled'\] !== false/, '/api/music/config 必须下发 playbackReport.enabled')
   const def = read('src/defaultConfig.ts')
   assert.match(def, /'musicAccount\.playbackReport\.enabled':\s*true/, 'playbackReport.enabled 默认必须为 true')
-  assert.match(def, /'musicAccount\.playbackReport\.sources':\s*\{\s*wy:\s*true\s*\}/, '一期只开 wy')
+  assert.match(def, /'musicAccount\.playbackReport\.sources':\s*\{\s*wy:\s*true,\s*kglite:\s*false\s*\}/, 'wy 默认开、kglite 默认关（用户 2026-12-23 拍板）')
   const types = read('src/types/config.d.ts')
   assert.match(types, /'musicAccount\.playbackReport\.enabled'\?: boolean/)
+})
+
+test('listen_report.js：kglite 通道（mxid 透传 + 32 位 hex 校验）', () => {
+  const js = read('public/music/js/listen_report.js')
+  assert.match(js, /source !== 'wy' && snap\.source !== 'kglite'/, '白名单必须含 kglite')
+  assert.match(js, /albumAudioId/, '上报 body 必须带 albumAudioId（服务端 upload_songs 的 mxid）')
+  assert.match(js, /\[0-9a-f\]\{32\}/, 'kglite 的 songId 必须是 32 位 hex（hash）')
+})
+
+test('账号面板：听歌上报有分平台开关（网易云 + 酷狗概念版）', () => {
+  const js = read('public/app.js')
+  assert.match(js, /id="wy-playback-source-wy"/, '缺少网易云分平台开关')
+  assert.match(js, /id="wy-playback-source-kglite"/, '缺少酷狗概念版分平台开关')
+  assert.match(js, /srcPatch\.kglite = !!liteEl\.checked/, 'kglite 开关必须进保存 patch')
+  assert.match(js, /kglite: '酷狗概念版'/, '摘要文案要认得 kglite')
+})
+
+test('meta 透传：kglite 搜索/归一化都要带上 albumAudioId', () => {
+  const musicApp = read('public/music/app.js')
+  assert.match(musicApp, /song\.source === 'kglite'/, 'cleanSongData 必须处理 kglite')
+  assert.match(musicApp, /case 'kglite'/, 'formatSongToLxMusicStandard 必须处理 kglite')
+  // 「已格式化」快路径提前 return，必须在那之前补 mxid，否则 kg/kgLite 会丢 albumAudioId
+  const early = musicApp.indexOf("if (s.meta && s.meta.songId && s.id && (String(s.id).includes('_') || s.source === 'mg'))")
+  const backfill = musicApp.indexOf('if (!s.meta.albumAudioId && (s.source === \'kg\' || s.source === \'kglite\'))')
+  assert.ok(early > 0 && backfill > early, '快路径里要在 return 前补 albumAudioId')
+  const agg = read('src/server/utils/aggregateSearch.ts')
+  assert.match(agg, /MixSongID/, 'kglite 搜索结果必须映射 MixSongID')
+  const userApi = read('src/server/userApi.ts')
+  assert.match(userApi, /albumAudioId/, 'userApi 要把 albumAudioId 提到顶层')
+  const server = read('src/server/server.ts')
+  assert.match(server, /if \(!songInfo\.albumAudioId && meta\.albumAudioId\) songInfo\.albumAudioId = meta\.albumAudioId/, 'normalizeSongInfo 要给 kg/kgLite 回填 albumAudioId')
 })
 
 test('概念版气泡：gainedHours=0 不再删气泡，而是给出「今日未补领」说明', () => {

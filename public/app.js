@@ -5391,6 +5391,8 @@ class App {
 
             // 缓存一份，折叠/展开时直接重渲染，不必再打一次接口（多号列表展开很频繁）
             this._lastMusicAccounts = { accounts: data.accounts || [], health: data.health || null };
+            // 播放上报配置（总闸 + 分平台开关）随列表一起带下来，渲染时直接内联进 wy 卡片
+            this._playbackReport = data.playbackReport || {};
             this.renderMusicAccounts(data.accounts || [], data.health || null);
             this.fillMusicAccountCheckSchedule(data.healthCheck || null);
             void this.renderMusicAccountPerms(data.allowedUsers || []);
@@ -5919,6 +5921,48 @@ class App {
                    </div>`
                 : '';
 
+            // 「听歌上报」设置区：总闸 + 分平台开关（默认开，可手动开关）。
+            // 挂在 wy 卡片上（kglite 卡片也重复渲染同一块不行——id 必须全页唯一，
+            // 所以只在 wy 卡片渲染一次，但两个平台的开关都在里面：网易云 + 酷狗概念版）。
+            // 只给「已接通上报」的平台开口子，见 playbackReport.ts 的 PLAYBACK_REPORT_SOURCES。
+            const prCfg = this._playbackReport || {};
+            const prOpen = !!this._prOpen;
+            const prEnabled = prCfg.enabled !== false;
+            const prWyOn = !(prCfg.sources && prCfg.sources.wy === false);
+            const prLiteOn = prCfg.sources && prCfg.sources.kglite === true;
+            const prSummary = this._playbackReportSummaryText(prCfg);
+            const playbackReportSection = isWy
+                ? `<div class="music-acc-section">
+                       <div class="music-acc-section-title">
+                           <span>听歌上报</span>
+                           <span class="music-acc-section-sub" id="wy-playback-summary"${prOpen ? ' style="display:none;"' : ''}>${prSummary}</span>
+                           <button type="button" class="music-acc-subtoggle" id="wy-playback-toggle"
+                               onclick="app.toggleNeteasePlaybackReport()">${prOpen ? '收起 ▴' : '设置 ▾'}</button>
+                       </div>
+                       <div class="music-acc-auto-body" id="wy-playback-body"${prOpen ? '' : ' style="display:none;"'}>
+                           <div class="music-acc-auto-grid">
+                               <label class="music-acc-auto-field music-acc-auto-field--switch"
+                                   title="总闸：默认开；关掉后任何平台都不会把你的播放报给平台">
+                                   <input type="checkbox" id="wy-playback-enabled" ${prEnabled ? 'checked' : ''}
+                                       onchange="app.saveNeteasePlaybackReport()"> 启用听歌上报
+                               </label>
+                               <label class="music-acc-auto-field music-acc-auto-field--switch"
+                                   title="分平台开关：关掉后只是网易云这一家不报，总闸和别的平台不受影响">
+                                   <input type="checkbox" id="wy-playback-source-wy" ${prWyOn ? 'checked' : ''}
+                                       onchange="app.saveNeteasePlaybackReport()"> 网易云
+                               </label>
+                               <label class="music-acc-auto-field music-acc-auto-field--switch"
+                                   title="分平台开关：酷狗概念版默认关。开启后，用概念版账号取链播放的歌会按真实已播时长报进概念版听歌历史（upload_songs 接口，mxid = 歌曲混音 id）">
+                                   <input type="checkbox" id="wy-playback-source-kglite" ${prLiteOn ? 'checked' : ''}
+                                       onchange="app.saveNeteasePlaybackReport()"> 酷狗概念版
+                               </label>
+                           </div>
+                           <div class="music-acc-auto-tip">网易云默认开启，酷狗概念版默认关闭，均可随时手动开关。你自己正常听歌、且这次取链走的是对应平台的账号时，播放器会把真实已播秒数（至少 30 秒）报给服务端，服务端用账号凭据告诉平台「听过这首」：网易云进最近播放，酷狗概念版进听歌历史。同歌 30 分钟内不重复、单账号每天最多 200 次；走自定义音源或试听片段的播放不报。</div>
+                       </div>
+                       <div class="music-acc-auto-tip" id="wy-playback-state"></div>
+                   </div>`
+                : '';
+
             // 登录入口不再单列一行：概念版的「扫码 / 手机号」和「粘贴 Cookie」一起收进
             // 「＋ 账号 ▾」菜单（见 openMusicAccountAddMenu），卡片少占两行大按钮。
             const vipLine = (isKglite && !items.length)
@@ -5995,6 +6039,7 @@ class App {
                 </div>
                 ${autoSection}
                 ${neteaseListeningSection}
+                ${playbackReportSection}
                 ${vipLine}
                 ${smsPanel}
                 <div class="music-acc-editor" id="music-acc-editor-${a.id}" style="display:none;" data-append="">
@@ -6698,6 +6743,66 @@ class App {
         });
     }
 
+    // ============================================================
+    // 网易云「听歌上报」设置区：总闸 + 分平台开关（默认开，可手动开关）
+    // ============================================================
+
+    /** 收起状态下标题行的摘要文字 */
+    _playbackReportSummaryText(cfg) {
+        const c = cfg || {};
+        if (c.enabled === false) return '已关闭（总闸关）';
+        const sources = (c.sources && typeof c.sources === 'object') ? c.sources : { wy: true };
+        const names = { wy: '网易云', kglite: '酷狗概念版' };
+        const on = Object.keys(names).filter(k => sources[k] === true);
+        if (!on.length) return '已关闭（无平台开启）';
+        return `已开启 · ${on.map(k => names[k] || k).join(' / ')}`;
+    }
+
+    /** 折叠 / 展开设置区 */
+    toggleNeteasePlaybackReport() {
+        this._prOpen = !this._prOpen;
+        const body = document.getElementById('wy-playback-body');
+        const btn = document.getElementById('wy-playback-toggle');
+        if (body) body.style.display = this._prOpen ? '' : 'none';
+        if (btn) btn.textContent = this._prOpen ? '收起 ▴' : '设置 ▾';
+        const summaryEl = document.getElementById('wy-playback-summary');
+        if (summaryEl) summaryEl.style.display = this._prOpen ? 'none' : '';
+    }
+
+    /** 保存听歌上报：总闸 + 分平台开关（勾一下就落盘，不必再点保存） */
+    async saveNeteasePlaybackReport() {
+        const onEl = document.getElementById('wy-playback-enabled');
+        const wyEl = document.getElementById('wy-playback-source-wy');
+        const liteEl = document.getElementById('wy-playback-source-kglite');
+        const patch = {};
+        if (onEl) patch.playbackReportEnabled = !!onEl.checked;
+        const srcPatch = {};
+        if (wyEl) srcPatch.wy = !!wyEl.checked;
+        if (liteEl) srcPatch.kglite = !!liteEl.checked;
+        if (Object.keys(srcPatch).length) patch.playbackReportSources = srcPatch;
+        try {
+            const res = await this.request('/api/music/accounts/config', {
+                method: 'POST',
+                body: JSON.stringify(patch)
+            });
+            const d = (res && res.data) || {};
+            // 后端以 playbackReportSources（已规整过的 map）回传，没回就按本地勾选状态兜底
+            const sources = d.playbackReportSources || srcPatch;
+            this._playbackReport = {
+                enabled: d.playbackReportEnabled !== false,
+                sources,
+            };
+            const summaryEl = document.getElementById('wy-playback-summary');
+            if (summaryEl) summaryEl.textContent = this._playbackReportSummaryText(this._playbackReport);
+            const stateEl = document.getElementById('wy-playback-state');
+            if (stateEl) stateEl.textContent = `已保存：${this._playbackReportSummaryText(this._playbackReport)}`;
+        } catch (e) {
+            const stateEl = document.getElementById('wy-playback-state');
+            if (stateEl) stateEl.textContent = `保存失败：${e.message || e}`;
+            showError(`保存听歌上报设置失败：${e.message || e}`);
+        }
+    }
+
     /** 载入生效配置并回填网易云卡片设置区 */
     async loadNeteaseListening() {
         const card = document.querySelector('.music-acc-item[data-platform="wy"]');
@@ -6708,6 +6813,19 @@ class App {
             this._wyListening = cfg;
             // 同一份响应里带账本报告，顺手填账号行悬停气泡（听歌+签到合并）
             this.renderNeteaseAccountGains(res && res.data);
+            // 听歌上报的配置也顺带回填一次（面板里改完 / 别处改过，重渲染后不会停在旧值）
+            const pr = (res && res.data && res.data.playbackReport) || null;
+            if (pr) {
+                this._playbackReport = pr;
+                const prOnEl = document.getElementById('wy-playback-enabled');
+                const prWyEl = document.getElementById('wy-playback-source-wy');
+                const prLiteEl = document.getElementById('wy-playback-source-kglite');
+                if (prOnEl) prOnEl.checked = pr.enabled !== false;
+                if (prWyEl) prWyEl.checked = !(pr.sources && pr.sources.wy === false);
+                if (prLiteEl) prLiteEl.checked = !!(pr.sources && pr.sources.kglite === true);
+                const prSum = document.getElementById('wy-playback-summary');
+                if (prSum) prSum.textContent = this._playbackReportSummaryText(pr);
+            }
             const fill = (id, val) => { const el = document.getElementById(id); if (el) el.value = val };
             const onEl = document.getElementById('wy-listening-enabled');
             if (onEl) onEl.checked = cfg.enabled === true;

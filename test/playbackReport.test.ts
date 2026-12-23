@@ -22,23 +22,57 @@ process.env.DATA_PATH = tmpDir
 
 let weblogOk = true
 let weblogCalls = 0
+let liteUploadCalls: any[] = []
+let liteUploadOk = true
+let litePrivilegeCalls = 0
+let litePrivilegeAlbumAudioId = 0
 const wyAccounts: Array<{ id: string; label: string; cookie: string; primary: boolean }> = []
+const liteAccounts: Array<{ id: string; label: string; cookie: string; primary: boolean }> = []
+const LITE_COOKIE = 'token=litetoken123; userid=424242; mid=abcdef0123456789; dfid=xyz'
 
 const fakeHttp = {
-  request: async (url: string) => {
-    if (String(url).includes('/eapi/feedback/weblog')) {
+  request: async (url: string, opts?: any) => {
+    const u = String(url)
+    if (u.includes('/eapi/feedback/weblog')) {
       weblogCalls++
-      return { body: weblogOk ? { code: 200 } : { code: 500 } }
+      return { statusCode: 200, body: weblogOk ? { code: 200 } : { code: 500 } }
     }
-    if (String(url).includes('/song/enhance/player/url')) {
-      return { body: { code: 200, data: [{ url: 'https://mock.example.com/song.mp3' }] } }
+    if (u.includes('/song/enhance/player/url')) {
+      return { statusCode: 200, body: { code: 200, data: [{ url: 'https://mock.example.com/song.mp3' }] } }
     }
-    return { body: Buffer.alloc(0) }
+    if (u.includes('/playhistory/youth/v1/upload_songs')) {
+      // 记录调用方发出去的 query 与 body，供断言签名口径/mxid/ot
+      liteUploadCalls.push({ url: u, method: opts?.method, headers: opts?.headers, body: opts?.body })
+      return {
+        statusCode: 200,
+        body: liteUploadOk
+          ? { status: 1, error_code: 0, data: { bp: '1797991163:1797991162:39693879' } }
+          : { status: 0, error_code: 20017, data: null },
+      }
+    }
+    if (u.includes('/v2/get_res_privilege/lite')) {
+      litePrivilegeCalls++
+      return {
+        statusCode: 200,
+        body: { status: 1, error_code: 0, data: [{ album_audio_id: litePrivilegeAlbumAudioId, hash: 'AFEA9FFE5D7F0EF0874119A363820D33' }] },
+      }
+    }
+    return { statusCode: 200, body: Buffer.alloc(0) }
   },
-  withTimeout: async (p: Promise<any>) => await p,
+  withTimeout: async <T>(p: Promise<T>) => await p,
+  parseCookie: (cookie: string) => {
+    const out: Record<string, string> = {}
+    for (const part of String(cookie || '').split(';')) {
+      const i = part.indexOf('=')
+      if (i <= 0) continue
+      out[part.slice(0, i).trim()] = part.slice(i + 1).trim()
+    }
+    return out
+  },
+  extFromUrl: (u: string) => (String(u).match(/\.(\w+)(?:$|\?)/) || [])[1] || 'mp3',
 }
 const fakeStore = {
-  getCookies: (id: string) => id === 'wy' ? wyAccounts.map(a => ({ ...a })) : [],
+  getCookies: (id: string) => id === 'wy' ? wyAccounts.map(a => ({ ...a })) : (id === 'kglite' ? liteAccounts.map(a => ({ ...a })) : []),
   getMusicAccountDataDir: () => tmpDir,
 }
 const fakeResolver = {
@@ -47,9 +81,10 @@ const fakeResolver = {
 
 const origLoad = (Module as any)._load
 ;(Module as any)._load = function (request: string, parent: any, isMain: boolean) {
-  if (parent?.filename?.includes('musicAccount') && request === './http') return fakeHttp
-  if (parent?.filename?.includes('musicAccount') && request === './store') return fakeStore
-  if (parent?.filename?.includes('musicAccount') && request === './resolvers/netease') return fakeResolver
+  const fromMusicAccount = !!parent?.filename?.includes('musicAccount')
+  if (fromMusicAccount && (request === './http' || request === '../http')) return fakeHttp
+  if (fromMusicAccount && (request === './store' || request === '../store')) return fakeStore
+  if (fromMusicAccount && request === './resolvers/netease') return fakeResolver
   return origLoad.call(this, request, parent, isMain)
 }
 
@@ -65,13 +100,18 @@ function setConfig(cfg: Record<string, any>): void {
 function reset(): void {
   weblogOk = true
   weblogCalls = 0
+  liteUploadCalls = []
+  liteUploadOk = true
+  litePrivilegeCalls = 0
+  litePrivilegeAlbumAudioId = 0
   wyAccounts.splice(0, wyAccounts.length)
-  for (const f of [LEDGER(), LISTEN_LEDGER(), path.join(tmpDir, 'netease-listening-devices.json')]) {
+  liteAccounts.splice(0, liteAccounts.length)
+  for (const f of [LEDGER(), LISTEN_LEDGER(), path.join(tmpDir, 'netease-listening-devices.json'), path.join(tmpDir, 'kglite-playback-report-ledger.json')]) {
     try { fs.unlinkSync(f) } catch { /* 不存在 */ }
   }
   // 清掉模块内的进程内限流状态：重新 require 一份干净模块
   for (const k of Object.keys(require.cache)) {
-    if (k.includes('playbackReport') || k.includes('neteaseListening')) delete require.cache[k]
+    if (k.includes('playbackReport') || k.includes('neteaseListening') || k.includes('resolvers\\kglite') || k.includes('resolvers/kglite')) delete require.cache[k]
   }
 }
 
@@ -90,14 +130,51 @@ const BASE_INPUT = {
   username: 'admin',
 }
 
-test('默认配置：enabled 默认开、sources 只开 wy、阈值 30', () => {
+test('默认配置：enabled 默认开、sources wy 开 / kglite 关、阈值 30', () => {
   setConfig({})
   const m = require('../src/server/musicAccount/playbackReport')
   const cfg = m.getPlaybackReportConfig()
   assert.equal(cfg.enabled, true, 'playbackReport.enabled 默认必须为 true')
   assert.equal(cfg.sources.wy, true)
+  assert.equal(cfg.sources.kglite, false, 'kglite 默认关（用户 2026-12-23 拍板）')
   assert.equal(cfg.minSeconds, 30)
   assert.equal(cfg.dailyLimit, 200)
+})
+
+test('分平台开关写入：只认已接通的平台，未提到的平台保持原值', () => {
+  const m = require('../src/server/musicAccount/playbackReport')
+  assert.deepEqual(m.PLAYBACK_REPORT_SOURCES, ['wy', 'kglite'], '已接通 wy / kglite')
+  // 关掉 wy
+  assert.deepEqual(m.mergePlaybackReportSources({ wy: false }, { wy: true }), { wy: false })
+  // 已经是关的，面板里再打开
+  assert.deepEqual(m.mergePlaybackReportSources({ wy: true }, { wy: false }), { wy: true })
+  // 非白名单平台写不进来（tx 还没接上报，别让面板造出假开关）
+  assert.deepEqual(m.mergePlaybackReportSources({ tx: true }, { wy: true }), { wy: true })
+  // kglite 可以单独打开，不影响 wy
+  assert.deepEqual(m.mergePlaybackReportSources({ kglite: true }, { wy: true, kglite: false }), { wy: true, kglite: true })
+  // 非布尔值不认（字符串 'false' 不能被当成开着）
+  assert.deepEqual(m.mergePlaybackReportSources({ wy: 'false' }, { wy: true }), { wy: true })
+  // 配置里手写的未知键不会被面板保存抹掉
+  assert.deepEqual(m.mergePlaybackReportSources({ wy: false }, { wy: true, future: true }), { wy: false, future: true })
+  // 坏输入不炸：null / 数组 / 字符串都当没写
+  assert.deepEqual(m.mergePlaybackReportSources(null, { wy: true }), { wy: true })
+  assert.deepEqual(m.mergePlaybackReportSources({ wy: true }, 'oops'), { wy: true })
+})
+
+test('分平台开关关掉 wy 后：上报走 source_off（总闸仍开）', async () => {
+  reset()
+  setConfig({ ...BASE_CFG, 'musicAccount.enabled': true, 'musicAccount.playbackReport.sources': { wy: false } })
+  wyAccounts.push({ id: 'default', label: '主账号', cookie: 'MUSIC_U=secret-cookie; __csrf=1111111111111111', primary: true })
+  const m = require('../src/server/musicAccount/playbackReport')
+  const r = await m.reportPlayback({ ...BASE_INPUT })
+  assert.equal(r.reported, false)
+  assert.equal(r.reason, 'source_off')
+  assert.equal(weblogCalls, 0, '平台开关关掉后不能发任何 weblog 请求')
+  // 同一个配置把 wy 打开 → 又能报
+  setConfig({ ...BASE_CFG, 'musicAccount.enabled': true, 'musicAccount.playbackReport.sources': { wy: true } })
+  const r2 = await m.reportPlayback({ ...BASE_INPUT })
+  assert.equal(r2.reported, true, '打开分平台开关后应立即恢复上报')
+  assert.ok(weblogCalls > 0, '恢复后必须真的发了 weblog 请求')
 })
 
 test('判定链：非账号取链一律拒绝', async () => {
@@ -219,7 +296,154 @@ test('失败不计配额；连续 3 次失败后熔断', async () => {
     assert.equal(r.reason, 'upstream_failed')
   }
   const fourth = await m.reportPlayback({ ...BASE_INPUT, songId: '999' })
-  assert.equal(fourth.reason, 'cooldown', '连续失败 3 次后应进入冷却')
+  assert.equal(fourth.reason, 'cooldown', '连续 3 次失败后应进入冷却')
   assert.ok(!fs.existsSync(LEDGER()) || JSON.parse(fs.readFileSync(LEDGER(), 'utf-8')).days === undefined
     || JSON.stringify(JSON.parse(fs.readFileSync(LEDGER(), 'utf-8')).days) === '{}', '失败不应写入账本')
+})
+
+// ---------------- 酷狗概念版（kglite） ----------------
+
+const LITE_HASH = 'AFEA9FFE5D7F0EF0874119A363820D33'
+const LITE_INPUT = {
+  source: 'kglite',
+  sourceId: 'account:kglite',
+  songId: `kglite_${LITE_HASH.toLowerCase()}`,
+  albumAudioId: 39693879,
+  playedSeconds: 45,
+  durationSec: 240,
+  username: 'admin',
+}
+const LITE_CFG = { ...BASE_CFG, 'musicAccount.playbackReport.sources': { wy: true, kglite: true } }
+const LITE_LEDGER = () => path.join(tmpDir, 'kglite-playback-report-ledger.json')
+
+test('kglite：默认关 → source_off；手动打开后走 upload_songs，mxid/ot/签名口径全对', async () => {
+  reset()
+  setConfig({ ...BASE_CFG }) // 默认 sources：wy 开、kglite 关
+  liteAccounts.push({ id: 'lite1', label: '概念版主号', cookie: LITE_COOKIE, primary: true })
+  const m = require('../src/server/musicAccount/playbackReport')
+  const off = await m.reportPlayback({ ...LITE_INPUT })
+  assert.equal(off.reported, false)
+  assert.equal(off.reason, 'source_off', 'kglite 默认关（用户拍板）')
+  assert.equal(liteUploadCalls.length, 0)
+
+  setConfig({ ...LITE_CFG })
+  const r = await m.reportPlayback({ ...LITE_INPUT })
+  assert.equal(r.reported, true, JSON.stringify(r))
+  assert.equal(r.seconds, 45)
+  assert.equal(liteUploadCalls.length, 1, '应恰好调一次 upload_songs')
+  const call = liteUploadCalls[0]
+  assert.equal(call.method, 'post')
+  const u = new URL(call.url)
+  // 签名口径：query 只有 dfid/mid/uuid/appid/clientver/clienttime + signature，
+  // token/userid 绝不能出现在 query（多签两个参数服务端会判签名错）
+  assert.equal(u.searchParams.get('appid'), '3116')
+  assert.equal(u.searchParams.get('clientver'), '11640')
+  assert.ok(u.searchParams.get('signature'), '必须带 signature')
+  assert.equal(u.searchParams.get('token'), null, 'token 不能在 query（本接口凭据只在 body）')
+  assert.equal(u.searchParams.get('userid'), null, 'userid 不能在 query')
+  assert.equal(u.searchParams.has('token') || u.searchParams.has('userid'), false)
+  // UA 必须是 HistoryCloudUploadSongsProtocol 这一版
+  assert.match(String(call.headers['User-Agent']), /HistoryCloudUploadSongsProtocol/)
+  const body = JSON.parse(call.body)
+  assert.equal(body.type, 1)
+  assert.equal(body.userid, 424242)
+  assert.equal(body.token, 'litetoken123')
+  assert.equal(body.songs.length, 1)
+  assert.equal(body.songs[0].mxid, 39693879, 'mxid 必须来自 albumAudioId')
+  assert.equal(body.songs[0].op, 1)
+  assert.equal(body.songs[0].pc, 1)
+  const now = Math.floor(Date.now() / 1000)
+  assert.ok(Math.abs(now - 45 - body.songs[0].ot) <= 3, 'ot 应是播放结束时间 = 现在 - 已播秒数')
+  // 独立账本：kglite 一本，wy 那本不能动
+  assert.ok(fs.existsSync(LITE_LEDGER()), 'kglite 必须有自己的账本')
+  assert.ok(!fs.existsSync(LEDGER()), 'kglite 上报绝不能写 wy 的账本')
+  const led = JSON.parse(fs.readFileSync(LITE_LEDGER(), 'utf-8'))
+  const day = Object.values(led.days)[0] as any
+  assert.equal(day.accounts[0].id, 'lite1')
+  assert.equal(day.accounts[0].count, 1)
+  assert.ok(day.accounts[0].songAt.mx39693879 > 0, '账本按 mxid 记冷却')
+})
+
+test('kglite：没带 albumAudioId 时按 hash 现查 mxid（privilege 兜底）', async () => {
+  reset()
+  setConfig({ ...LITE_CFG })
+  liteAccounts.push({ id: 'lite1', label: '概念版主号', cookie: LITE_COOKIE, primary: true })
+  litePrivilegeAlbumAudioId = 39693879
+  const m = require('../src/server/musicAccount/playbackReport')
+  const r = await m.reportPlayback({ ...LITE_INPUT, albumAudioId: 0 })
+  assert.equal(r.reported, true, JSON.stringify(r))
+  assert.equal(litePrivilegeCalls, 1, '缺 mxid 时应查一次 privilege')
+  assert.equal(JSON.parse(liteUploadCalls[0].body).songs[0].mxid, 39693879)
+})
+
+test('kglite：查不到 mxid → missing_mxid，不发 upload_songs；hash 非法 → bad_song_id', async () => {
+  reset()
+  setConfig({ ...LITE_CFG })
+  liteAccounts.push({ id: 'lite1', label: '概念版主号', cookie: LITE_COOKIE, primary: true })
+  litePrivilegeAlbumAudioId = 0
+  const m = require('../src/server/musicAccount/playbackReport')
+  const r = await m.reportPlayback({ ...LITE_INPUT, albumAudioId: 0 })
+  assert.equal(r.reported, false)
+  assert.equal(r.reason, 'missing_mxid')
+  assert.equal(liteUploadCalls.length, 0)
+  const bad = await m.reportPlayback({ ...LITE_INPUT, songId: 'not_a_hash', albumAudioId: 0 })
+  assert.equal(bad.reason, 'bad_song_id')
+})
+
+test('kglite：非账号通道（extra: / local-cache）不报；平台账号通道关掉不报', async () => {
+  reset()
+  setConfig({ ...LITE_CFG })
+  liteAccounts.push({ id: 'lite1', label: '概念版主号', cookie: LITE_COOKIE, primary: true })
+  const m = require('../src/server/musicAccount/playbackReport')
+  for (const sourceId of ['extra:kglite', 'local-cache', 'account:kg', '']) {
+    const r = await m.reportPlayback({ ...LITE_INPUT, sourceId })
+    assert.equal(r.reason, 'not_account_channel', `sourceId=${sourceId}`)
+  }
+  assert.equal(liteUploadCalls.length, 0)
+  setConfig({ ...LITE_CFG, 'musicAccount.enabled': false })
+  assert.equal((await m.reportPlayback({ ...LITE_INPUT })).reason, 'account_channel_off')
+})
+
+test('kglite：上游失败（status=0）→ upstream_failed，不写账本；连败 3 次熔断', async () => {
+  reset()
+  liteUploadOk = false
+  setConfig({ ...LITE_CFG, 'musicAccount.playbackReport.sameSongCooldownMinutes': 0, 'musicAccount.playbackReport.minIntervalSeconds': 0 })
+  liteAccounts.push({ id: 'lite1', label: '概念版主号', cookie: LITE_COOKIE, primary: true })
+  const m = require('../src/server/musicAccount/playbackReport')
+  for (let i = 0; i < 3; i++) {
+    const r = await m.reportPlayback({ ...LITE_INPUT, albumAudioId: 39693879 + i })
+    assert.equal(r.reported, false)
+    assert.equal(r.reason, 'upstream_failed')
+  }
+  const fourth = await m.reportPlayback({ ...LITE_INPUT, albumAudioId: 99999999 })
+  assert.equal(fourth.reason, 'cooldown')
+  assert.ok(!fs.existsSync(LITE_LEDGER()), '失败不写账本')
+})
+
+test('kglite：同 mxid 冷却去重（换 hash 写法也认同一首）', async () => {
+  reset()
+  setConfig({ ...LITE_CFG })
+  liteAccounts.push({ id: 'lite1', label: '概念版主号', cookie: LITE_COOKIE, primary: true })
+  const m = require('../src/server/musicAccount/playbackReport')
+  assert.equal((await m.reportPlayback({ ...LITE_INPUT })).reported, true)
+  const again = await m.reportPlayback({ ...LITE_INPUT, songId: LITE_HASH.toLowerCase() })
+  assert.equal(again.reported, false)
+  assert.equal(again.reason, 'same_song_cooldown')
+  assert.equal(again.deduped, true)
+  assert.equal(liteUploadCalls.length, 1)
+})
+
+test('账号通道保留：wy 与 kglite 互不影响（各自账本/各自账号）', async () => {
+  reset()
+  setConfig({ ...LITE_CFG })
+  wyAccounts.push({ id: 'w1', label: '网易云主号', cookie: 'MUSIC_U=aaa; __csrf=1111111111111111', primary: true })
+  liteAccounts.push({ id: 'lite1', label: '概念版主号', cookie: LITE_COOKIE, primary: true })
+  const m = require('../src/server/musicAccount/playbackReport')
+  const a = await m.reportPlayback({ ...BASE_INPUT })
+  const b = await m.reportPlayback({ ...LITE_INPUT })
+  assert.equal(a.reported, true)
+  assert.equal(b.reported, true)
+  assert.ok(fs.existsSync(LEDGER()) && fs.existsSync(LITE_LEDGER()))
+  assert.equal(weblogCalls > 0, true)
+  assert.equal(liteUploadCalls.length, 1)
 })

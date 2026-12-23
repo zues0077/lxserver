@@ -2300,7 +2300,14 @@ const normalizeSongInfo = (songInfo: any) => {
 
     case 'kg': // 酷狗
       if (!songInfo.hash && meta.hash) songInfo.hash = meta.hash
+      // 混音 id（= MixSongID = album_audio_id）：播放历史上报的 mxid，沿用 meta 里存的那份
+      if (!songInfo.albumAudioId && meta.albumAudioId) songInfo.albumAudioId = meta.albumAudioId
       // 兼容某些 SDK 可能需要的 songmid 格式 (数字_哈希 或 仅哈Hash)
+      break
+
+    case 'kglite': // 酷狗概念版
+      if (!songInfo.hash && meta.hash) songInfo.hash = meta.hash
+      if (!songInfo.albumAudioId && meta.albumAudioId) songInfo.albumAudioId = meta.albumAudioId
       break
 
     case 'tx': // 腾讯
@@ -8663,7 +8670,9 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           'user.enablePublicNonAdminServerCache': global.lx.config['user.enablePublicNonAdminServerCache'] ?? false,
           // 播放层听歌时长上报：播放器读这两个值决定要不要计时/上报（阈值不硬编码在页面里）
           'playbackReport.enabled': global.lx.config['musicAccount.playbackReport.enabled'] !== false,
-          'playbackReport.minSeconds': musicAccount.getPlaybackReportConfig().minSeconds
+          'playbackReport.minSeconds': musicAccount.getPlaybackReportConfig().minSeconds,
+          // 分平台开关：播放器据此判断本站开的平台（面板里关掉 wy 后，不刷新页面也能停）
+          'playbackReport.sources': musicAccount.getPlaybackReportConfig().sources
         }))
         return
       }
@@ -13578,6 +13587,8 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             'musicAccount.playbackReport.minIntervalSeconds': musicAccount.getPlaybackReportConfig().minIntervalSeconds,
             'musicAccount.playbackReport.sameSongCooldownMinutes': musicAccount.getPlaybackReportConfig().sameSongCooldownMinutes,
             'musicAccount.playbackReport.dailyLimit': musicAccount.getPlaybackReportConfig().dailyLimit,
+            // 分平台开关（只含已接通上报的平台）：面板/接口都能看见「哪个平台在报」
+            'musicAccount.playbackReport.sources': musicAccount.getPlaybackReportConfig().sources,
             // 登录态续期：每账号 6~8 天随机一次，账号之间自动错开
             'musicAccount.kglite.tokenRefresh': musicAccount.getKugouLiteTokenRefreshConfig().enabled,
             'musicAccount.kglite.tokenRefreshMinDays': musicAccount.getKugouLiteTokenRefreshConfig().minDays,
@@ -13937,6 +13948,13 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               if (newConfig['musicAccount.playbackReport.dailyLimit'] !== undefined) {
                 const m = Number(newConfig['musicAccount.playbackReport.dailyLimit'])
                 if (Number.isFinite(m)) global.lx.config['musicAccount.playbackReport.dailyLimit'] = Math.min(5000, Math.max(1, Math.floor(m)))
+              }
+              // 分平台开关：只认已接通上报的平台与布尔值，未提到的平台保持原值
+              if (newConfig['musicAccount.playbackReport.sources'] !== undefined) {
+                global.lx.config['musicAccount.playbackReport.sources'] = musicAccount.mergePlaybackReportSources(
+                  newConfig['musicAccount.playbackReport.sources'],
+                  global.lx.config['musicAccount.playbackReport.sources'],
+                )
               }
               if (kgliteScheduleDirty) musicAccount.rescheduleKugouLiteVipAutoClaim()
 
@@ -14835,6 +14853,13 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             if (typeof patch.playbackReportMinSeconds === 'number' && Number.isFinite(patch.playbackReportMinSeconds)) {
               global.lx.config['musicAccount.playbackReport.minSeconds'] = Math.min(600, Math.max(5, Math.floor(patch.playbackReportMinSeconds)))
             }
+            // 分平台开关（只含已接通上报的平台）：与总闸一样可就地开关，未提到的平台保持原值
+            if (patch.playbackReportSources && typeof patch.playbackReportSources === 'object' && !Array.isArray(patch.playbackReportSources)) {
+              global.lx.config['musicAccount.playbackReport.sources'] = musicAccount.mergePlaybackReportSources(
+                patch.playbackReportSources,
+                global.lx.config['musicAccount.playbackReport.sources'],
+              )
+            }
             if (typeof patch.kgliteRounds === 'number' && Number.isFinite(patch.kgliteRounds)) {
               global.lx.config['musicAccount.kglite.rounds'] = Math.min(24, Math.max(1, Math.floor(patch.kgliteRounds)))
               kgliteDirty = true
@@ -14956,6 +14981,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               neteaseListening: neteaseListeningCfg,
               playbackReportEnabled: global.lx.config['musicAccount.playbackReport.enabled'] !== false,
               playbackReportMinSeconds: musicAccount.getPlaybackReportConfig().minSeconds,
+              playbackReportSources: musicAccount.getPlaybackReportConfig().sources,
               autoSwitch: global.lx.config['musicAccount.autoSwitch'] || {},
               healthCheck: musicAccount.getHealthCheckState(),
             } }))

@@ -1,10 +1,15 @@
 /**
- * 播放层听歌时长上报（一期：仅网易云 wy）。
+ * 播放层听歌时长上报（wy 网易云 + kglite 酷狗概念版）。
  *
  * 和「自动听歌刷等级」（neteaseListening.ts）的区别：
  *   - 自动听歌是定时任务，自己挑歌、自己拉流、自己等待，为了刷等级；
  *   - 这里是用户自己正常听歌，播放器在前端累计真实已播秒数后回调上报，
  *     让平台账号把「用户确实听了这首歌」记进账号行为记录（和官方 App 一致）。
+ *
+ * 两个平台的上报通道：
+ *   - wy：账号 Cookie 发 weblog（startplay + play 双事件），见 neteaseListening.reportNeteasePlay；
+ *   - kglite：概念版 App 协议 /playhistory/youth/v1/upload_songs，mxid = MixSongID = album_audio_id，
+ *     见 resolvers/kglite.reportLitePlay。kglite 账号默认关（用户 2026-12-23 拍板）。
  *
  * 判定口径（用户 2026-12-23 定稿）：
  *   - 只有「账号取链」成功的播放才报：/api/music/url 返回 sourceId === 'account:<source>'；
@@ -12,23 +17,50 @@
  *   - 退回自定义音源的播放不报 —— 账号没被用到，平台侧也没有对应的播放行为可记。
  *
  * 隔离要求（互审结论）：
- *   - 独立账本 netease-playback-report-ledger.json，绝不写入 netease-listening-ledger.json，
+ *   - 独立账本（每平台一本），绝不写入 netease-listening-ledger.json，
  *     否则会占满自动听歌任务的每日首数配额（want = dailyTarget - state.played）。
  *   - 独立限流：同账号最小间隔、同账号同歌冷却、单账号每日上限、连续失败熔断。
- *   - 日志只写 账号名 + itemId + songId + 秒数 + 返回 code，绝不写 Cookie / token。
+ *   - 日志只写 账号名 + itemId/mxid + 秒数 + 返回码，绝不写 Cookie / token。
  */
 import fs from 'node:fs'
 import path from 'node:path'
 import { getMusicAccountDataDir, getCookies } from './store'
 import { isUserAllowed } from './permission'
 import { reportNeteasePlay } from './neteaseListening'
+import { reportLitePlay, lookupAlbumAudioId } from './resolvers/kglite'
 
 // ---------------- 配置 ----------------
+
+/** 已接通播放上报的平台白名单：设置页只允许对它们开关（wy 用 weblog，kglite 用 upload_songs） */
+export const PLAYBACK_REPORT_SOURCES = ['wy', 'kglite']
+
+/** 各平台默认开关：wy 默认开（用户 2026-12-23 拍板），kglite 默认关（用户同一天拍板，要手点才开） */
+const DEFAULT_SOURCES: Record<string, boolean> = { wy: true, kglite: false }
+
+/** 规整「分平台开关」写入：只认白名单内的平台、只认布尔值，合并进现有配置（没提到的平台保持原值） */
+export function mergePlaybackReportSources(patch: any, prev: any): Record<string, boolean> {
+  const out: Record<string, boolean> = {}
+  // 已存在的键原样保留（连手写在 config.js 里的 kglite:false 也留着，
+  // 免得面板保存一次就把它抹掉——白名单只管「哪些平台能从面板写」）
+  if (prev && typeof prev === 'object' && !Array.isArray(prev)) {
+    for (const [k, v] of Object.entries(prev as Record<string, any>)) {
+      out[String(k)] = v !== false
+    }
+  }
+  if (patch && typeof patch === 'object' && !Array.isArray(patch)) {
+    for (const [k, v] of Object.entries(patch as Record<string, any>)) {
+      if (!PLAYBACK_REPORT_SOURCES.includes(String(k))) continue
+      if (typeof v !== 'boolean') continue
+      out[String(k)] = v
+    }
+  }
+  return out
+}
 
 export interface PlaybackReportConfig {
   /** 总开关（默认开） */
   enabled: boolean
-  /** 按平台开关：一期只有 wy */
+  /** 按平台开关：只含已接通上报的平台（wy / kglite） */
   sources: Record<string, boolean>
   /** 至少播满多少秒才上报（前端也读这个值当阈值，不硬编码） */
   minSeconds: number
@@ -52,14 +84,14 @@ function num(key: string, def: number, min: number, max: number): number {
 export function getPlaybackReportConfig(): PlaybackReportConfig {
   const c = config()
   const rawSources = c['musicAccount.playbackReport.sources']
-  const sources: Record<string, boolean> = { wy: true }
+  const sources: Record<string, boolean> = { ...DEFAULT_SOURCES }
   if (rawSources && typeof rawSources === 'object' && !Array.isArray(rawSources)) {
     for (const [k, v] of Object.entries(rawSources as Record<string, any>)) {
       sources[String(k)] = v !== false
     }
   }
   return {
-    // 用户 2026-12-23 拍板：默认开（一期只对 wy 生效）
+    // 用户 2026-12-23 拍板：默认开（wy 默认报，kglite 默认关）
     enabled: c['musicAccount.playbackReport.enabled'] !== false,
     sources,
     minSeconds: num('musicAccount.playbackReport.minSeconds', 30, 5, 600),
@@ -71,7 +103,14 @@ export function getPlaybackReportConfig(): PlaybackReportConfig {
 
 // ---------------- 独立账本 ----------------
 
-const LEDGER_FILE = 'netease-playback-report-ledger.json'
+/**
+ * 按平台各用一本账：网易云沿用既有文件名（不破坏已上线的账本与测试），概念版另起一本。
+ * 绝不复用 netease-listening-ledger.json —— 那本记的是自动听歌任务的每日配额。
+ */
+const LEDGER_FILES: Record<string, string> = {
+  wy: 'netease-playback-report-ledger.json',
+  kglite: 'kglite-playback-report-ledger.json',
+}
 const KEEP_DAYS = 14
 
 interface ReportAccountEntry {
@@ -98,22 +137,23 @@ const EMPTY: ReportLedgerFile = { version: 1, days: {} }
 function dayKey(d: Date = new Date()): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
-function ledgerPath(): string {
-  return path.join(getMusicAccountDataDir(), LEDGER_FILE)
+function ledgerPath(source: string): string {
+  return path.join(getMusicAccountDataDir(), LEDGER_FILES[source] || `playback-report-ledger-${source}.json`)
 }
-function readLedger(): ReportLedgerFile {
+function readLedger(source: string): ReportLedgerFile {
   try {
-    if (!fs.existsSync(ledgerPath())) return { ...EMPTY, days: {} }
-    const parsed = JSON.parse(fs.readFileSync(ledgerPath(), 'utf-8'))
+    const file = ledgerPath(source)
+    if (!fs.existsSync(file)) return { ...EMPTY, days: {} }
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf-8'))
     if (!parsed || typeof parsed !== 'object' || !parsed.days) return { ...EMPTY, days: {} }
     return { version: 1, days: parsed.days }
   } catch {
     return { ...EMPTY, days: {} }
   }
 }
-function writeLedger(data: ReportLedgerFile): void {
+function writeLedger(source: string, data: ReportLedgerFile): void {
   try {
-    const file = ledgerPath()
+    const file = ledgerPath(source)
     const tmp = `${file}.tmp`
     fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 })
     fs.renameSync(tmp, file)
@@ -127,13 +167,13 @@ function pruneLedger(data: ReportLedgerFile): void {
   for (const k of keys.slice(0, keys.length - KEEP_DAYS)) delete data.days[k]
 }
 
-function todayEntry(id: string): ReportAccountEntry | null {
-  const day = readLedger().days[dayKey()]
+function todayEntry(source: string, id: string): ReportAccountEntry | null {
+  const day = readLedger(source).days[dayKey()]
   return day?.accounts?.find(a => a.id === id) || null
 }
 
-function recordReported(id: string, label: string, songId: string): void {
-  const data = readLedger()
+function recordReported(source: string, id: string, label: string, songId: string): void {
+  const data = readLedger(source)
   const key = dayKey()
   const day: ReportDay = data.days[key] || { date: key, accounts: [], updatedAt: 0 }
   let e = day.accounts.find(a => a.id === id)
@@ -149,11 +189,12 @@ function recordReported(id: string, label: string, songId: string): void {
   day.updatedAt = Date.now()
   data.days[key] = day
   pruneLedger(data)
-  writeLedger(data)
+  writeLedger(source, data)
 }
 
 // ---------------- 限流 / 熔断（进程内） ----------------
 
+/** 进程内状态一律按 `平台|账号` 作键：wy 与 kglite 的账号 id 各自生成，不能只按 id */
 const lastReportAt = new Map<string, number>()
 const lastSongAt = new Map<string, number>()
 const failCount = new Map<string, number>()
@@ -177,6 +218,8 @@ export interface PlaybackReportInput {
   source?: string
   sourceId?: string
   songId?: string
+  /** 酷狗概念版专用：混音 id（= MixSongID = album_audio_id），upload_songs 的 mxid 就是它 */
+  albumAudioId?: string | number
   playedSeconds?: number
   durationSec?: number
   playlistId?: string
@@ -223,15 +266,26 @@ export async function reportPlayback(input: PlaybackReportInput): Promise<Playba
   if (!cfg.enabled) return refuse('switch_off')
   const source = String(input.source || '').trim().toLowerCase()
   if (!source) return refuse('source_off')
-  // 白名单：只有显式开了的平台才上报（一期配置里只有 wy: true）
+  // 白名单：只有显式开了的平台才上报（默认 wy 开、kglite 关，面板可手点）
   if (cfg.sources[source] !== true) return refuse('source_off')
   // 只认账号取链：sourceId 必须原样是 account:<source>
   if (String(input.sourceId || '') !== `account:${source}`) return refuse('not_account_channel')
   // 账号通道开关：总开关关掉后不该再往平台发
   if (config()['musicAccount.enabled'] !== true) return refuse('account_channel_off')
 
-  const songId = String(input.songId || '').replace(/^wy_/, '').trim()
+  const rawSongId = String(input.songId || '').trim()
+  const songId = rawSongId.replace(/^wy_/, '')
   if (source === 'wy' && !/^\d+$/.test(songId)) return refuse('bad_song_id')
+  // 酷狗概念版：songId 是 32 位 hash（前端 kglite_<hash> / kg_<hash>），真正的上报 id 是 mxid
+  let mxid = Math.floor(Number(input.albumAudioId) || 0)
+  const liteHash = source === 'kglite' ? normalizeKgliteHash(rawSongId) : ''
+  if (source === 'kglite') {
+    if (!mxid && /^\d+$/.test(songId)) mxid = Number(songId)
+    if (!mxid && !liteHash) return refuse('bad_song_id')
+  }
+  // 去重/冷却键：wy 用歌曲 id；kglite 优先用 mxid（拿不到才退回 hash）
+  const dedupeKey = source === 'kglite' ? (mxid ? `mx${mxid}` : `h${liteHash}`) : songId
+  if (!dedupeKey) return refuse('bad_song_id')
 
   const sec = clampReportSeconds(input.playedSeconds, input.durationSec, cfg.minSeconds)
   if (!sec.ok) return refuse('too_short', sec.seconds)
@@ -240,65 +294,97 @@ export async function reportPlayback(input: PlaybackReportInput): Promise<Playba
 
   const acct = pickPrimaryAccount(source)
   if (!acct) return refuse('no_account')
+  const acctKey = `${source}|${acct.id}`
 
   const now = Date.now()
-  const cool = cooldownUntil.get(acct.id) || 0
+  const cool = cooldownUntil.get(acctKey) || 0
   if (now < cool) return refuse('cooldown', sec.seconds)
 
-  const sameKey = `${acct.id}|${songId}`
+  const sameKey = `${acctKey}|${dedupeKey}`
   const memSongAt = lastSongAt.get(sameKey) || 0
-  const ledSongAt = Number(todayEntry(acct.id)?.songAt?.[songId] || 0)
+  const ledSongAt = Number(todayEntry(source, acct.id)?.songAt?.[dedupeKey] || 0)
   const songAt = Math.max(memSongAt, ledSongAt)
   if (cfg.sameSongCooldownMinutes > 0 && songAt && now - songAt < cfg.sameSongCooldownMinutes * 60_000) {
     return refuse('same_song_cooldown', sec.seconds, true)
   }
 
-  const entry = todayEntry(acct.id)
+  const entry = todayEntry(source, acct.id)
   if (entry && entry.count >= cfg.dailyLimit) return refuse('daily_limit', sec.seconds)
 
-  const lastAt = lastReportAt.get(acct.id) || 0
+  const lastAt = lastReportAt.get(acctKey) || 0
   if (cfg.minIntervalSeconds > 0 && lastAt && now - lastAt < cfg.minIntervalSeconds * 1000) {
     return refuse('rate_limited', sec.seconds)
   }
 
   const playlistId = String(input.playlistId || '0') || '0'
 
-  return await enqueue(acct.id, async () => {
+  return await enqueue(acctKey, async () => {
     // 入队后再看一眼冷却（排队期间可能别的请求刚报过同一首）
     const qNow = Date.now()
-    const qSong = Math.max(lastSongAt.get(sameKey) || 0, Number(todayEntry(acct.id)?.songAt?.[songId] || 0))
+    const qSong = Math.max(lastSongAt.get(sameKey) || 0, Number(todayEntry(source, acct.id)?.songAt?.[dedupeKey] || 0))
     if (cfg.sameSongCooldownMinutes > 0 && qSong && qNow - qSong < cfg.sameSongCooldownMinutes * 60_000) {
       return refuse('same_song_cooldown', sec.seconds, true)
     }
-    lastReportAt.set(acct.id, qNow)
+    lastReportAt.set(acctKey, qNow)
     try {
+      if (source === 'kglite') {
+        // mxid 缺失时按 hash 现查（老歌单/其它入口来的歌没有 albumAudioId）
+        if (!mxid && liteHash) mxid = await lookupAlbumAudioId(liteHash, acct.cookie)
+        if (!mxid) {
+          console.log(`[平台账号] 播放上报｜${acct.label}（${acct.id}）｜歌 ${dedupeKey}｜${sec.seconds}s：失败（查不到 mxid）`)
+          return refuse('missing_mxid', sec.seconds)
+        }
+        lastSongAt.set(`${acctKey}|mx${mxid}`, Date.now())
+        lastSongAt.set(sameKey, Date.now())
+        const r = await reportLitePlay(acct.cookie, mxid, { playedSeconds: sec.seconds })
+        if (r.ok) {
+          failCount.set(acctKey, 0)
+          recordReported(source, acct.id, acct.label, `mx${mxid}`)
+          console.log(`[平台账号] 播放上报｜${acct.label}（${acct.id}）｜mxid ${mxid}｜${sec.seconds}s：成功${r.bp ? `（bp=${r.bp}）` : ''}`)
+          return { accepted: true, reported: true, seconds: sec.seconds, deduped: false }
+        }
+        const fails = (failCount.get(acctKey) || 0) + 1
+        failCount.set(acctKey, fails)
+        if (fails >= FAIL_THRESHOLD) {
+          cooldownUntil.set(acctKey, Date.now() + FAIL_COOLDOWN_MS)
+          failCount.set(acctKey, 0)
+        }
+        console.log(`[平台账号] 播放上报｜${acct.label}（${acct.id}）｜mxid ${mxid}｜${sec.seconds}s：失败（status=${r.status ?? '-'} error_code=${r.errorCode ?? '-'}）`)
+        return refuse('upstream_failed', sec.seconds)
+      }
       const r = await reportNeteasePlay(acct.cookie, songId, playlistId, sec.seconds)
       if (r.ok) {
         lastSongAt.set(sameKey, Date.now())
-        failCount.set(acct.id, 0)
-        recordReported(acct.id, acct.label, songId)
+        failCount.set(acctKey, 0)
+        recordReported(source, acct.id, acct.label, dedupeKey)
         console.log(`[平台账号] 播放上报｜${acct.label}（${acct.id}）｜歌 ${songId}｜${sec.seconds}s：成功`)
         return { accepted: true, reported: true, seconds: sec.seconds, deduped: false }
       }
-      const fails = (failCount.get(acct.id) || 0) + 1
-      failCount.set(acct.id, fails)
+      const fails = (failCount.get(acctKey) || 0) + 1
+      failCount.set(acctKey, fails)
       if (fails >= FAIL_THRESHOLD) {
-        cooldownUntil.set(acct.id, Date.now() + FAIL_COOLDOWN_MS)
-        failCount.set(acct.id, 0)
+        cooldownUntil.set(acctKey, Date.now() + FAIL_COOLDOWN_MS)
+        failCount.set(acctKey, 0)
       }
       console.log(`[平台账号] 播放上报｜${acct.label}（${acct.id}）｜歌 ${songId}｜${sec.seconds}s：失败（start=${r.startCode ?? '-'} play=${r.playCode ?? '-'}）`)
       return refuse('upstream_failed', sec.seconds)
     } catch (e: any) {
-      const fails = (failCount.get(acct.id) || 0) + 1
-      failCount.set(acct.id, fails)
+      const fails = (failCount.get(acctKey) || 0) + 1
+      failCount.set(acctKey, fails)
       if (fails >= FAIL_THRESHOLD) {
-        cooldownUntil.set(acct.id, Date.now() + FAIL_COOLDOWN_MS)
-        failCount.set(acct.id, 0)
+        cooldownUntil.set(acctKey, Date.now() + FAIL_COOLDOWN_MS)
+        failCount.set(acctKey, 0)
       }
-      console.log(`[平台账号] 播放上报｜${acct.label}（${acct.id}）｜歌 ${songId}｜${sec.seconds}s：异常（${e?.message || e}）`)
+      console.log(`[平台账号] 播放上报｜${acct.label}（${acct.id}）｜歌 ${dedupeKey}｜${sec.seconds}s：异常（${e?.message || e}）`)
       return refuse('upstream_failed', sec.seconds)
     }
   })
+}
+
+/** kglite 歌曲 id → hash：`kglite_<hash>` / `kg_<hash>` / 裸 32 位 hex，统一小写；不是 hash 返回空串 */
+function normalizeKgliteHash(raw: any): string {
+  const s = String(raw || '').trim().toLowerCase().replace(/^(?:kglite|kg)_/, '')
+  return /^[0-9a-f]{32}$/.test(s) ? s : ''
 }
 
 /** 取该平台的主账号（播放上报只认主账号，和取链一致） */
@@ -313,14 +399,20 @@ function pickPrimaryAccount(source: string): { id: string; label: string; cookie
   }
 }
 
-/** 供面板/诊断查看当天上报计数（只读，不发请求） */
-export function getPlaybackReportSummary(): { today: { date: string; accounts: Array<{ id: string; label: string; count: number }> } | null } {
-  const day = readLedger().days[dayKey()]
-  if (!day) return { today: null }
-  return {
-    today: {
-      date: day.date,
-      accounts: (day.accounts || []).map(a => ({ id: a.id, label: a.label, count: a.count || 0 })),
-    },
+/** 供面板/诊断查看当天上报计数（只读，不发请求）；按平台分组 */
+export function getPlaybackReportSummary(): {
+  today: { date: string; accounts: Array<{ id: string; label: string; count: number }> } | null
+  bySource: Record<string, { date: string; accounts: Array<{ id: string; label: string; count: number }> } | null>
+} {
+  const bySource: Record<string, { date: string; accounts: Array<{ id: string; label: string; count: number }> } | null> = {}
+  for (const src of PLAYBACK_REPORT_SOURCES) {
+    const day = readLedger(src).days[dayKey()]
+    bySource[src] = day
+      ? {
+          date: day.date,
+          accounts: (day.accounts || []).map(a => ({ id: a.id, label: a.label, count: a.count || 0 })),
+        }
+      : null
   }
+  return { today: bySource.wy || null, bySource }
 }
