@@ -48,28 +48,41 @@ export function clearMiguReportUidCache(): void {
   uidCache.clear()
 }
 
-/** 解析账号真实咪咕 userId：优先 Cookie 里的 uid/userid，否则用 pacmtoken 查 queryUserInfo */
-export async function resolveMiguReportUid(cookie: string): Promise<string> {
+/**
+ * 解析账号当前登录态的真实咪咕 userId（固定登录态口径，与网易云一致）。
+ *
+ * 优先用 pacmtoken 调 queryUserInfo 问平台「这份登录态是谁」，避免账号换号后
+ * 仍按旧条目 uid 上报到别人账号；仅当登录态查询失败时才退回 Cookie 明文或账号条目 uid。
+ * 真机 18 条 listen-freely/report 的 ce 里的 uid 与本接口返回的 userId 完全一致。
+ */
+export async function resolveMiguReportUid(cookie: string, accountUid?: string): Promise<string> {
   const cached = uidCache.get(cookie)
   if (cached) return cached
+  const pacm = parseCookie(cookie).pacmtoken || ''
+  if (pacm) {
+    try {
+      const res = await withTimeout(request('https://app.c.nf.migu.cn/pc/user/h5/queryUserInfo/v1.0', {
+        method: 'get',
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+          Cookie: `pacmtoken=${pacm}`,
+        },
+        timeout: 8000,
+      }), 8000, '咪咕用户信息')
+      const liveUid = pickUserIdFromBody(res?.body)
+      if (liveUid) {
+        uidCache.set(cookie, liveUid)
+        return liveUid
+      }
+    } catch {
+      // 查询失败时退回 Cookie / 账号条目里的 uid，不阻断上报
+    }
+  }
   const map = parseCookie(cookie)
   const direct = map.mg_auth_uid || map.userid || map.userId || map.uid || ''
-  if (/^\d{6,32}$/.test(direct)) {
-    uidCache.set(cookie, direct)
-    return direct
-  }
-  const pacm = map.pacmtoken || ''
-  const res = await withTimeout(request('https://app.c.nf.migu.cn/pc/user/h5/queryUserInfo/v1.0', {
-    method: 'get',
-    headers: {
-      'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
-      Cookie: pacm ? `pacmtoken=${pacm}` : cookie,
-    },
-    timeout: 8000,
-  }), 8000, '咪咕用户信息')
-  const uid = pickUserIdFromBody(res?.body)
-  if (uid) uidCache.set(cookie, uid)
-  return uid
+  const fallback = (accountUid && /^\d{6,32}$/.test(accountUid) ? accountUid : '') || (/^\d{6,32}$/.test(direct) ? direct : '')
+  if (fallback) uidCache.set(cookie, fallback)
+  return fallback
 }
 
 export interface MiguListenReportResult {
@@ -97,8 +110,8 @@ export async function reportMiguListenFreely(
   const scene = String(sceneId || '701000').trim()
   if (!MIGU_LISTEN_MODEL_IDS.has(scene)) throw new Error(`咪咕畅听 sceneId 不合法: ${scene}`)
   const sec = Math.max(1, Math.min(600, Math.floor(Number(listenSeconds) || 0)))
-  // 加密 cookie（三段冒号密文）里没有明文 uid/userid，优先用账号条目保存的 uid
-  const uid = (accountUid && /^\d{6,32}$/.test(accountUid) ? accountUid : '') || await resolveMiguReportUid(cookie)
+  // 固定登录态：优先实时问平台当前 Cookie 属于谁，避免账号换号后按旧 uid 上报
+  const uid = await resolveMiguReportUid(cookie, accountUid)
   if (!uid) return { ok: false, status: 0, info: '未解析到咪咕 uid' }
 
   const ce = buildMiguCe(`uid=${uid}&deviceId=${pickMiguDeviceId(cookie)}`)

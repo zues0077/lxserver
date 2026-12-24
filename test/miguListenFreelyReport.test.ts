@@ -122,11 +122,40 @@ test('reportMiguListenFreely：双斜杠 URL + 请求头完整 + body 顺序 + u
   )
 })
 
-test('reportMiguListenFreely：Cookie 直接含 userid 时不再查 queryUserInfo', async () => {
+test('reportMiguListenFreely：queryUserInfo 无结果时退回 Cookie 明文 uid', async () => {
   httpCalls.length = 0
-  const r = await rep.reportMiguListenFreely('userid=18698096390; pacmtoken=abc', 30, '701011')
+  const saved = userInfoBody
+  userInfoBody = { code: '299999', info: 'uid不能为空' }
+  try {
+    const r = await rep.reportMiguListenFreely('userid=18698096390; pacmtoken=abc', 30, '701011')
+    assert.equal(r.ok, true)
+    assert.equal(httpCalls.filter(c => c.url.includes('queryUserInfo')).length, 1)
+    const reportCalls = httpCalls.filter(c => c.url.includes('listen-freely/report'))
+    const rawCe = Buffer.from(reportCalls[0].opts.headers.ce, 'hex')
+    const kb = Buffer.from('ccTWaprX2aWmTIgA', 'utf8')
+    let plain = ''
+    for (let i = 0; i < rawCe.length; i++) plain += String.fromCharCode((rawCe[i] - kb[i % kb.length]) & 0xff)
+    assert.match(plain, /^uid=18698096390&/)
+  } finally {
+    userInfoBody = saved
+  }
+})
+
+test('reportMiguListenFreely：优先用实时登录态 uid，不被账号条目旧 uid 带偏', async () => {
+  httpCalls.length = 0
+  rep.clearMiguReportUidCache()
+
+  const cookie = 'pacmtoken=TEST_PACM_123; migu-device-uuid=dev-uuid-1234'
+  const r = await rep.reportMiguListenFreely(cookie, 30, '701000', '15681673881280437409108')
   assert.equal(r.ok, true)
-  assert.equal(httpCalls.filter(c => c.url.includes('queryUserInfo')).length, 0)
+  assert.equal(httpCalls.filter(c => c.url.includes('queryUserInfo')).length, 1)
+  const reportCalls = httpCalls.filter(c => c.url.includes('listen-freely/report'))
+  assert.equal(reportCalls.length, 1)
+  const rawCe = Buffer.from(reportCalls[0].opts.headers.ce, 'hex')
+  const kb = Buffer.from('ccTWaprX2aWmTIgA', 'utf8')
+  let plain = ''
+  for (let i = 0; i < rawCe.length; i++) plain += String.fromCharCode((rawCe[i] - kb[i % kb.length]) & 0xff)
+  assert.equal(plain, 'uid=92230711069&deviceId=dev-uuid-1234')
 })
 
 test('reportMiguListenFreely：加密 cookie 无明文 uid 时接纳账号条目 uid', async () => {
