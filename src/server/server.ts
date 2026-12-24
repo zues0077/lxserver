@@ -9592,9 +9592,14 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           res.writeHead(404); res.end(); return
         }
         // 封面 path 既可能是第三方 http(s) 外链，也可能是 NAS 本地路径（/vol1/...），
-        // 两者 Ting Reader /api/proxy/cover 都支持，交给它处理即可，不要在这里拦截本地路径。
-        // 仅挡掉明显危险的非 http/本地绝对路径。
-        if (!/^https?:\/\//i.test(coverPath) && !coverPath.startsWith('/')) { res.writeHead(400); res.end(); return }
+        // 两者 Ting Reader /api/proxy/cover 都支持。校验在 checkTingCoverPath 里：
+        // 本地只放行 NAS 书库卷前缀、外链只放行已登记封面域名，其余一律明确报错（不做开放代理）。
+        const pathCheck = tingAdapter.checkTingCoverPath(coverPath)
+        if (!pathCheck.ok) {
+          res.writeHead(pathCheck.status, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ error: pathCheck.message }))
+          return
+        }
         try {
           const img = await tingAdapter.fetchCover(nas, coverPath)
           if (!img) { res.writeHead(404); res.end(); return }

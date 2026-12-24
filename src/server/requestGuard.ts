@@ -183,14 +183,15 @@ export function checkLiteralTarget(rawUrl: string): { ok: true } | { ok: false, 
 const lastWarnAt = new Map<string, number>()
 const WARN_INTERVAL_MS = 10 * 60 * 1000
 
-export function logBlocked(hostname: string, address: string, range: string) {
+export function logBlocked(hostname: string, address: string, range: string, label = '自定义源') {
   const key = `${hostname}->${address}`
   const now = Date.now()
   const prev = lastWarnAt.get(key)
   if (prev && now - prev < WARN_INTERVAL_MS) return
   lastWarnAt.set(key, now)
   if (lastWarnAt.size > 500) lastWarnAt.clear()
-  syncLog.warn(`[自定义源] 已拦截内网请求：${hostname} 解析到 ${address}（${range}）。如确需访问请关闭 customSource.blockPrivateNetwork`)
+  const hint = label === '自定义源' ? '。如确需访问请关闭 customSource.blockPrivateNetwork' : ''
+  syncLog.warn(`[${label}] 已拦截内网请求：${hostname} 解析到 ${address}（${range}）${hint}`)
 }
 
 /**
@@ -201,8 +202,12 @@ export function logBlocked(hostname: string, address: string, range: string) {
  *  - 域名解析到本机/内网：通常是该音源接口域名已失效或被劫持（实测 yy.zddyr.top → 127.0.0.2）
  *  - 脚本直接写死内网 IP：脚本想借容器访问内网，属于必须拦的行为
  */
-export function blockedMessage(hostname: string, address: string, range: string): string {
+export function blockedMessage(hostname: string, address: string, range: string, label = '自定义源'): string {
   const isLiteral = hostname === address || /^\d+\.\d+\.\d+\.\d+$/.test(hostname)
+  if (label !== '自定义源') {
+    // 非音源场景（如封面代理）：上面的音源话术对用户没意义，只说被护栏拦了
+    return `目标地址 ${hostname}（${isLiteral ? address : `→ ${address}`}，${range}）属于内网/保留网段，已拦截。`
+  }
   if (isLiteral) {
     return `该音源试图访问内网地址 ${hostname}（${range}），已拦截。音源脚本应当只访问公网接口。`
   }
@@ -213,8 +218,9 @@ export function blockedMessage(hostname: string, address: string, range: string)
  * 构造给 needle 的 `lookup`（needle 会原样透传给 http.request）。
  *
  * @param isEnabled 每个请求实时读一次开关，改配置后无需重载音源即可生效
+ * @param label 拦截日志前缀（默认「自定义源」；封面代理等其它调用方传自己的名字）
  */
-export function createGuardedLookup(isEnabled: () => boolean) {
+export function createGuardedLookup(isEnabled: () => boolean, label = '自定义源') {
   return (hostname: string, options: any, callback: any) => {
     const opts = typeof options === 'object' && options ? options : {}
     const cb = typeof options === 'function' ? options : callback
@@ -237,8 +243,8 @@ export function createGuardedLookup(isEnabled: () => boolean) {
     const literal = stripBrackets(hostname)
     const literalHit = net.isIP(literal) ? classifyAddress(literal) : null
     if (literalHit) {
-      logBlocked(hostname, literal, literalHit)
-      return cb(Object.assign(new Error(blockedMessage(hostname, literal, literalHit)), { code: 'EBLOCKEDPRIVATE' }))
+      logBlocked(hostname, literal, literalHit, label)
+      return cb(Object.assign(new Error(blockedMessage(hostname, literal, literalHit, label)), { code: 'EBLOCKEDPRIVATE' }))
     }
 
     dns.lookup(hostname, { ...opts, all: true }, (err: any, list: any) => {
@@ -248,8 +254,8 @@ export function createGuardedLookup(isEnabled: () => boolean) {
       for (const item of addresses) {
         const hit = classifyAddress(item.address)
         if (hit) {
-          logBlocked(hostname, item.address, hit)
-          return cb(Object.assign(new Error(blockedMessage(hostname, item.address, hit)), { code: 'EBLOCKEDPRIVATE' }))
+          logBlocked(hostname, item.address, hit, label)
+          return cb(Object.assign(new Error(blockedMessage(hostname, item.address, hit, label)), { code: 'EBLOCKEDPRIVATE' }))
         }
       }
       done(null, addresses)

@@ -131,7 +131,12 @@ export function normalizeAudioUrl(rawUrl: string): string {
 
 // 封面域名白名单（与网关 src/cover.js 一致）：番茄 HEIC 封面 Chrome 不解码、部分图床有防盗链，
 // 统一改写成 lxserver 同源代理 /api/music/audiobook/gateway/cover?u=<原URL>，由它转网关 /cover 转码/缓存。
-const GATEWAY_COVER_HOSTS = /(^|\.)(fqnovelpic\.com|qtfm\.cn|lrts\.me|gzlzfm\.com|bookan\.com\.cn)$/i
+// 域名清单单独导出，供 tingreader 封面路由复用（同一批已登记封面域，见 tingreader.ts checkTingCoverPath）。
+export const GATEWAY_COVER_DOMAINS = ['fqnovelpic.com', 'qtfm.cn', 'lrts.me', 'gzlzfm.com', 'bookan.com.cn']
+export const GATEWAY_COVER_HOSTS = new RegExp(
+  `(^|\\.)(${GATEWAY_COVER_DOMAINS.map(d => d.replace(/\./g, '\\.')).join('|')})$`,
+  'i',
+)
 
 export function normalizeCoverUrl(rawUrl: string): string {
   const url = String(rawUrl || '')

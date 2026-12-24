@@ -1,6 +1,9 @@
+import * as dns from 'dns'
+import * as net from 'net'
 import http from 'http'
 import { getProxyAgent } from '../modules/utils/proxy.js'
 import { encodeRequestUrl } from '../utils/urlEncode'
+import { checkLiteralTarget, classifyAddress, createGuardedLookup } from './requestGuard'
 
 /**
  * 封面图片代理与缓存（图片显示核心实现）
@@ -120,6 +123,54 @@ function applyImageSize(url: string, size: number): string {
 }
 
 /**
+ * 封面回源地址护栏（SSRF）。
+ *
+ * 背景：封面 URL 来自上游音乐接口（以及 subsonic 客户端传来的 coverArt 直链），
+ * 服务端此前不做任何校验就去抓：`http://127.0.0.1:<port>/`、`http://192.168.1.10:9527/health`、
+ * 云环境 `169.254.169.254` 都能被当成「封面」拉回来。复用的是自定义源出站护栏
+ * （requestGuard.ts）的判定表，内网/保留网段口径与它保持一致。
+ *
+ * 三道关卡：
+ *  1. 协议白名单：只放 http/https，`file://`、`gopher://` 之类一律拒；
+ *  2. IP 字面量：Node 对字面量地址**不解析**（lookup 不会被调用），必须在请求前判；
+ *  3. 域名解析结果：解析到内网同样拒（DNS rebinding 的常规形态）。
+ * 重定向后的最终地址另算：needle 路径挂 guardedCoverLookup（每跳建连都过一次），
+ * fetch 路径改用 redirect: 'manual' 手工跟跳，每跳都先过 resolveGuard。
+ */
+const resolveGuard = async (rawUrl: string): Promise<{ ok: true } | { ok: false, reason: string }> => {
+    let target: URL
+    try {
+        target = new URL(String(rawUrl))
+    } catch {
+        return { ok: false, reason: '非法 URL' }
+    }
+    if (target.protocol !== 'http:' && target.protocol !== 'https:') {
+        return { ok: false, reason: `不支持的协议 ${target.protocol}` }
+    }
+    const literal = checkLiteralTarget(target.href)
+    if (!literal.ok) return { ok: false, reason: `目标地址属于内网保留网段（${literal.reason}）` }
+    const host = target.hostname.replace(/^\[|\]$/g, '')
+    if (!host || net.isIP(host)) return { ok: true }
+    let list: Array<{ address: string }>
+    try {
+        list = await dns.promises.lookup(host, { all: true })
+    } catch {
+        return { ok: false, reason: `域名解析失败 ${host}` }
+    }
+    for (const item of list) {
+        const hit = classifyAddress(item.address)
+        if (hit) return { ok: false, reason: `域名 ${host} 解析到内网/保留地址 ${item.address}（${hit}）` }
+    }
+    return { ok: true }
+}
+
+/** needle 透传给 http.request 的 lookup：每次实际建连（含 302 后的下一跳）都按解析结果拦一次 */
+const guardedCoverLookup = createGuardedLookup(() => true, '封面代理')
+
+/** 重定向上限：与 needle 路径的 follow_max 保持一致 */
+const COVER_MAX_REDIRECTS = 3
+
+/**
  * 代理并返回一张封面图片。
  * - 命中新鲜缓存直接返回（X-Cache: HIT）
  * - 否则经信号量限流回源抓取，失败重试 3 次
@@ -141,6 +192,26 @@ export async function proxyCoverImage(res: http.ServerResponse, picUrl: string, 
         return res.end(cached.buf)
     }
 
+    // 回源前先判地址：内网/保留地址直接当「取不到」，不写缓存、不重试（重试只会重复被拒）
+    const guard = await resolveGuard(finalUrl)
+    if (!guard.ok) {
+        console.warn('[封面代理] 已拦截非法封面地址:', finalUrl, guard.reason)
+        if (cached) {
+            if (res.destroyed || res.writableEnded) return
+            res.writeHead(200, {
+                'Content-Type': cached.ct,
+                'Cache-Control': 'public, max-age=300',
+                'X-Cache': 'STALE',
+            })
+            return res.end(cached.buf)
+        }
+        if (!res.headersSent && !res.destroyed) {
+            res.writeHead(204)
+            res.end()
+        }
+        return
+    }
+
     // 封面代理属于「应用」类出站请求，走独立的 app 代理开关
     const appAgent = await getProxyAgent(picUrl, 'app')
 
@@ -155,8 +226,10 @@ export async function proxyCoverImage(res: http.ServerResponse, picUrl: string, 
                 const needle = (await import('needle')).default
                 const r: any = await needle('get', encodeRequestUrl(fetchUrl), null, {
                     agent: appAgent,
+                    // 内网护栏：needle 会原样透传给 http.request，302 后的每一跳都会重新解析并再拦一次
+                    lookup: guardedCoverLookup,
                     response_timeout: 20000,
-                    follow_max: 3,
+                    follow_max: COVER_MAX_REDIRECTS,
                     headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36' },
                 } as any)
                 const status: number = r?.statusCode || 0
@@ -168,14 +241,45 @@ export async function proxyCoverImage(res: http.ServerResponse, picUrl: string, 
                 return { buf, ct }
             }
 
-            const controller = new AbortController()
-            const timer = setTimeout(() => controller.abort(), 20000)
-            const imgResp = await fetch(fetchUrl, {
-                headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36' },
-                signal: controller.signal,
-            })
-            clearTimeout(timer)
-            if (!imgResp.ok) return null
+            // 原生 fetch 不能指定 lookup，改为手工跟跳：每跳的目标地址都先过 resolveGuard
+            // （尺寸回退时 doFetch 会用原始 picUrl 再取一次，那条路不经过上面那次预检，所以这里也判）
+            const firstGuard = await resolveGuard(fetchUrl)
+            if (!firstGuard.ok) {
+                console.warn('[封面代理] 已拦截非法封面地址:', fetchUrl, firstGuard.reason)
+                return null
+            }
+            let currentUrl = fetchUrl
+            let imgResp: Response | null = null
+            for (let hop = 0; hop <= COVER_MAX_REDIRECTS; hop++) {
+                const controller = new AbortController()
+                const timer = setTimeout(() => controller.abort(), 20000)
+                try {
+                    imgResp = await fetch(currentUrl, {
+                        headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36' },
+                        redirect: 'manual',
+                        signal: controller.signal,
+                    })
+                } finally {
+                    clearTimeout(timer)
+                }
+                const location = imgResp.headers.get('location') || ''
+                if (![301, 302, 303, 307, 308].includes(imgResp.status) || !location) break
+                // 3xx 的 body 不用，主动释放，避免连接被占住
+                try { await imgResp.body?.cancel() } catch { /* 忽略 */ }
+                if (hop === COVER_MAX_REDIRECTS) return null
+                try {
+                    currentUrl = new URL(location, currentUrl).toString()
+                } catch {
+                    return null
+                }
+                // 重定向后的最终地址再校验一次（302 到内网是这条链路最容易被利用的绕法）
+                const hopGuard = await resolveGuard(currentUrl)
+                if (!hopGuard.ok) {
+                    console.warn('[封面代理] 已拦截重定向目标:', currentUrl, hopGuard.reason)
+                    return null
+                }
+            }
+            if (!imgResp || !imgResp.ok) return null
             const buf = Buffer.from(await imgResp.arrayBuffer())
             if (buf.length === 0) return null
             // 读取上游真实的 Content-Type，兼容 jpeg、png、webp 等格式

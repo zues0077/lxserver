@@ -14,6 +14,8 @@ import http from 'node:http'
 import https from 'node:https'
 
 import * as accounts from '../tingreaderAccounts'
+import { classifyAddress } from '../requestGuard'
+import { GATEWAY_COVER_DOMAINS } from './gateway'
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
 
@@ -346,6 +348,95 @@ async function fetchBinary(nas: accounts.TingNas, baseUrl: string, apiPath: stri
       req.end()
     } catch (e) { reject(e) }
   })
+}
+
+/**
+ * `/api/music/audiobook/tingreader/cover?path=` 的入参校验（公开路由，必须自己把关）。
+ *
+ * 这个路由以前只判「http(s) 外链 或 / 开头」，等于给任何人一个开放代理 + 本地文件读取口：
+ * `path=http://192.168.1.10:9527/health` 会把内网诊断页当封面拉回来，
+ * `path=/etc/passwd` 则由 NAS 侧的 /api/proxy/cover 去读它自己的文件系统。
+ *
+ * 现在分两路放行：
+ *  - 本地路径：只允许 NAS 书库的媒体卷前缀（`/vol1/` fnOS 的卷、`/volume1/` 群晖的卷），
+ *    并要求不含 `..`；其它绝对路径（/etc、/proc、/root…）一律拒。
+ *  - 外链：只允许已登记的封面域名（网关封面白名单 GATEWAY_COVER_DOMAINS 为同一批，
+ *    另加各源实际封面 host），且 host 必须是域名而非 IP 字面量——
+ *    IP 字面量另走 classifyAddress，内网/保留段直接拒。
+ *
+ * 说明：Ting Reader 侧 `/api/proxy/cover` 是它自己去取，所以这里判的是「交给 NAS 的 path」，
+ * 不是 lxserver 自己发出的请求（那一层由 coverProxy.ts 的护栏负责）。
+ */
+const TING_COVER_LOCAL_PREFIXES = ['/vol1/', '/volume1/']
+
+/** 已登记的封面域名（来源：各源实际封面 host） */
+const TING_COVER_DOMAINS = [
+  // 网关封面白名单（gateway.ts 导出，与网关 src/cover.js 一致）：番茄/蜻蜓/懒人/荔枝/博看
+  ...GATEWAY_COVER_DOMAINS,
+  // 网易云图床（wy 封面、有声书接口返回的封面）
+  '126.net',
+  // 腾讯/QQ 音乐图床（QQ 有声书、tx 源封面，如 y.gtimg.cn）
+  'gtimg.cn',
+  // 酷我图床（kw 有声书封面，如 img4.kuwo.cn）
+  'kuwo.cn',
+  // 咪咕图床（mg 有声书封面，如 d.musicapp.migu.cn）
+  'migu.cn',
+  // B站图床（bili 源封面，如 i0.hdslb.com）
+  'hdslb.com',
+  // 喜马拉雅图床 xmcdn（来源：docs/archive/cover-not-showing-fix.md 记录的 Ting Reader cover_url 图床）
+  'xmcdn.com',
+  // 豆瓣图床（同上，Ting Reader cover_url 图床之一）
+  'doubanio.com',
+]
+const TING_COVER_HOSTS = new RegExp(
+  `(^|\\.)(${TING_COVER_DOMAINS.map(d => d.replace(/\./g, '\\.')).join('|')})$`,
+  'i',
+)
+
+export type TingCoverPathCheck = { ok: true } | { ok: false, status: number, message: string }
+
+/** 校验 tingreader 封面路由的 path 入参；通过返回 { ok: true } */
+export function checkTingCoverPath(coverPath: string): TingCoverPathCheck {
+  const raw = String(coverPath || '').trim()
+  if (!raw) return { ok: false, status: 400, message: '缺少封面地址' }
+  // 显式挡掉非 http 的 scheme：file:// / data: / gopher: 等一律不给过
+  if (/^[a-z][a-z0-9+.-]*:/i.test(raw) && !/^https?:/i.test(raw)) {
+    return { ok: false, status: 400, message: `不支持的封面地址协议` }
+  }
+  // 本地路径：只放行 NAS 书库卷前缀，且不允许 ../ 穿越
+  if (raw.startsWith('/')) {
+    if (raw.includes('..') || raw.includes('\0')) {
+      return { ok: false, status: 400, message: '非法的封面路径' }
+    }
+    if (!TING_COVER_LOCAL_PREFIXES.some(prefix => raw.startsWith(prefix))) {
+      return { ok: false, status: 403, message: '不允许的封面路径' }
+    }
+    return { ok: true }
+  }
+  if (!/^https?:\/\//i.test(raw)) return { ok: false, status: 400, message: '非法的封面地址' }
+
+  let target: URL
+  try {
+    target = new URL(raw)
+  } catch {
+    return { ok: false, status: 400, message: '非法的封面地址' }
+  }
+  const host = target.hostname.replace(/^\[|\]$/g, '').toLowerCase()
+  if (!host) return { ok: false, status: 400, message: '非法的封面地址' }
+  // 本机/内网域名直接拒（localhost、*.local 等），不依赖 DNS
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
+    return { ok: false, status: 403, message: '不允许的封面域名' }
+  }
+  // IP 字面量：内网/保留段拒（127/8、10/8、169.254/16、::1、fc00::/7、fe80::/10 等）
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(host) || host.includes(':')) {
+    const hit = classifyAddress(host)
+    if (hit) return { ok: false, status: 403, message: `不允许的封面地址（${hit}）` }
+    return { ok: false, status: 403, message: '不允许的封面地址' }
+  }
+  if (!TING_COVER_HOSTS.test(host)) {
+    return { ok: false, status: 403, message: '未登记的封面域名' }
+  }
+  return { ok: true }
 }
 
 /** 服务端代理封面：用 NAS 凭证绕过第三方图床防盗链，返回图片 buffer */
