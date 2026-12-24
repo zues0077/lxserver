@@ -134,10 +134,11 @@ function applyImageSize(url: string, size: number): string {
  *  1. 协议白名单：只放 http/https，`file://`、`gopher://` 之类一律拒；
  *  2. IP 字面量：Node 对字面量地址**不解析**（lookup 不会被调用），必须在请求前判；
  *  3. 域名解析结果：解析到内网同样拒（DNS rebinding 的常规形态）。
- * 重定向后的最终地址另算：needle 路径挂 guardedCoverLookup（每跳建连都过一次），
- * fetch 路径改用 redirect: 'manual' 手工跟跳，每跳都先过 resolveGuard。
+ * 重定向由本模块自己逐跳跟：每跳先过 resolveGuard，needle 路径还挂 guardedCoverLookup
+ * 在建连当刻按解析结果再判一次。不能交给 needle 的 follow_max 自动跟跳——
+ * Node 对 302 到 IP 字面量不会触发 lookup，那一跳会直接打进内网。
  */
-const resolveGuard = async (rawUrl: string): Promise<{ ok: true } | { ok: false, reason: string }> => {
+const resolveGuard = async (rawUrl: string): Promise<{ ok: true, target?: URL } | { ok: false, reason: string }> => {
     let target: URL
     try {
         target = new URL(String(rawUrl))
@@ -150,7 +151,7 @@ const resolveGuard = async (rawUrl: string): Promise<{ ok: true } | { ok: false,
     const literal = checkLiteralTarget(target.href)
     if (!literal.ok) return { ok: false, reason: `目标地址属于内网保留网段（${literal.reason}）` }
     const host = target.hostname.replace(/^\[|\]$/g, '')
-    if (!host || net.isIP(host)) return { ok: true }
+    if (!host || net.isIP(host)) return { ok: true, target }
     let list: Array<{ address: string }>
     try {
         list = await dns.promises.lookup(host, { all: true })
@@ -161,13 +162,13 @@ const resolveGuard = async (rawUrl: string): Promise<{ ok: true } | { ok: false,
         const hit = classifyAddress(item.address)
         if (hit) return { ok: false, reason: `域名 ${host} 解析到内网/保留地址 ${item.address}（${hit}）` }
     }
-    return { ok: true }
+    return { ok: true, target }
 }
 
-/** needle 透传给 http.request 的 lookup：每次实际建连（含 302 后的下一跳）都按解析结果拦一次 */
+/** needle 透传给 http.request 的 lookup：每次实际建连都按解析结果拦一次 */
 const guardedCoverLookup = createGuardedLookup(() => true, '封面代理')
 
-/** 重定向上限：与 needle 路径的 follow_max 保持一致 */
+/** 重定向上限：needle 与原生 fetch 两条路径共用 */
 const COVER_MAX_REDIRECTS = 3
 
 /**
@@ -221,17 +222,37 @@ export async function proxyCoverImage(res: http.ServerResponse, picUrl: string, 
         try {
             if (res.destroyed || res.writableEnded) return null
 
-            // 开启 app 代理时改用 needle：原生 fetch 无法指定 agent
+            // 开启 app 代理时改用 needle：原生 fetch 无法指定 agent。
+            // follow_max: -1 关掉 needle 自动跟跳（0 仍会跟一跳），重定向自己逐跳 resolveGuard，
+            // 否则 302 到 IP 字面量时 Node 不触发 lookup，会直接打进内网。
             if (appAgent) {
                 const needle = (await import('needle')).default
-                const r: any = await needle('get', encodeRequestUrl(fetchUrl), null, {
-                    agent: appAgent,
-                    // 内网护栏：needle 会原样透传给 http.request，302 后的每一跳都会重新解析并再拦一次
-                    lookup: guardedCoverLookup,
-                    response_timeout: 20000,
-                    follow_max: COVER_MAX_REDIRECTS,
-                    headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36' },
-                } as any)
+                let currentUrl = fetchUrl
+                let r: any = null
+                for (let hop = 0; ; hop++) {
+                    const hopGuard = await resolveGuard(currentUrl)
+                    if (!hopGuard.ok) {
+                        console.warn('[封面代理] 已拦截非法封面地址:', currentUrl, hopGuard.reason)
+                        return null
+                    }
+                    r = await needle('get', encodeRequestUrl(currentUrl), null, {
+                        agent: appAgent,
+                        // 建连当刻按解析结果再拦一次（域名场景防 DNS rebinding）
+                        lookup: guardedCoverLookup,
+                        response_timeout: 20000,
+                        follow_max: -1,
+                        headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36' },
+                    } as any)
+                    const status: number = r?.statusCode || 0
+                    const location = r?.headers?.location || ''
+                    if (![301, 302, 303, 307, 308].includes(status) || !location) break
+                    if (hop === COVER_MAX_REDIRECTS) return null
+                    try {
+                        currentUrl = new URL(location, currentUrl).toString()
+                    } catch {
+                        return null
+                    }
+                }
                 const status: number = r?.statusCode || 0
                 if (status < 200 || status >= 300) return null
                 const buf = Buffer.isBuffer(r?.body) ? r.body : Buffer.from(r?.raw || [])

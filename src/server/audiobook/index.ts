@@ -16,6 +16,7 @@ import * as ting from './tingreader'
 import * as migu from './migu'
 import * as qq from './qq'
 import * as tingAccounts from '../tingreaderAccounts'
+import { PREVIEW_NO_DECLARED_MAX_SEC } from '../audiobookPreviewProbe'
 // musicSdk / musicAccount 在 server 运行时由全局注入，这里用动态 require 避免 ESM 初始化顺序问题
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const kwSdk = require('../../modules/utils/musicSdk/kw').default || require('../../modules/utils/musicSdk/kw')
@@ -24,6 +25,7 @@ const wySdkRaw = require('../../modules/utils/musicSdk/wy')
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const wySdk = wySdkRaw.default || wySdkRaw
 import * as gateway from './gateway'
+import * as catalog from './catalog'
 import { readDetailDiskCache, writeDetailDiskCache } from './detailDiskCache'
 
 export type AudiobookSource = 'kw' | 'bili' | 'wy' | 'mg' | 'qq' | 'tingreader' | 'gateway' | `gateway:${string}`
@@ -146,10 +148,13 @@ async function detailKw(bookId: string, page: number): Promise<AudiobookDetail> 
   const book: Audiobook = {
     id: bookId,
     title: cleanText(data.name || ''),
-    author: cleanText(data.singer || ''),
+    // 酷我 getAlbumSongs 返回 artistName / desc（与 singer 并列），
+    // 有声书专辑常只有 artistName 没 singer，漏读就丢主播与简介
+    author: cleanText(data.singer || data.artistName || ''),
     cover: String(data.picUrl || chapters[0]?.songInfo?.img || ''),
     chaptersCount: Number(data.total) || chapters.length,
     source: 'kw',
+    description: data.desc ? cleanText(data.desc) : undefined,
   }
   return { book, chapters, total: Number(data.total) || chapters.length, allPage: 1 }
 }
@@ -193,16 +198,6 @@ async function detailBili(bookId: string, page: number): Promise<AudiobookDetail
   return { book, chapters, total: Number(data.total) || chapters.length, allPage: 1 }
 }
 
-// ---------------- wy 网易云电台 ----------------
-async function searchWy(keyword: string, page: number): Promise<{ list: Audiobook[]; total: number; allPage: number }> {
-  const data = await wySdk.djRadio.searchRadio(keyword, page, 20)
-  return {
-    list: (data.list || []).map((it: any) => normalizeAudiobook(it, 'wy')),
-    total: Number(data.total) || 0,
-    allPage: Number(data.allPage) || 1,
-  }
-}
-
 async function detailWy(bookId: string, page: number, cookie = ''): Promise<AudiobookDetail> {
   const data = await wySdk.djRadio.getPrograms(bookId, page, 100, cookie)
   const chapters: AudiobookChapter[] = (data.list || []).map((it: any, i: number) => {
@@ -225,11 +220,85 @@ async function detailWy(bookId: string, page: number, cookie = ''): Promise<Audi
     cover: String(data.picUrl || ''),
     chaptersCount: Number(data.total) || chapters.length,
     source: 'wy',
+    description: data.radio?.desc ? cleanText(data.radio.desc) : undefined,
+  }
+  // getPrograms 的 radio 在匿名/无 cookie 时可能为空，书名/作者/封面全丢；
+  // 按 bookId 反查「搜索缓存 / 分类书单缓存」或 searchRadio 回填（短缓存 + inflight 去重）
+  if (!book.title || !book.author || !book.cover) {
+    const meta = await wyBookMeta(bookId, book)
+    if (meta) {
+      book.title = book.title || meta.title
+      book.author = book.author || meta.author
+      book.cover = book.cover || meta.cover
+      book.description = book.description || meta.description
+    }
   }
   return { book, chapters, total: Number(data.total) || chapters.length, allPage: Number(data.allPage) || 1 }
 }
 
-// ---------------- tingreader ----------------
+// ---------------- wy 网易云电台 ----------------
+/** wy 书目元数据回填：搜索缓存 → 分类书单缓存 → searchRadio（短缓存 + inflight 去重） */
+type WyMeta = { at: number; book: Audiobook }
+const WY_META_TTL = 10 * 60 * 1000
+const wyMetaCache = new Map<string, WyMeta>()
+const wySearchMeta = new Map<string, WyMeta>()
+const wyMetaInflight = new Map<string, Promise<Audiobook | null>>()
+
+async function wyBookMeta(bookId: string, fallback: Audiobook): Promise<Audiobook | null> {
+  const id = String(bookId || '')
+  const cached = wyMetaCache.get(id) || wySearchMeta.get(id)
+  if (cached && Date.now() - cached.at < WY_META_TTL) return cached.book
+  const running = wyMetaInflight.get(id)
+  if (running) return running
+  const task = (async () => {
+    // 分类书单（wyShelf）缓存里也带书名/作者/封面，反查复用，不额外打上游
+    for (const [, entry] of catalog.shelfCacheEntries()) {
+      for (const s of entry.shelves) {
+        for (const b of s.books || []) {
+          if (b.source === 'wy' && String(b.id) === id && (b.title || b.cover)) return b
+        }
+      }
+    }
+    // 按书名反查 searchRadio；书名为空时直接用 bookId 搜（cloudsearch type=1009 接受纯数字 rid）
+    const keyword = fallback.title || id
+    if (!keyword) return null
+    try {
+      const r = await wySdk.djRadio.searchRadio(keyword, 1, 20)
+      const list = r.list || []
+      const hit = list.find((it: any) => String(it.id ?? '') === id) ||
+        (fallback.title ? list.find((it: any) => String(it.name || '') === fallback.title) : null)
+      if (!hit) return null
+      const book = normalizeAudiobook(hit, 'wy')
+      wySearchMeta.set(id, { at: Date.now(), book })
+      wyMetaCache.set(id, { at: Date.now(), book })
+      if (wyMetaCache.size > 300) {
+        for (const k of wyMetaCache.keys()) { if (wyMetaCache.size <= 200) break; wyMetaCache.delete(k) }
+      }
+      return book
+    } catch { return null }
+  })().finally(() => { wyMetaInflight.delete(id) })
+  wyMetaInflight.set(id, task)
+  return task
+}
+
+async function searchWy(keyword: string, page: number): Promise<{ list: Audiobook[]; total: number; allPage: number }> {
+  const data = await wySdk.djRadio.searchRadio(keyword, page, 20)
+  for (const it of data.list || []) {
+    const b = normalizeAudiobook(it, 'wy')
+    wySearchMeta.set(b.id, { at: Date.now(), book: b })
+  }
+  if (wySearchMeta.size > 500) {
+    for (const k of wySearchMeta.keys()) {
+      if (wySearchMeta.size <= 300) break
+      wySearchMeta.delete(k)
+    }
+  }
+  return {
+    list: (data.list || []).map((it: any) => normalizeAudiobook(it, 'wy')),
+    total: Number(data.total) || 0,
+    allPage: Number(data.allPage) || 1,
+  }
+}
 /** 解析 tingreader 上下文：nasId -> NAS 记录 + baseUrl（按 req 网络选内外网） */
 export function getTingContext(nasId: string, req?: any): TingContext {
   const nas = tingAccounts.getNasById(nasId)
@@ -303,6 +372,38 @@ type GwBookRecord = { book: Audiobook; plugin: string }
 const gwBookCache = new Map<string, GwBookRecord>()
 // 网关插件 id → 展示名（/sources 结果，供 sourceLabel 与前端下拉）
 const gwPluginNames = new Map<string, string>()
+// 网关 /search 元数据落盘（24h，复用 detailDiskCache.ts）：分类/榜单直达详情时 gwBookCache 为空，
+// 从磁盘反查书名/作者/封面；与章节详情缓存分开 key，避免覆盖既有正常返回。
+const GW_BOOK_DISK_PREFIX = 'gw-book'
+const gwBookDiskLoaded = new Set<string>()
+
+function gwDiskBookId(bookId: string): string {
+  // 与 detailGatewayCached 的磁盘键统一按 bookId（已带 lrts: 等插件前缀）
+  return bookId.includes(':') ? bookId : `lrts:${bookId}`
+}
+
+function gwCachedBook(bookId: string, fullId: string): GwBookRecord | undefined {
+  const mem = gwBookCache.get(fullId) || gwBookCache.get(bookId)
+  if (mem?.book.title) return mem
+  const diskKey = gwDiskBookId(bookId)
+  if (!gwBookDiskLoaded.has(diskKey)) {
+    const disk = readDetailDiskCache<Audiobook>(GW_BOOK_DISK_PREFIX, diskKey)
+    if (disk && disk.title) {
+      gwBookCache.set(diskKey, { book: disk, plugin: diskKey.slice(0, diskKey.indexOf(':')) })
+    }
+    gwBookDiskLoaded.add(diskKey)
+  }
+  return gwBookCache.get(diskKey) || mem
+}
+
+function saveGwBookMeta(book: Audiobook, plugin: string): void {
+  if (!book.title) return
+  gwBookCache.delete(book.id)
+  gwBookCache.set(book.id, { book, plugin })
+  gwBookDiskLoaded.add(book.id)
+  // 只把完整元数据落盘，不覆盖章节详情缓存（'gw' 前缀）
+  writeDetailDiskCache(GW_BOOK_DISK_PREFIX, book.id, book)
+}
 
 function isGatewaySource(source: string): boolean {
   return source === 'gateway' || source.startsWith(GATEWAY_PREFIX)
@@ -339,10 +440,7 @@ async function searchGateway(source: string, keyword: string, page: number): Pro
     }, 'gateway'),
     sourceLabel: label,
   }))
-  for (const b of list) {
-    gwBookCache.delete(b.id)
-    gwBookCache.set(b.id, { book: b, plugin })
-  }
+  for (const b of list) saveGwBookMeta(b, plugin)
   if (gwBookCache.size > 500) {
     for (const k of gwBookCache.keys()) { if (gwBookCache.size <= 300) break; gwBookCache.delete(k) }
   }
@@ -356,7 +454,7 @@ async function detailGateway(source: string, bookId: string, page: number): Prom
   const fullId = hasPluginPrefix ? bookId : `${plugin}:${bookId}`
   const effectivePlugin = hasPluginPrefix ? bookId.slice(0, bookId.indexOf(':')) : plugin
   const pluginName = gwPluginNames.get(effectivePlugin) || ''
-  const cached = gwBookCache.get(fullId) || gwBookCache.get(bookId)
+  const cached = gwCachedBook(bookId, fullId)
   // 网关需逐页向上游拉目录：番茄实测 0.9s（缓存）~数十秒（冷拉），给足 180s
   const data = await gateway.gatewayChapters(fullId, effectivePlugin === 'fanqie' ? 180000 : 120000)
   const chapters: AudiobookChapter[] = (data.chapters || []).map((c: any) => {
@@ -364,13 +462,20 @@ async function detailGateway(source: string, bookId: string, page: number): Prom
     const paidFlag = c.free === false || c.isPaid === true || c.isPay === true || Number(c.price) > 0 ||
       String(c.accessPermission || '').toLowerCase() === 'vip' ||
       (/^\s*vip\s*$/i.test(String(c.isfree || '')) === false && c.isfree !== undefined && Number(c.isfree) === 0)
-    const sampleSec = Number(c.sampleDuration || c.previewDuration || c.tryDuration) || 0
+    const rawDur = Number(c.duration || c.durationSec || c.interval || c.audioDuration || c.times)
+    const durationSec = Number.isFinite(rawDur) && rawDur > 0 ? rawDur : 0
+    const previewRaw = Number(c.sampleDuration || c.previewDuration || c.tryDuration)
+    const sampleSec = (Number.isFinite(previewRaw) && previewRaw > 0 ? previewRaw : 0) ||
+      // 网关部分插件不给试听时长但声明<=180s 且标了 preview/isPreview；
+      // 与 audiobookPreviewProbe 无声明时长时的固定上限保持一致
+      (durationSec > 0 && durationSec <= PREVIEW_NO_DECLARED_MAX_SEC &&
+        (c.isPreview === true || c.preview === true || /_preview_/i.test(String(c.id || ''))) ? durationSec : 0)
     const previewFlag = sampleSec > 0 || c.isPreview === true || c.preview === true || /_preview_/i.test(String(c.id || ''))
     const permission = paidFlag ? 'vip' : previewFlag ? 'preview' : 'free'
     return {
       id: String(c.id),
       title: cleanText(c.title),
-      duration: normalizeDuration(c.duration),
+      duration: normalizeDuration(durationSec || c.duration),
       source: 'gateway' as const,
       needPay: paidFlag,
       permission,
@@ -382,12 +487,12 @@ async function detailGateway(source: string, bookId: string, page: number): Prom
         source: 'gateway',
         // 网关章节 id 已含 source 前缀与复合引用，取链时原样透传给 /audio
         _gwChapterId: String(c.id),
-        _gwDuration: c.duration,
+        _gwDuration: durationSec || undefined,
         _gwPluginName: pluginName || name || '',
         ...(paidFlag ? { _abNeedPay: true } : {}),
         ...(previewFlag ? { _abIsPreview: true } : {}),
         ...(sampleSec > 0 ? { _abSampleDuration: sampleSec } : {}),
-        ...(Number(c.duration) > 0 ? { _abDeclaredDuration: Number(c.duration) } : {}),
+        ...(durationSec > 0 ? { _abDeclaredDuration: durationSec } : {}),
       },
     }
   })
@@ -760,6 +865,13 @@ const GATEWAY_DETAIL_CACHE_MAX = 40
 export function __clearGatewayDetailCacheForTest(): void {
   gatewayDetailCache.clear()
   gatewayDetailInflight.clear()
+}
+
+/** 仅测试用：清空 wy 元数据回填缓存（重置 inflight 不影响进行中请求） */
+export function __clearWyMetaCacheForTest(): void {
+  wyMetaCache.clear()
+  wySearchMeta.clear()
+  wyMetaInflight.clear()
 }
 
 async function detailGatewayCached(source: string, bookId: string, page: number): Promise<AudiobookDetail> {

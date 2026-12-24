@@ -59,7 +59,11 @@ export async function probeDurationCached(url: string): Promise<number> {
  * 判断是否为短试听片段：
  * - 声明时长 >=60s 且 流时长 < min(0.85*声明, 声明-30) 且 流时长 <=180s → preview
  * - 无声明时长时，仅当 URL 命中付费/试听特征且流时长 <=90s → preview
+ * - declaredSec=0 时另设固定上限 180s（不臆测整集时长）：仅用 ffprobe 实测流时长判定，
+ *   让时长缺失的网关章节仍能识别短试听（如 30/60s 片段），超过上限或探测失败一律放行。
  */
+export const PREVIEW_NO_DECLARED_MAX_SEC = 180
+
 export async function judgePreview(url: string, declaredSec: number, urlHasPaySignal: boolean): Promise<{ isPreview: boolean; previewDurationSec: number; streamDurationSec: number }> {
   const sec = await probeDurationCached(url)
   const declared = Number(declaredSec) || 0
@@ -72,6 +76,9 @@ export async function judgePreview(url: string, declaredSec: number, urlHasPaySi
     return { isPreview: false, previewDurationSec: 0, streamDurationSec: Math.round(sec) }
   }
   if (urlHasPaySignal && sec <= 90) {
+    return { isPreview: true, previewDurationSec: Math.round(sec), streamDurationSec: Math.round(sec) }
+  }
+  if (declared === 0 && sec <= PREVIEW_NO_DECLARED_MAX_SEC) {
     return { isPreview: true, previewDurationSec: Math.round(sec), streamDurationSec: Math.round(sec) }
   }
   return { isPreview: false, previewDurationSec: 0, streamDurationSec: Math.round(sec) }

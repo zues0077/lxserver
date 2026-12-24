@@ -35,6 +35,7 @@ import type { AccountResolveResult, AccountInfo, PlatformResolver } from './type
 export { PLATFORMS, getPlatform, isSupportedSource } from './platforms'
 /** 概念版搜索直接复用 resolver 的实现（与取链同签名体系） */
 export { kglite }
+export { pickPacmTokenFromHeaders, mergePacmToken } from './resolvers/migu'
 /** 取主账号 Cookie（搜索用，与取链同凭据） */
 export const getCookie = store.getCookie
 /** 写回主账号 Cookie（短期凭证轮换用，如咪咕 pacmtoken） */

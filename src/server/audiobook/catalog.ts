@@ -114,8 +114,11 @@ export async function mgCatalog(): Promise<CatalogNode[]> {
     for (const comp of c.components || []) {
       const ds = comp.dataSource || {}
       if (!ds.id || !String(ds.type).match(/^(8|9)$/)) continue
-      const title = String(c.title || `(榜单 ${channels.length + 1})`).trim()
-      if (title) channels.push({ id: `mg:${ds.id}`, name: title, nativeId: String(ds.id) })
+      const title = String(c.title || '').trim()
+      // 上游前 3 个运营位没有 title，旧占位「(榜单 N)」看不出是哪一档；
+      // 与酷我分类节点一致，改用 nativeId 后缀，可直接回查数据源
+      const name = title || `(榜单 ${ds.id})`
+      if (name) channels.push({ id: `mg:${ds.id}`, name, nativeId: String(ds.id) })
     }
   }
   return channels
@@ -308,6 +311,11 @@ export async function getAudiobookCatalog(): Promise<CatalogPlatform[]> {
 
 const shelfCache = new Map<string, { at: number; shelves: CatalogShelf[] }>()
 const SHELF_TTL = 30 * 60 * 1000
+
+/** 供 detailWy 按 bookId 反查分类书单缓存中的书目元数据（只读快照） */
+export function shelfCacheEntries(): IterableIterator<[string, { at: number; shelves: CatalogShelf[] }]> {
+  return shelfCache.entries()
+}
 
 export async function getAudiobookShelf(source: string, nodeId: string): Promise<CatalogShelf[]> {
   const key = `${source}:${nodeId}`

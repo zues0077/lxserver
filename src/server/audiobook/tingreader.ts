@@ -366,8 +366,13 @@ async function fetchBinary(nas: accounts.TingNas, baseUrl: string, apiPath: stri
  *
  * 说明：Ting Reader 侧 `/api/proxy/cover` 是它自己去取，所以这里判的是「交给 NAS 的 path」，
  * 不是 lxserver 自己发出的请求（那一层由 coverProxy.ts 的护栏负责）。
+ *
+ * 本地路径会先做一次 URL 解码再校验，避免 NAS 侧先解码再当文件路径用时
+ * `/vol1/%2e%2e/...`、`%2f`、`%5c`、空字节之类的编码绕过；同时不允许声明的卷路径
+ * 指向 lxserver 自身配置/日志目录（fnOS 常见部署路径 /vol1/1000/docker/lxserver/data）。
  */
 const TING_COVER_LOCAL_PREFIXES = ['/vol1/', '/volume1/']
+const TING_COVER_FORBIDDEN_SUBSTRINGS = ['..', '\0', '\\', '%2f', '%5c', '\r', '\n']
 
 /** 已登记的封面域名（来源：各源实际封面 host） */
 const TING_COVER_DOMAINS = [
@@ -403,12 +408,23 @@ export function checkTingCoverPath(coverPath: string): TingCoverPathCheck {
   if (/^[a-z][a-z0-9+.-]*:/i.test(raw) && !/^https?:/i.test(raw)) {
     return { ok: false, status: 400, message: `不支持的封面地址协议` }
   }
-  // 本地路径：只放行 NAS 书库卷前缀，且不允许 ../ 穿越
+  // 本地路径：只放行 NAS 书库卷前缀，解码后再查穿越/控制字符，其它绝对路径一律拒
   if (raw.startsWith('/')) {
-    if (raw.includes('..') || raw.includes('\0')) {
+    let decoded: string
+    try {
+      decoded = decodeURIComponent(raw)
+    } catch {
       return { ok: false, status: 400, message: '非法的封面路径' }
     }
-    if (!TING_COVER_LOCAL_PREFIXES.some(prefix => raw.startsWith(prefix))) {
+    const lower = decoded.toLowerCase()
+    if (TING_COVER_FORBIDDEN_SUBSTRINGS.some(s => lower.includes(s))) {
+      return { ok: false, status: 400, message: '非法的封面路径' }
+    }
+    if (!TING_COVER_LOCAL_PREFIXES.some(prefix => decoded.startsWith(prefix))) {
+      return { ok: false, status: 403, message: '不允许的封面路径' }
+    }
+    // 同一卷里也有 lxserver 的数据目录（config/users/logs/backups），书库封面用不到
+    if (/\/docker\/lxserver(-[a-z0-9_-]+)?\/(data|cache|cover_cache)(\/|$)/i.test(decoded)) {
       return { ok: false, status: 403, message: '不允许的封面路径' }
     }
     return { ok: true }

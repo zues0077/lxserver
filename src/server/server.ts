@@ -87,7 +87,7 @@ import * as scheduler from './scheduler'
 import { getUpdatedListIds, removeUpdatedListId } from './task/networkListTask'
 import { setSongResolver, getSyncDownloadData, saveSyncDownloadData, getPinnedLeaderboards, savePinnedLeaderboards, getQishuiRoamPreference, saveQishuiRoamPreference, getUserSyncProgress, triggerUserSync, cancelUserSync, getUserSyncStorageLocation, isUserSyncRunning, migrateSyncStorage } from './task/syncDownloadTask'
 import { fetchQishuiRoam, fetchQishuiScenes, safeRoamProfile } from './discover/qishuiRoam'
-import { MIGU_LISTEN_MODES, fetchMiguListenFreelyTab, fetchMiguListenFreely, pickPacmToken } from './discover/miguListenFreely'
+import { MIGU_LISTEN_MODES, fetchMiguListenFreely, pickPacmToken } from './discover/miguListenFreely'
 import { fetchNeteaseHeartbeat } from './discover/neteaseHeartbeat'
 import { fetchQqRadio } from './discover/qqRadio'
 import { getDownloadQualityCandidates } from './downloadQuality'
@@ -12675,13 +12675,21 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         const enabled = !!username && musicAccount.isEnabled() && isUserAllowed(username)
         const cap = enabled ? musicAccount.getSourceCapabilities(username) : {}
         const can = (src: string) => !!cap[src]?.account && musicAccount.isSupportedSource(src)
+        // 咪咕畅听强依赖 pacmtoken（mg 的 essentialKey）：只按 loginKeys 结构判会放行进
+        // 只有 migu-utoken-sessionid 之类会话字段的 Cookie，点进去才报「需要先配置咪咕账号」。
+        const mgEssential = musicAccount.getPlatform('mg')?.essentialKey || ''
+        const canMiguListenFreely = can('mg') && !!mgEssential
+          && (() => {
+            try { return !!pickPacmToken(musicAccount.getCookie('mg') || '') }
+            catch { return false }
+          })()
         res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
         res.end(JSON.stringify({
           success: true,
           modes: {
             qishui_roam: true, // 匿名车机协议，永久可用
             netease_heartbeat: can('wy'),
-            migu_listen_freely: can('mg'),
+            migu_listen_freely: canMiguListenFreely,
             qq_radio: can('tx'), // 个性电台（猜你喜欢 id=99），需 tx 账号 uin
           },
         }))
@@ -12715,7 +12723,9 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         return
       }
 
-      // 咪咕畅听：模式/场景列表（用 App 内实测 ID 表，有 mg 账号时再尝试在线 tab 刷新）
+      // 咪咕畅听：模式/场景列表
+      // 永久用 App 内已确认的 17 项静态表：匿名 tab 接口返回旧文案 + 30 场景（与 App 内 3 固定 + 14 场景不一致），
+      // 直接换成在线列表会颠覆前端 MIGU_MAP 与已确认 modelId 白名单，故不接线在线 tab。
       if (pathname === '/api/music/modes/migu/scenes' && req.method === 'GET') {
         res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
         res.end(JSON.stringify({ success: true, list: MIGU_LISTEN_MODES }))
@@ -12739,16 +12749,12 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           const token = pickPacmToken(cookie)
           const list = await withRouteTimeout(
             fetchMiguListenFreely(token, modelId, (newToken) => {
-              // 咪咕每次响应可能续一张新 pacmtoken，立刻写回账号存储（同保活口径）
+              // 咪咕每次响应可能续一张新 pacmtoken，立刻写回账号存储（复用保活口径：
+              // 只替换 pacmtoken 项、保留 LTToken 等设备/会话字段，绝不拼坏 Cookie）
               try {
                 const cur = musicAccount.getCookie('mg') || ''
-                // 只替换独立成项的 pacmtoken；被挤进别的字段值里的那种（120 实测形态）
-                // 不能动它所在的整段值（会截断设备 id），直接追加一条新的即可 ——
-                // 取票优先读独立项，新票立即生效。
-                const next = /(?:^|;\s*)pacmtoken=[^;]*/.test(cur)
-                  ? cur.replace(/(?:^|;\s*)pacmtoken=[^;]*/, `pacmtoken=${newToken}`)
-                  : `${cur}${cur ? '; ' : ''}pacmtoken=${newToken}`
-                musicAccount.setCookie('mg', next)
+                const next = musicAccount.mergePacmToken(cur, newToken)
+                if (next !== cur) musicAccount.setCookie('mg', next)
               } catch (e) { console.warn('[咪咕畅听] 新票写回失败:', e) }
             }),
             SONG_LIST_ROUTE_TIMEOUT_MS,

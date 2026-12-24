@@ -217,7 +217,7 @@ window.PlatformModes = (function () {
             body.innerHTML =
                 '<div class="text-xs t-text-muted font-semibold mb-2">固定模式</div>' +
                 '<div class="flex flex-wrap gap-2 mb-4">' +
-                MIGU_FIXED.map(n => '<button data-v="' + n + '" class="pm-chip px-3 py-1.5 rounded-full border text-xs">').join('') + '</div>' +
+                MIGU_FIXED.map(n => '<button data-v="' + n + '" class="pm-chip px-3 py-1.5 rounded-full border text-xs">' + n + '</button>').join('') + '</div>' +
                 '<div class="text-xs t-text-muted font-semibold mb-2">场景</div>' +
                 '<div class="flex flex-wrap gap-2 mb-5">' +
                 MIGU_SCENES.map(n => '<button data-v="' + n + '" class="pm-chip px-3 py-1.5 rounded-full border text-xs">' + n + '</button>').join('') + '</div>' +
@@ -304,7 +304,7 @@ window.PlatformModes = (function () {
     }
 
     async function start(mode, option) {
-        if (!option) { toast('warning', '请先播放一首歌再开启' + mode.name); return; }
+        if (!option) { toast('warning', '请先选择一个' + mode.name + '选项'); return; }
         toast('info', '正在生成' + mode.name + '…');
         try {
             const list = await fetchBatch(mode, option, false);

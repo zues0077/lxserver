@@ -15,7 +15,9 @@
  * 都挡住，且不需要改动 needle。
  *
  * 已知覆盖不到的路径：走 HTTP 代理时，域名由代理侧解析（tunnel agent 自己建 CONNECT），
- * 本 lookup 只校验了「代理是否本机/内网」。这一层风险由代理本身的出口策略承担。
+ * 本 lookup 只校验了「代理是否本机/内网」。代理出口能否访问内网由代理自身的出口策略承担。
+ * 另外 Node 对 IP 字面量不调用 lookup，若把重定向交给 needle 自动跟跳，
+ * 302 到字面量内网 IP 会绕过 lookup；调用方需自己逐跳把关（见 coverProxy.ts）。
  */
 
 import * as dns from 'dns'

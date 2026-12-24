@@ -17,6 +17,7 @@
  */
 
 import { httpFetch } from '../../modules/utils/request'
+import { pickPacmTokenFromHeaders } from '../musicAccount/resolvers/migu'
 
 const TAB_URL = 'https://app.c.nf.migu.cn/bmw/page/view/listen-freely/v1.0'
 const FEED_URL = 'https://app.c.nf.migu.cn/resource-dataloader/recommend/listen-freely/v2.0'
@@ -44,6 +45,9 @@ export const MIGU_LISTEN_MODES = [
   { id: '701067', name: '听相声', group: '场景' },
 ]
 
+/** 已确认的 17 个 modelId 白名单（3 固定模式 + 14 场景，见 handoff §2.2） */
+export const MIGU_LISTEN_MODEL_IDS = new Set(MIGU_LISTEN_MODES.map(m => m.id))
+
 function parseCookiePairs(cookie: string): Record<string, string> {
   const out: Record<string, string> = {}
   for (const seg of String(cookie || '').split(';')) {
@@ -59,20 +63,20 @@ function parseCookiePairs(cookie: string): Record<string, string> {
  * 有的导入 cookie 把 `pacmtoken=` 挤进了别的字段值里（没有分号隔开），
  * 当成独立键解析不到 → 明明有票却被判「需要先配置咪咕账号」。
  * 顺序：① 标准 cookie 解析 → ② 整串里捞 `pacmtoken=<值>` → ③ 裸票原样用。
+ * ② 的正则只从 `pacmtoken=` 之后取值，不会误把驼峰字段名（如 mgAppH5CookieId）
+ * 里偶然出现的 `pacmtoken=` 连同前缀一起当票返回；没有 `pacmtoken=` 时③ 只接受无分号的裸票，
+ * 避免把「只有会话字段的整串 Cookie」误判成有票。
  */
 export function pickPacmToken(cookie: string): string {
   const raw = String(cookie || '').trim()
   if (!raw) return ''
-  if (raw.includes(';')) {
-    // 整串 Cookie：先按标准 cookie 解析，再兜底从值里捞被挤进去的 pacmtoken=
-    const pairs = parseCookiePairs(raw)
-    if (pairs.pacmtoken) return pairs.pacmtoken
-    const m = /pacmtoken=([^;]+)/i.exec(raw)
-    return m ? m[1].trim() : ''
-  }
-  // 无分号：要么是 "pacmtoken=xxx" 单项，要么调用方已经把裸票取好传进来
-  // （裸票本身可能含 `=` 与 `-`，不能按 cookie 规则拆）
-  return raw.replace(/^pacmtoken=/i, '').trim()
+  const pairs = parseCookiePairs(raw)
+  if (pairs.pacmtoken) return pairs.pacmtoken
+  const m = /pacmtoken=([^;]+)/i.exec(raw)
+  // 只有确实出现 `pacmtoken=` 时才走兜底：否则只有会话字段的 Cookie 会被误当成裸票
+  if (m) return m[1].trim()
+  // 裸票 / "pacmtoken=xxx" 单项（含 `=` 与 `-`，不能按 cookie 规则拆）
+  return raw.includes(';') ? '' : raw.replace(/^pacmtoken=/i, '').trim()
 }
 
 function secondsToInterval(sec: number): string {
@@ -131,7 +135,7 @@ export function normalizeMiguTrack(raw: any): any | null {
   }
 }
 
-async function miguGet(url: string, pacmtoken: string): Promise<{ body: any; setCookie: string[] }> {
+async function miguGet(url: string, pacmtoken: string): Promise<{ body: any; headers: any }> {
   const res: any = await (httpFetch(url, {
     method: 'get',
     timeout: TIMEOUT,
@@ -141,23 +145,12 @@ async function miguGet(url: string, pacmtoken: string): Promise<{ body: any; set
       Cookie: `pacmtoken=${pacmtoken}`,
     },
   } as any) as any).promise
-  const rawHeaders = res?.headers || {}
-  const setCookieRaw = rawHeaders['set-cookie'] || rawHeaders['Set-Cookie']
-  const setCookie = Array.isArray(setCookieRaw) ? setCookieRaw : (setCookieRaw ? [String(setCookieRaw)] : [])
-  return { body: res?.body || {}, setCookie }
+  return { body: res?.body || {}, headers: res?.headers || {} }
 }
 
-function extractPacmtoken(setCookie: string[]): string {
-  for (const line of setCookie) {
-    const part = String(line || '').split(';')[0].trim()
-    if (part.toLowerCase().startsWith('pacmtoken=')) return part.slice('pacmtoken='.length).trim()
-  }
-  return ''
-}
-
-/** 取模式/场景 tab（有 pacmtoken 时场景更全；匿名只返回 3 固定模式） */
+/** 取模式/场景 tab；续票口径统一复用 musicAccount/resolvers/migu 的保活实现 */
 export async function fetchMiguListenFreelyTab(pacmtoken = ''): Promise<{ list: any[]; newPacmtoken: string }> {
-  const { body, setCookie } = await miguGet(TAB_URL, pacmtoken)
+  const { body, headers } = await miguGet(TAB_URL, pacmtoken)
   if (String(body?.code ?? '') !== '000000') throw new Error(`咪咕畅听 tab 返回异常 code=${body?.code}`)
   const sections: any[] = Array.isArray(body?.data) ? body.data : []
   const list: any[] = []
@@ -174,12 +167,12 @@ export async function fetchMiguListenFreelyTab(pacmtoken = ''): Promise<{ list: 
       })
     }
   }
-  return { list, newPacmtoken: extractPacmtoken(setCookie) }
+  return { list, newPacmtoken: pickPacmTokenFromHeaders(headers) }
 }
 
 /**
  * 取咪咕畅听推荐歌曲（每次 5 首，可反复调用成无限流）。
- * 无 pacmtoken 直接拒绝，避免用空票打上游。
+ * 无 pacmtoken 或 modelId 不在已确认白名单时直接拒绝，避免用坏参数打上游。
  */
 export async function fetchMiguListenFreely(
   pacmtoken: string,
@@ -188,10 +181,10 @@ export async function fetchMiguListenFreely(
 ): Promise<any[]> {
   const token = pickPacmToken(pacmtoken)
   if (!token) throw new Error('咪咕畅听需要先配置咪咕账号')
-  if (!/^\d{6}$/.test(String(modelId))) throw new Error('咪咕畅听 modelId 不合法')
-  const { body, setCookie } = await miguGet(`${FEED_URL}?modelId=${encodeURIComponent(modelId)}`, token)
+  if (!MIGU_LISTEN_MODEL_IDS.has(String(modelId))) throw new Error('咪咕畅听 modelId 不合法')
+  const { body, headers } = await miguGet(`${FEED_URL}?modelId=${encodeURIComponent(modelId)}`, token)
   if (String(body?.code ?? '') !== '000000') throw new Error(`咪咕畅听返回异常 code=${body?.code}`)
-  const newToken = extractPacmtoken(setCookie)
+  const newToken = pickPacmTokenFromHeaders(headers)
   if (newToken && typeof onNewPacmtoken === 'function') onNewPacmtoken(newToken)
   // 真实返回（2026-12-22 120 实测）：data.dataList[].song，兼容旧字段名兜底。
   // 注意别把 data.isRecommend=0 当成「没有推荐」提前返回：实测 0 就是正常出歌，

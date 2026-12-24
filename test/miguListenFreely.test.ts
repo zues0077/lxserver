@@ -12,10 +12,14 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { normalizeMiguTrack, pickPacmToken, MIGU_LISTEN_MODES } from '../src/server/discover/miguListenFreely'
+import { normalizeMiguTrack, pickPacmToken, MIGU_LISTEN_MODES, MIGU_LISTEN_MODEL_IDS, fetchMiguListenFreely } from '../src/server/discover/miguListenFreely'
+import { pickPacmTokenFromHeaders, mergePacmToken } from '../src/server/musicAccount/resolvers/migu'
+import * as musicAccount from '../src/server/musicAccount'
 
 const ROOT = path.resolve(import.meta.dirname, '..')
 const miguSrc = fs.readFileSync(path.join(ROOT, 'src/server/discover/miguListenFreely.ts'), 'utf8')
+const serverSrc = fs.readFileSync(path.join(ROOT, 'src/server/server.ts'), 'utf8')
+const jsSrc = fs.readFileSync(path.join(ROOT, 'public/music/js/platform_modes.js'), 'utf8')
 
 const realSong = {
   resourceType: '2',
@@ -119,4 +123,79 @@ test('MIGU_LISTEN_MODES: 固定模式 3 个 + 场景 14 个，id 均为 6 位数
   assert.equal(scene.length, 14)
   for (const m of MIGU_LISTEN_MODES) assert.match(m.id, /^\d{6}$/)
   assert.ok(MIGU_LISTEN_MODES.some(m => m.id === '701000' && m.name === '默认模式'))
+})
+
+test('MIGU_LISTEN_MODEL_IDS: 白名单恰好 17 项，与 MIGU_LISTEN_MODES 一致', () => {
+  assert.equal(MIGU_LISTEN_MODEL_IDS.size, 17)
+  assert.deepEqual([...MIGU_LISTEN_MODEL_IDS].sort(), MIGU_LISTEN_MODES.map(m => m.id).sort())
+  for (const id of ['701000', '701002', '701001', '701011', '701074', '701012', '701006',
+    '701005', '701003', '701008', '701028', '701070', '701027', '701044', '703019', '701019', '701067']) {
+    assert.ok(MIGU_LISTEN_MODEL_IDS.has(id), `缺少已确认 modelId ${id}`)
+  }
+})
+
+test('fetchMiguListenFreely: 无票直接拒绝，不打上游', async () => {
+  await assert.rejects(() => fetchMiguListenFreely('', '701000'), /需要先配置咪咕账号/)
+  await assert.rejects(() => fetchMiguListenFreely('idmpauth=x; mg_auth_sid=y', '701000'), /需要先配置咪咕账号/)
+})
+
+test('fetchMiguListenFreely: modelId 按白名单校验（非 6 位与未确认 6 位都拒绝）', async () => {
+  for (const bad of ['12345', '1234567', '701999', '999999', 'abc', '']) {
+    await assert.rejects(() => fetchMiguListenFreely('TOKEN', bad), /modelId 不合法/, `应拒绝 ${bad}`)
+  }
+})
+
+test('续票口径：只读独立响应头或 Set-Cookie 经 pickPacmTokenFromHeaders，不再自实现 extractPacmtoken', () => {
+  assert.ok(miguSrc.includes('pickPacmTokenFromHeaders'), '适配器必须复用保活取票函数')
+  assert.ok(!miguSrc.includes('function extractPacmtoken'), '不允许再留本地 extractPacmtoken')
+  // 独立响应头优先、Max-Age=0 判空、URL 解码由 musicAccount 的既有单测守护
+  assert.equal(pickPacmTokenFromHeaders({ pacmtoken: 'HDR' }), 'HDR')
+  assert.equal(pickPacmTokenFromHeaders({ 'set-cookie': ['pacmtoken=; Max-Age=0'] }), '')
+  assert.equal(pickPacmTokenFromHeaders({ 'set-cookie': ['pacmtoken=a%2Bb%3Dc'] }), 'a+b=c')
+})
+
+test('musicAccount 导出保活函数，server.ts 写回复用 mergePacmToken（保留 LTToken）', () => {
+  assert.equal(typeof musicAccount.pickPacmTokenFromHeaders, 'function')
+  assert.equal(typeof musicAccount.mergePacmToken, 'function')
+  assert.ok(serverSrc.includes('musicAccount.mergePacmToken(cur, newToken)'), '写回应复用 mergePacmToken')
+  assert.ok(!serverSrc.includes('cur.replace(/(?:^|;\\s*)pacmtoken='), '不应再自拼 Cookie')
+  const cookie = 'idmpauth=true@passport.migu.cn; pacmtoken=OLD; LTToken=LT1; migu-utoken-sessionid=U1'
+  const next = musicAccount.mergePacmToken(cookie, 'NEW')
+  assert.ok(next.includes('pacmtoken=NEW') && !next.includes('pacmtoken=OLD'))
+  assert.ok(next.includes('LTToken=LT1') && next.includes('migu-utoken-sessionid=U1'))
+  assert.equal(mergePacmToken(cookie, ''), cookie)
+})
+
+test('availability: 除 can(mg) 外还校验 mg essentialKey(pacmtoken) 存在', () => {
+  assert.equal(musicAccount.getPlatform('mg')?.essentialKey, 'pacmtoken')
+  assert.ok(serverSrc.includes('migu_listen_freely: canMiguListenFreely'), 'availability 必须用加强后的判据')
+  assert.ok(serverSrc.includes("musicAccount.getPlatform('mg')?.essentialKey"), '应复用平台 essentialKey')
+  assert.ok(serverSrc.includes("pickPacmToken(musicAccount.getCookie('mg') || '')"), '应校验 pacmtoken 存在性')
+})
+
+test('E4: 静态 17 项表为有意选择，不接线在线 tab（匿名 tab 返回旧文案+30 场景）', () => {
+  assert.ok(!/fetchMiguListenFreelyTab/.test(serverSrc), '不应 import/接线在线 tab')
+  assert.ok(serverSrc.includes('res.end(JSON.stringify({ success: true, list: MIGU_LISTEN_MODES }))'))
+  assert.ok(serverSrc.includes('匿名 tab 接口返回旧文案 + 30 场景'), '应写明保留静态表的原因')
+})
+
+test('前端契约：MIGU_MAP/MIGU_FIXED/MIGU_SCENES 与后端 17 项一致，按钮渲染非空', () => {
+  const mapMatch = jsSrc.match(/const MIGU_MAP = \{([\s\S]*?)\};/)
+  assert.ok(mapMatch, '找不到 MIGU_MAP')
+  const pairs = [...mapMatch[1].matchAll(/'([^']+)':\s*'(\d{6})'/g)].map(m => [m[1], m[2]])
+  assert.equal(pairs.length, 17)
+  const fixedMatch = jsSrc.match(/const MIGU_FIXED = \[([^\]]*)\]/)
+  const scenesMatch = jsSrc.match(/const MIGU_SCENES = \[([^\]]*)\]/)
+  assert.ok(fixedMatch && scenesMatch)
+  const fixed = [...fixedMatch[1].matchAll(/'([^']+)'/g)].map(m => m[1])
+  const scenes = [...scenesMatch[1].matchAll(/'([^']+)'/g)].map(m => m[1])
+  assert.equal(fixed.length, 3)
+  assert.equal(scenes.length, 14)
+  assert.deepEqual([...fixed, ...scenes].sort(), pairs.map(p => p[0]).sort())
+  assert.deepEqual(pairs.map(p => p[1]).sort(), MIGU_LISTEN_MODES.map(m => m.id).sort())
+  // 固定模式按钮与场景按钮一样带 `+ n + '</button>'`，不得是空标签
+  const fixedBtn = jsSrc.match(/MIGU_FIXED\.map\([^\n]+/)?.[0] || ''
+  assert.ok(fixedBtn.includes("+ n + '</button>'"), 'MIGU_FIXED 按钮必须渲染文案并闭合')
+  assert.ok(!jsSrc.includes('请先播放一首网易云歌曲'), 'if (!option) 提示应为中性文案')
+  assert.ok(jsSrc.includes("请先选择一个' + mode.name + '选项"), '若走 !option 守卫，文案不应绑定网易云')
 })

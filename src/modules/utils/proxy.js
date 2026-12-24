@@ -74,8 +74,13 @@ async function buildAgent(url, address) {
  * @param {'music'|'customSource'|'app'} category
  */
 export async function getProxyAgent(url, category) {
+    // 该类别显式配置过（含 enabled=false 明确不走代理）时，不再回退环境变量，
+    // 否则「显式关闭 app 代理」会被容器里的 HTTPS_PROXY 暗中拉回代理路径。
+    const cfg = (global.lx && global.lx.config) || {}
+    const keys = PROXY_CATEGORIES[category]
+    const explicitlyConfigured = keys && cfg[keys.enabled] !== undefined
     const address = resolveProxyAddress(category)
-    if (address) return buildAgent(url, address)
+    if (explicitlyConfigured) return address ? buildAgent(url, address) : undefined
 
     // 环境变量兜底（容器部署常用）
     const envProxy = process.env.HTTPS_PROXY || process.env.https_proxy
