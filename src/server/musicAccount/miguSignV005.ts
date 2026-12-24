@@ -19,14 +19,20 @@ const CLI_CANDIDATES = [
   '/server/server/musicAccount/_migu/v005_native_cli.py',
   'E:\\AI\\Deva\\lxserver\\_migu_apk\\_v005_native_cli.py',
 ]
-const NATIVE_CLI = CLI_CANDIDATES.find(p => fs.existsSync(p)) || CLI_CANDIDATES[1]
+const NATIVE_CLI = CLI_CANDIDATES.find(p => fs.existsSync(p))
 const PYTHON_BIN = fs.existsSync('/server/server/musicAccount/_migu/v005_native_cli.py') ? 'python3' : 'python'
 
 /** 对任意 signAppend 字节拼接 data 与证书小写 hex key 生成 V005 签名 */
 export function mgSignRaw(data: Uint8Array, key: string = MIGU_V005_KEY): string {
+  // 未对拍通过的签名路径显式禁用：必须走已 18/18 命中的 native 真值器，不做任何纯 JS 兜底
+  if (!NATIVE_CLI) throw new Error('咪咕 V005 native 签名器缺失，未对拍通过的签名路径已禁用')
   const payload = JSON.stringify({ data_hex: Buffer.from(data).toString('hex'), key_hex: Buffer.from(key, 'utf8').toString('hex') })
   const out = execFileSync(PYTHON_BIN, [NATIVE_CLI], { input: payload, encoding: 'utf8', timeout: 5000 })
-  return JSON.parse(out).sign
+  const sign = JSON.parse(out).sign
+  if (typeof sign !== 'string' || !/^[0-9A-F]{32}$/.test(sign)) {
+    throw new Error('咪咕 V005 native 签名输出异常，未对拍通过的签名结果已禁用')
+  }
+  return sign
 }
 
 /** 组合 V005 请求签名：signUrl + ce + timestamp + body */
