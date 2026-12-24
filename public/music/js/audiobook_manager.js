@@ -12,7 +12,14 @@
     const payLabelOf = (src, fallback) => fallback || PAY_LABELS[src] || '平台会员'
     // 动态源标签（/sources 同步过来，含网关子源 gateway:fanqie 等插件名）
     const sourceLabels = Object.assign({}, SOURCE_LABELS)
-    const sourceLabelOf = (src) => sourceLabels[src] || SOURCE_LABELS[src] || ''
+    const GATEWAY_LABEL = { fanqie: '番茄听书', qtfm: '蜻蜓FM', lrts: '懒人听书', lizhi: '荔枝FM', bookan: '博看听书', ximalaya: '喜马拉雅' }
+    const sourceLabelOf = (src) => {
+        const s = String(src || '')
+        if (sourceLabels[s]) return sourceLabels[s]
+        if (SOURCE_LABELS[s]) return SOURCE_LABELS[s]
+        if (s.startsWith('gateway:')) return GATEWAY_LABEL[s.slice(8)] || s.slice(8)
+        return ''
+    }
     // 网关子源（gateway:fanqie 等）与裸 gateway 一样原生升序
     const isGatewaySrc = (src) => src === 'gateway' || String(src || '').startsWith('gateway:')
     // 统一默认封面（内嵌 SVG，无需额外文件）：封面缺失/加载失败时兜底（深色书卷风）
@@ -273,9 +280,12 @@
     }
 
     async function init() {
-        await loadSources()
+        // 首屏并行：loadSources 只填下拉与能力位、loadRecommend 拉书墙、loadCatalog 预热分类树（SWR 命中秒显），
+        // 三者无数据依赖；原先 await loadSources() → await loadRecommend() 串行会拖慢「加载中…」。
+        loadSources()
         state.source = currentSource()
         renderCategories()
+        loadCatalog()
         await loadRecommend()
     }
 
@@ -465,7 +475,6 @@
             }
             // 下拉里不放网关代号：zues-ting·番茄听书 对用户没意义，直接显示插件名（番茄听书/荔枝FM…），
             // 与酷我、B站平级；代号只留在 URL 的 source 参数里（gateway:fanqie）。
-            const GATEWAY_LABEL = { fanqie: '番茄听书', qtfm: '蜻蜓FM', lrts: '懒人听书', lizhi: '荔枝FM', bookan: '博看听书', ximalaya: '喜马拉雅' }
             const cur = sel.value
             const opts = ['<option value="all">全部</option>']
             const extraVals = []
@@ -1046,6 +1055,7 @@
             const sortLabel = $('ab-sort-label')
             if (sortLabel) sortLabel.textContent = '正序'
             const hasPay = state.chapters.some((ch) => chapterPermission(ch) === 'vip')
+            const payNote = $('ab-detail-paynote')
             if (payNote) {
                 payNote.classList.toggle('hidden', !hasPay)
                 if (hasPay) payNote.textContent = `本源部分章节需 ${payLabelOf(state.chapters[0]?.source || book.source)}，点击锁定章节可前往账号页绑定`

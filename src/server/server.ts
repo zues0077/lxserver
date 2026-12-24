@@ -12692,6 +12692,12 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             migu_listen_freely: canMiguListenFreely,
             qq_radio: can('tx'), // 个性电台（猜你喜欢 id=99），需 tx 账号 uin
           },
+          // 只读能力说明（不含 Cookie/昵称）：供前端在无可用模式时提示去绑定哪个账号
+          hints: {
+            netease_heartbeat: '需配置网易云账号',
+            migu_listen_freely: '需配置咪咕账号（pacmtoken）',
+            qq_radio: '需配置 QQ 音乐账号',
+          },
         }))
         return
       }

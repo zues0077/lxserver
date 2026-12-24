@@ -38,6 +38,7 @@ window.PlatformModes = (function () {
     };
 
     let availability = null;
+    let availabilityHints = {};
     let active = null;         // { id, option, label }
     let menuEl = null;
     let subEl = null;
@@ -114,8 +115,11 @@ window.PlatformModes = (function () {
             const res = await fetch('/api/music/modes/availability', { headers: authHeaders() });
             const data = await res.json();
             availability = data && data.modes ? data.modes : {};
+            availabilityHints = data && data.hints ? data.hints : {};
         } catch (e) {
-            availability = {};
+            // 失败时保守显隐：只留匿名可用的汽水漫游，避免 4 个模式全显示后点进去才报错
+            availability = { qishui_roam: true, netease_heartbeat: false, migu_listen_freely: false, qq_radio: false };
+            availabilityHints = {};
         }
         renderMenu();
     }
@@ -144,7 +148,9 @@ window.PlatformModes = (function () {
             });
         });
         if (!vis.length) {
-            menuEl.innerHTML = '<div class="px-3 py-2 text-xs t-text-muted">暂无可用平台模式</div>';
+            const unlocked = Object.keys(availabilityHints || {}).length;
+            menuEl.innerHTML = '<div class="px-3 py-2 text-xs t-text-muted">' +
+                (unlocked ? '登录并配置对应平台账号后解锁更多模式' : '暂无可用平台模式') + '</div>';
         }
     }
 
@@ -280,7 +286,11 @@ window.PlatformModes = (function () {
             return [];
         }
         const res = await fetch(url, { headers });
-        const data = await res.json();
+        let data = {};
+        try { data = await res.json(); } catch (_) { throw new Error(mode.name + '返回异常'); }
+        if (!res.ok || (data && data.success === false)) {
+            throw new Error((data && data.message) || mode.name + '失败');
+        }
         let list = Array.isArray(data.list) ? data.list : [];
         if (window.PreferenceRadio && typeof window.PreferenceRadio.applyFeedback === 'function') {
             list = await window.PreferenceRadio.applyFeedback(list);
@@ -426,7 +436,7 @@ window.PlatformModes = (function () {
         if (stored) {
             const m = MODES.find(x => x.id === stored.id);
             if (m) {
-                const optLabel = m.id === 'qq_radio' ? '' : stored.option;
+                const optLabel = m.id === 'qq_radio' ? '' : modeLabel(m, stored.option);
                 active = { id: m.id, option: stored.option, label: m.name + (optLabel ? ' · ' + optLabel : '') };
             }
         }
