@@ -6,10 +6,12 @@
  *   - 这里是用户自己正常听歌，播放器在前端累计真实已播秒数后回调上报，
  *     让平台账号把「用户确实听了这首歌」记进账号行为记录（和官方 App 一致）。
  *
- * 两个平台的上报通道：
+ * 各平台的上报通道：
  *   - wy：账号 Cookie 发 weblog（startplay + play 双事件），见 neteaseListening.reportNeteasePlay；
  *   - kglite：概念版 App 协议 /playhistory/youth/v1/upload_songs，mxid = MixSongID = album_audio_id，
  *     见 resolvers/kglite.reportLitePlay。kglite 账号默认关（用户 2026-12-23 拍板）。
+ *   - mg：咪咕畅听点亮 /user/record/api/listen-freely/report/v1.0（V005 签名），见 miguListenFreelyReport。
+ *     只在咪咕畅听模式内触发，按场景 sceneId 累计点亮；默认关。
  *
  * 判定口径（用户 2026-12-23 定稿）：
  *   - 只有「账号取链」成功的播放才报：/api/music/url 返回 sourceId === 'account:<source>'；
@@ -28,14 +30,16 @@ import { getMusicAccountDataDir, getCookies } from './store'
 import { isUserAllowed } from './permission'
 import { reportNeteasePlay } from './neteaseListening'
 import { reportLitePlay, lookupAlbumAudioId } from './resolvers/kglite'
+import { reportMiguListenFreely } from './miguListenFreelyReport'
+import { MIGU_LISTEN_MODEL_IDS } from '../discover/miguListenFreely'
 
 // ---------------- 配置 ----------------
 
-/** 已接通播放上报的平台白名单：设置页只允许对它们开关（wy 用 weblog，kglite 用 upload_songs） */
-export const PLAYBACK_REPORT_SOURCES = ['wy', 'kglite']
+/** 已接通播放上报的平台白名单：设置页只允许对它们开关（wy 用 weblog，kglite 用 upload_songs，mg 用 listen-freely/report） */
+export const PLAYBACK_REPORT_SOURCES = ['wy', 'kglite', 'mg']
 
-/** 各平台默认开关：wy 默认开（用户 2026-12-23 拍板），kglite 默认关（用户同一天拍板，要手点才开） */
-const DEFAULT_SOURCES: Record<string, boolean> = { wy: true, kglite: false }
+/** 各平台默认开关：wy 默认开（用户 2026-12-23 拍板），kglite 默认关，mg 默认关（要手点才开） */
+const DEFAULT_SOURCES: Record<string, boolean> = { wy: true, kglite: false, mg: false }
 
 /** 规整「分平台开关」写入：只认白名单内的平台、只认布尔值，合并进现有配置（没提到的平台保持原值） */
 export function mergePlaybackReportSources(patch: any, prev: any): Record<string, boolean> {
@@ -110,6 +114,7 @@ export function getPlaybackReportConfig(): PlaybackReportConfig {
 const LEDGER_FILES: Record<string, string> = {
   wy: 'netease-playback-report-ledger.json',
   kglite: 'kglite-playback-report-ledger.json',
+  mg: 'migu-playback-report-ledger.json',
 }
 const KEEP_DAYS = 14
 
@@ -220,6 +225,8 @@ export interface PlaybackReportInput {
   songId?: string
   /** 酷狗概念版专用：混音 id（= MixSongID = album_audio_id），upload_songs 的 mxid 就是它 */
   albumAudioId?: string | number
+  /** 咪咕畅听专用：场景 modelId（如 701000 默认模式），上报 listen-freely/report 点亮场景 */
+  sceneId?: string
   playedSeconds?: number
   durationSec?: number
   playlistId?: string
@@ -283,8 +290,14 @@ export async function reportPlayback(input: PlaybackReportInput): Promise<Playba
     if (!mxid && /^\d+$/.test(songId)) mxid = Number(songId)
     if (!mxid && !liteHash) return refuse('bad_song_id')
   }
-  // 去重/冷却键：wy 用歌曲 id；kglite 优先用 mxid（拿不到才退回 hash）
-  const dedupeKey = source === 'kglite' ? (mxid ? `mx${mxid}` : `h${liteHash}`) : songId
+  // 咪咕畅听：按场景 modelId 上报点亮，去重键用 sceneId，不依赖歌曲 id
+  let sceneId = ''
+  if (source === 'mg') {
+    sceneId = String(input.sceneId || '701000').trim() || '701000'
+    if (!MIGU_LISTEN_MODEL_IDS.has(sceneId)) return refuse('bad_scene_id')
+  }
+  // 去重/冷却键：wy 用歌曲 id；kglite 优先用 mxid（拿不到才退回 hash）；mg 用场景 id
+  const dedupeKey = source === 'mg' ? `scene${sceneId}` : (source === 'kglite' ? (mxid ? `mx${mxid}` : `h${liteHash}`) : songId)
   if (!dedupeKey) return refuse('bad_song_id')
 
   const sec = clampReportSeconds(input.playedSeconds, input.durationSec, cfg.minSeconds)
@@ -304,7 +317,8 @@ export async function reportPlayback(input: PlaybackReportInput): Promise<Playba
   const memSongAt = lastSongAt.get(sameKey) || 0
   const ledSongAt = Number(todayEntry(source, acct.id)?.songAt?.[dedupeKey] || 0)
   const songAt = Math.max(memSongAt, ledSongAt)
-  if (cfg.sameSongCooldownMinutes > 0 && songAt && now - songAt < cfg.sameSongCooldownMinutes * 60_000) {
+  // 咪咕畅听按场景累计点亮（同一场景需多次上报才点亮），不做 30 分钟同歌冷却，由最小间隔约束频率
+  if (source !== 'mg' && cfg.sameSongCooldownMinutes > 0 && songAt && now - songAt < cfg.sameSongCooldownMinutes * 60_000) {
     return refuse('same_song_cooldown', sec.seconds, true)
   }
 
@@ -312,7 +326,8 @@ export async function reportPlayback(input: PlaybackReportInput): Promise<Playba
   if (entry && entry.count >= cfg.dailyLimit) return refuse('daily_limit', sec.seconds)
 
   const lastAt = lastReportAt.get(acctKey) || 0
-  if (cfg.minIntervalSeconds > 0 && lastAt && now - lastAt < cfg.minIntervalSeconds * 1000) {
+  const minGapSec = source === 'mg' ? Math.max(cfg.minIntervalSeconds, 20) : cfg.minIntervalSeconds
+  if (minGapSec > 0 && lastAt && now - lastAt < minGapSec * 1000) {
     return refuse('rate_limited', sec.seconds)
   }
 
@@ -322,11 +337,29 @@ export async function reportPlayback(input: PlaybackReportInput): Promise<Playba
     // 入队后再看一眼冷却（排队期间可能别的请求刚报过同一首）
     const qNow = Date.now()
     const qSong = Math.max(lastSongAt.get(sameKey) || 0, Number(todayEntry(source, acct.id)?.songAt?.[dedupeKey] || 0))
-    if (cfg.sameSongCooldownMinutes > 0 && qSong && qNow - qSong < cfg.sameSongCooldownMinutes * 60_000) {
+    if (source !== 'mg' && cfg.sameSongCooldownMinutes > 0 && qSong && qNow - qSong < cfg.sameSongCooldownMinutes * 60_000) {
       return refuse('same_song_cooldown', sec.seconds, true)
     }
     lastReportAt.set(acctKey, qNow)
     try {
+      if (source === 'mg') {
+        const r = await reportMiguListenFreely(acct.cookie, sec.seconds, sceneId)
+        if (r.ok) {
+          lastSongAt.set(sameKey, Date.now())
+          failCount.set(acctKey, 0)
+          recordReported(source, acct.id, acct.label, dedupeKey)
+          console.log(`[平台账号] 畅听上报｜${acct.label}（${acct.id}）｜场景 ${sceneId}｜${sec.seconds}s：成功（lightStatus=${r.lightStatus || '-'}）`)
+          return { accepted: true, reported: true, seconds: sec.seconds, deduped: false }
+        }
+        const fails = (failCount.get(acctKey) || 0) + 1
+        failCount.set(acctKey, fails)
+        if (fails >= FAIL_THRESHOLD) {
+          cooldownUntil.set(acctKey, Date.now() + FAIL_COOLDOWN_MS)
+          failCount.set(acctKey, 0)
+        }
+        console.log(`[平台账号] 畅听上报｜${acct.label}（${acct.id}）｜场景 ${sceneId}｜${sec.seconds}s：失败（status=${r.status} code=${r.code || '-'}）`)
+        return refuse('upstream_failed', sec.seconds)
+      }
       if (source === 'kglite') {
         // mxid 缺失时按 hash 现查（老歌单/其它入口来的歌没有 albumAudioId）
         if (!mxid && liteHash) mxid = await lookupAlbumAudioId(liteHash, acct.cookie)

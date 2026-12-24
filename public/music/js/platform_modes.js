@@ -449,6 +449,8 @@ window.PlatformModes = (function () {
     return {
         loadAvailability,
         getActive: () => active,
+        /** 当前激活的是咪咕畅听模式时返回其场景 modelId（701000 等），否则返回 '' */
+        getActiveMiguModelId: () => (active && active.id === 'migu_listen_freely') ? (MIGU_MAP[active.option] || '701000') : '',
         stop: () => { stopAutoAppend(); active = null; setStoredMode(null); updateTrigger(); },
     };
 })();

@@ -94,8 +94,20 @@
             var rawHash = (song && (song.hash || (song.meta && song.meta.hash) || song.songmid)) || rawId || '';
             rawHash = String(rawHash || '').replace(/^kglite_/, '').toLowerCase();
             songId = /^[0-9a-f]{32}$/.test(rawHash) ? rawHash : '';
+        } else if (source === 'mg') {
+            // 咪咕：上报 listen-freely/report 用场景 modelId，songId 留空（服务端对 mg 不校验 songId）
+            songId = String((song && (song.songmid || song.meta && song.meta.songId)) || '').replace(/^mg_/, '').trim();
         } else {
             songId = '';
+        }
+        // 咪咕畅听场景 modelId：只在咪咕畅听模式激活时上报（普通咪咕播放不误刷畅听场景）
+        var sceneId = '';
+        if (source === 'mg') {
+            try {
+                if (typeof window !== 'undefined' && window.PlatformModes && typeof window.PlatformModes.getActiveMiguModelId === 'function') {
+                    sceneId = String(window.PlatformModes.getActiveMiguModelId() || '');
+                }
+            } catch (e) { sceneId = ''; }
         }
         // 酷狗概念版：mxid = MixSongID = album_audio_id，upload_songs 的 songs[].mxid 就是它。
         // 老数据（歌单里没存过）拿不到时留 0，服务端会按 hash 现查一次。
@@ -111,6 +123,7 @@
             source: source,
             sourceId: sourceId,
             songId: songId,
+            sceneId: sceneId,
             albumAudioId: albumAudioId,
             durationSec: durationSec,
             sourceType: readSourceType(),
@@ -121,11 +134,14 @@
     function isEligible(snap) {
         if (!cfg.enabled) return false;
         if (sessionDisabled) return false;
-        if (!snap || (snap.source !== 'wy' && snap.source !== 'kglite')) return false;
+        if (!snap || (snap.source !== 'wy' && snap.source !== 'kglite' && snap.source !== 'mg')) return false;
         // 分平台开关：总闸开着也可能单独关掉某一家（面板里可手动开关）
-        if (cfg.sources && cfg.sources[snap.source] === false) return false;
+        if (snap.source === 'mg' ? (!cfg.sources || cfg.sources.mg !== true) : (cfg.sources && cfg.sources[snap.source] === false)) return false;
         if (!snap.sourceId || snap.sourceId !== 'account:' + snap.source) return false;
-        if (!snap.songId) return false;
+        if (snap.source === 'mg') {
+            // 咪咕畅听：必须在咪咕畅听模式内（sceneId 非空），songId 不做要求
+            if (!snap.sceneId) return false;
+        } else if (!snap.songId) return false;
         // kglite：没有 mxid 也允许发（服务端按 hash 现查）；但 hash 不合法就没法查
         if (snap.source === 'kglite' && !/^[0-9a-f]{32}$/.test(String(snap.songId || ''))) return false;
         // 试听片段 / 本地回链（缓存）不算一次完整收听
@@ -189,6 +205,7 @@
             source: snap.source,
             sourceId: snap.sourceId,
             songId: snap.songId,
+            sceneId: snap.sceneId || '',
             albumAudioId: snap.albumAudioId || 0,
             playedSeconds: seconds,
             durationSec: snap.durationSec || 0,

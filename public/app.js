@@ -5735,6 +5735,7 @@ class App {
             // 放开后每个平台都能存主号 + 若干冷备号（2026-10-29 起）。
             const isKglite = a.id === 'kglite';
             const isWy = a.id === 'wy';
+            const isMg = a.id === 'mg';
             const items = Array.isArray(a.accounts) ? a.accounts : [];
 
             // 逐账号健康徽章：口径跟平台级完全一致，全部读服务端 health，
@@ -5985,6 +5986,22 @@ class App {
                    </div>`
                 : '';
 
+            // 咪咕卡片内的分平台开关：默认关，影响咪咕畅听模式点亮（listen-freely/report）
+            const prMgOn = prCfg.sources && prCfg.sources.mg === true;
+            const miguPlaybackSection = isMg
+                ? `<div class="music-acc-section">
+                       <div class="music-acc-section-title"><span>听歌上报 · 咪咕</span></div>
+                       <div class="music-acc-auto-grid">
+                           <label class="music-acc-auto-field music-acc-auto-field--switch"
+                               title="分平台开关：咪咕畅听默认关。开启后，在咪咕畅听模式用咪咕账号取链播放满阈值时，按真实已播时长上报到对应畅听场景（listen-freely/report）">
+                               <input type="checkbox" id="wy-playback-source-mg" ${prMgOn ? 'checked' : ''}
+                                   onchange="app.saveNeteasePlaybackReport()"> 咪咕畅听上报
+                           </label>
+                       </div>
+                       <div class="music-acc-auto-tip">开启后，在「咪咕畅听」模式用咪咕账号取链播放的歌，按真实已播时长上报到当前畅听场景（V005 签名 listen-freely/report，点亮场景）。</div>
+                   </div>`
+                : '';
+
             // 登录入口不再单列一行：概念版的「扫码 / 手机号」和「粘贴 Cookie」一起收进
             // 「＋ 账号 ▾」菜单（见 openMusicAccountAddMenu），卡片少占两行大按钮。
             const vipLine = (isKglite && !items.length)
@@ -6063,6 +6080,7 @@ class App {
                 ${neteaseListeningSection}
                 ${wyPlaybackSection}
                 ${kglitePlaybackSection}
+                ${miguPlaybackSection}
                 ${vipLine}
                 ${smsPanel}
                 <div class="music-acc-editor" id="music-acc-editor-${a.id}" style="display:none;" data-append="">
@@ -6775,7 +6793,7 @@ class App {
         const c = cfg || {};
         if (c.enabled === false) return '已关闭（总闸关）';
         const sources = (c.sources && typeof c.sources === 'object') ? c.sources : { wy: true };
-        const names = { wy: '网易云', kglite: '酷狗概念版' };
+        const names = { wy: '网易云', kglite: '酷狗概念版', mg: '咪咕' };
         const on = Object.keys(names).filter(k => sources[k] === true);
         if (!on.length) return '已关闭（无平台开启）';
         return `已开启 · ${on.map(k => names[k] || k).join(' / ')}`;
@@ -6797,11 +6815,13 @@ class App {
         const onEl = document.getElementById('wy-playback-enabled');
         const wyEl = document.getElementById('wy-playback-source-wy');
         const liteEl = document.getElementById('wy-playback-source-kglite');
+        const mgEl = document.getElementById('wy-playback-source-mg');
         const patch = {};
         if (onEl) patch.playbackReportEnabled = !!onEl.checked;
         const srcPatch = {};
         if (wyEl) srcPatch.wy = !!wyEl.checked;
         if (liteEl) srcPatch.kglite = !!liteEl.checked;
+        if (mgEl) srcPatch.mg = !!mgEl.checked;
         if (Object.keys(srcPatch).length) patch.playbackReportSources = srcPatch;
         try {
             const res = await this.request('/api/music/accounts/config', {
@@ -6843,9 +6863,11 @@ class App {
                 const prOnEl = document.getElementById('wy-playback-enabled');
                 const prWyEl = document.getElementById('wy-playback-source-wy');
                 const prLiteEl = document.getElementById('wy-playback-source-kglite');
+                const prMgEl = document.getElementById('wy-playback-source-mg');
                 if (prOnEl) prOnEl.checked = pr.enabled !== false;
                 if (prWyEl) prWyEl.checked = !(pr.sources && pr.sources.wy === false);
                 if (prLiteEl) prLiteEl.checked = !!(pr.sources && pr.sources.kglite === true);
+                if (prMgEl) prMgEl.checked = !!(pr.sources && pr.sources.mg === true);
                 const prSum = document.getElementById('wy-playback-summary');
                 if (prSum) prSum.textContent = this._playbackReportSummaryText(pr);
             }

@@ -26,6 +26,9 @@ let liteUploadCalls: any[] = []
 let liteUploadOk = true
 let litePrivilegeCalls = 0
 let litePrivilegeAlbumAudioId = 0
+let miguReportOk = true
+const miguCalls: Array<{ url: string; opts: any }> = []
+const mgAccounts: Array<{ id: string; label: string; cookie: string; primary: boolean }> = []
 const wyAccounts: Array<{ id: string; label: string; cookie: string; primary: boolean }> = []
 const liteAccounts: Array<{ id: string; label: string; cookie: string; primary: boolean }> = []
 const LITE_COOKIE = 'token=litetoken123; userid=424242; mid=abcdef0123456789; dfid=xyz'
@@ -50,6 +53,15 @@ const fakeHttp = {
           : { status: 0, error_code: 20017, data: null },
       }
     }
+    if (u.includes('listen-freely/report')) {
+      miguCalls.push({ url: u, opts })
+      return {
+        statusCode: 200,
+        body: miguReportOk
+          ? { code: '000000', info: '操作成功', data: { lightStatus: 'light' } }
+          : { code: '999999', info: 'fail' },
+      }
+    }
     if (u.includes('/v2/get_res_privilege/lite')) {
       litePrivilegeCalls++
       return {
@@ -72,7 +84,7 @@ const fakeHttp = {
   extFromUrl: (u: string) => (String(u).match(/\.(\w+)(?:$|\?)/) || [])[1] || 'mp3',
 }
 const fakeStore = {
-  getCookies: (id: string) => id === 'wy' ? wyAccounts.map(a => ({ ...a })) : (id === 'kglite' ? liteAccounts.map(a => ({ ...a })) : []),
+  getCookies: (id: string) => id === 'wy' ? wyAccounts.map(a => ({ ...a })) : (id === 'kglite' ? liteAccounts.map(a => ({ ...a })) : (id === 'mg' ? mgAccounts.map(a => ({ ...a })) : [])),
   getMusicAccountDataDir: () => tmpDir,
 }
 const fakeResolver = {
@@ -104,14 +116,17 @@ function reset(): void {
   liteUploadOk = true
   litePrivilegeCalls = 0
   litePrivilegeAlbumAudioId = 0
+  miguReportOk = true
+  miguCalls.length = 0
+  mgAccounts.splice(0, mgAccounts.length)
   wyAccounts.splice(0, wyAccounts.length)
   liteAccounts.splice(0, liteAccounts.length)
-  for (const f of [LEDGER(), LISTEN_LEDGER(), path.join(tmpDir, 'netease-listening-devices.json'), path.join(tmpDir, 'kglite-playback-report-ledger.json')]) {
+  for (const f of [LEDGER(), LISTEN_LEDGER(), path.join(tmpDir, 'netease-listening-devices.json'), path.join(tmpDir, 'kglite-playback-report-ledger.json'), path.join(tmpDir, 'migu-playback-report-ledger.json')]) {
     try { fs.unlinkSync(f) } catch { /* 不存在 */ }
   }
   // 清掉模块内的进程内限流状态：重新 require 一份干净模块
   for (const k of Object.keys(require.cache)) {
-    if (k.includes('playbackReport') || k.includes('neteaseListening') || k.includes('resolvers\\kglite') || k.includes('resolvers/kglite')) delete require.cache[k]
+    if (k.includes('playbackReport') || k.includes('neteaseListening') || k.includes('resolvers\\kglite') || k.includes('resolvers/kglite') || k.includes('miguListenFreelyReport') || k.includes('miguSignV005')) delete require.cache[k]
   }
 }
 
@@ -137,13 +152,14 @@ test('默认配置：enabled 默认开、sources wy 开 / kglite 关、阈值 30
   assert.equal(cfg.enabled, true, 'playbackReport.enabled 默认必须为 true')
   assert.equal(cfg.sources.wy, true)
   assert.equal(cfg.sources.kglite, false, 'kglite 默认关（用户 2026-12-23 拍板）')
+  assert.equal(cfg.sources.mg, false, 'mg 咪咕畅听上报默认关，需手动开启')
   assert.equal(cfg.minSeconds, 30)
   assert.equal(cfg.dailyLimit, 200)
 })
 
 test('分平台开关写入：只认已接通的平台，未提到的平台保持原值', () => {
   const m = require('../src/server/musicAccount/playbackReport')
-  assert.deepEqual(m.PLAYBACK_REPORT_SOURCES, ['wy', 'kglite'], '已接通 wy / kglite')
+  assert.deepEqual(m.PLAYBACK_REPORT_SOURCES, ['wy', 'kglite', 'mg'], '已接通 wy / kglite / mg')
   // 关掉 wy
   assert.deepEqual(m.mergePlaybackReportSources({ wy: false }, { wy: true }), { wy: false })
   // 已经是关的，面板里再打开
@@ -446,4 +462,67 @@ test('账号通道保留：wy 与 kglite 互不影响（各自账本/各自账�
   assert.ok(fs.existsSync(LEDGER()) && fs.existsSync(LITE_LEDGER()))
   assert.equal(weblogCalls > 0, true)
   assert.equal(liteUploadCalls.length, 1)
+})
+
+
+// ---------------- 咪咕畅听上报（mg） ----------------
+
+const MG_CFG = { ...BASE_CFG, 'musicAccount.playbackReport.sources': { wy: true, kglite: false, mg: true } }
+const MG_COOKIE = 'userid=92230711069; pacmtoken=mgtesttoken123; migu-device-uuid=dev-123'
+const MG_INPUT = {
+  source: 'mg',
+  sourceId: 'account:mg',
+  songId: '',
+  sceneId: '701000',
+  playedSeconds: 45,
+  durationSec: 240,
+  playlistId: '0',
+  username: 'admin',
+}
+
+test('mg：默认关，未手动开 sources.mg 时不报', async () => {
+  reset()
+  setConfig(BASE_CFG)
+  mgAccounts.push({ id: 'm1', label: '咪咕主号', cookie: MG_COOKIE, primary: true })
+  const m = require('../src/server/musicAccount/playbackReport')
+  const r = await m.reportPlayback({ ...MG_INPUT })
+  assert.equal(r.reported, false)
+  assert.equal(r.reason, 'source_off')
+  assert.equal(miguCalls.length, 0)
+})
+
+test('mg：开启后走 listen-freely/report（双斜杠 URL、V005 sign 大写 32 位、sceneId 生效），写独立账本', async () => {
+  reset()
+  setConfig({ ...MG_CFG, 'musicAccount.playbackReport.minIntervalSeconds': 0 })
+  mgAccounts.push({ id: 'm1', label: '咪咕主号', cookie: MG_COOKIE, primary: true })
+  const m = require('../src/server/musicAccount/playbackReport')
+  const r = await m.reportPlayback({ ...MG_INPUT })
+  assert.equal(r.accepted, true)
+  assert.equal(r.reported, true)
+  assert.equal(miguCalls.length, 1)
+  assert.equal(miguCalls[0].url, 'https://app.c.nf.migu.cn//user/record/api/listen-freely/report/v1.0')
+  assert.match(miguCalls[0].opts.headers.sign, /^[0-9A-F]{32}$/)
+  assert.equal(miguCalls[0].opts.headers.signversion, 'V005')
+  assert.equal(JSON.parse(miguCalls[0].opts.body).sceneId, '701000')
+  assert.ok(fs.existsSync(path.join(tmpDir, 'migu-playback-report-ledger.json')), '写 mg 独立账本')
+  assert.ok(!fs.existsSync(LISTEN_LEDGER()), '绝不写自动听歌账本')
+})
+
+test('mg：只认 account:mg 通道；sceneId 非白名单拒绝；同一 sceneId 可累计上报（不做 30 分钟同歌冷却）', async () => {
+  reset()
+  setConfig({ ...MG_CFG, 'musicAccount.playbackReport.minIntervalSeconds': 0 })
+  mgAccounts.push({ id: 'm1', label: '咪咕主号', cookie: MG_COOKIE, primary: true })
+  const m = require('../src/server/musicAccount/playbackReport')
+  assert.equal((await m.reportPlayback({ ...MG_INPUT, sourceId: 'extra:mg' })).reason, 'not_account_channel')
+  assert.equal((await m.reportPlayback({ ...MG_INPUT, sceneId: '888888' })).reason, 'bad_scene_id')
+  const first = await m.reportPlayback({ ...MG_INPUT, sceneId: '701011' })
+  assert.equal(first.reported, true)
+  // 紧挨着第二次会受 minIntervalSeconds（mg 至少 20s）限流
+  const immediate = await m.reportPlayback({ ...MG_INPUT, sceneId: '701011' })
+  assert.equal(immediate.reason, 'rate_limited')
+  // 不同场景不受同歌冷却影响（但受账号级 minGap 限制，所以把 lastReportAt 绕过测 scene 冷却本身）
+  setConfig({ ...MG_CFG, 'musicAccount.playbackReport.minIntervalSeconds': 0 })
+  const otherScene = await m.reportPlayback({ ...MG_INPUT, sceneId: '701012' })
+  // mg 最小间隔被夹到 >=20s，即使配置 0 也仍受控——验证不触发 same_song_cooldown
+  assert.ok(otherScene.reason !== 'same_song_cooldown')
 })

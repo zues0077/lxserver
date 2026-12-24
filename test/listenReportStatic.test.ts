@@ -54,17 +54,27 @@ test('服务端：路由、配置键、默认开', () => {
 
 test('listen_report.js：kglite 通道（mxid 透传 + 32 位 hex 校验）', () => {
   const js = read('public/music/js/listen_report.js')
-  assert.match(js, /source !== 'wy' && snap\.source !== 'kglite'/, '白名单必须含 kglite')
+  assert.match(js, /snap\.source !== 'wy' && snap\.source !== 'kglite' && snap\.source !== 'mg'/, '白名单必须含 kglite 与 mg')
   assert.match(js, /albumAudioId/, '上报 body 必须带 albumAudioId（服务端 upload_songs 的 mxid）')
   assert.match(js, /\[0-9a-f\]\{32\}/, 'kglite 的 songId 必须是 32 位 hex（hash）')
 })
 
-test('账号面板：听歌上报有分平台开关（网易云 + 酷狗概念版）', () => {
+test('listen_report.js：咪咕畅听上报只在畅听模式内触发并带 sceneId', () => {
+  const js = read('public/music/js/listen_report.js')
+  assert.match(js, /getActiveMiguModelId/, '必须读取咪咕畅听当前场景 modelId')
+  assert.match(js, /if \(!snap\.sceneId\) return false/, '非畅听模式（sceneId 为空）不上报咪咕')
+  assert.match(js, /sceneId: snap\.sceneId \|\| ''/, '上报 body 必须透传 sceneId')
+})
+
+test('账号面板：听歌上报有分平台开关（网易云 + 酷狗概念版 + 咪咕）', () => {
   const js = read('public/app.js')
   assert.match(js, /id="wy-playback-source-wy"/, '缺少网易云分平台开关')
   assert.match(js, /id="wy-playback-source-kglite"/, '缺少酷狗概念版分平台开关')
+  assert.match(js, /id="wy-playback-source-mg"/, '缺少咪咕分平台开关')
   assert.match(js, /srcPatch\.kglite = !!liteEl\.checked/, 'kglite 开关必须进保存 patch')
+  assert.match(js, /srcPatch\.mg = !!mgEl\.checked/, 'mg 开关必须进保存 patch')
   assert.match(js, /kglite: '酷狗概念版'/, '摘要文案要认得 kglite')
+  assert.match(js, /mg: '咪咕'/, '摘要文案要认得 mg')
 })
 
 test('meta 透传：kglite 搜索/归一化都要带上 albumAudioId', () => {
