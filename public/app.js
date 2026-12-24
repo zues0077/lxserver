@@ -5595,8 +5595,39 @@ class App {
     renderMusicAccounts(accounts, health) {
         const listEl = document.getElementById('music-accounts-list');
         if (!listEl) return;
+
+        // 「听歌上报」总闸：独立成全局卡，放在账号网格最上方（grid-column 跨整行），
+        // 不再塞在网易云账号卡里。分平台开关分别归到各自平台卡片：
+        // 网易云开关在 wy 卡、酷狗概念版开关在 kglite 卡。
+        // 只给「已接通上报」的平台开口子，见 playbackReport.ts 的 PLAYBACK_REPORT_SOURCES。
+        const prCfg = this._playbackReport || {};
+        const prOpen = !!this._prOpen;
+        const prEnabled = prCfg.enabled !== false;
+        const prSummary = this._playbackReportSummaryText(prCfg);
+        const playbackReportGlobalCard = `<div class="music-acc-item music-acc-global-card" data-platform="global-playback-report">
+            <div class="music-acc-section">
+                <div class="music-acc-section-title">
+                    <span>听歌上报</span>
+                    <span class="music-acc-section-sub" id="wy-playback-summary"${prOpen ? ' style="display:none;"' : ''}>${prSummary}</span>
+                    <button type="button" class="music-acc-subtoggle" id="wy-playback-toggle"
+                        onclick="app.toggleNeteasePlaybackReport()">${prOpen ? '收起 ▴' : '设置 ▾'}</button>
+                </div>
+                <div class="music-acc-auto-body" id="wy-playback-body"${prOpen ? '' : ' style="display:none;"'}>
+                    <div class="music-acc-auto-grid">
+                        <label class="music-acc-auto-field music-acc-auto-field--switch"
+                            title="总闸：默认开；关掉后任何平台都不会把你的播放报给平台">
+                            <input type="checkbox" id="wy-playback-enabled" ${prEnabled ? 'checked' : ''}
+                                onchange="app.saveNeteasePlaybackReport()"> 启用听歌上报
+                        </label>
+                    </div>
+                    <div class="music-acc-auto-tip">总闸控制所有平台的上报；具体报给哪几家，在下方对应平台卡片里单独开关。你自己正常听歌、且这次取链走的是对应平台的账号时，播放器会把真实已播秒数（至少 30 秒）报给服务端，服务端用账号凭据告诉平台「听过这首」。同歌 30 分钟内不重复、单账号每天最多 200 次；走自定义音源或试听片段的播放不报。</div>
+                </div>
+                <div class="music-acc-auto-tip" id="wy-playback-state"></div>
+            </div>
+        </div>`;
+
         if (!accounts.length) {
-            listEl.innerHTML = '<div class="music-acc-loading">后端未返回任何平台</div>';
+            listEl.innerHTML = playbackReportGlobalCard + '<div class="music-acc-loading">后端未返回任何平台</div>';
             return;
         }
 
@@ -5619,7 +5650,7 @@ class App {
                </div>`
             : '';
 
-        listEl.innerHTML = accounts.map(a => {
+        listEl.innerHTML = playbackReportGlobalCard + accounts.map(a => {
             const v = a.lastVerify || {};
             // 状态口径统一由服务端 health 决定（配置状态 + 校验结果 + 时间三合一）。
             // 前端不再自己拼判据，否则「超过 7 天待复查」这类规则会两处打架。
@@ -5921,45 +5952,36 @@ class App {
                    </div>`
                 : '';
 
-            // 「听歌上报」设置区：总闸 + 分平台开关（默认开，可手动开关）。
-            // 挂在 wy 卡片上（kglite 卡片也重复渲染同一块不行——id 必须全页唯一，
-            // 所以只在 wy 卡片渲染一次，但两个平台的开关都在里面：网易云 + 酷狗概念版）。
-            // 只给「已接通上报」的平台开口子，见 playbackReport.ts 的 PLAYBACK_REPORT_SOURCES。
+            // 网易云卡片内的分平台开关：默认开，只影响网易云 weblog 最近播放
             const prCfg = this._playbackReport || {};
-            const prOpen = !!this._prOpen;
-            const prEnabled = prCfg.enabled !== false;
             const prWyOn = !(prCfg.sources && prCfg.sources.wy === false);
-            const prLiteOn = prCfg.sources && prCfg.sources.kglite === true;
-            const prSummary = this._playbackReportSummaryText(prCfg);
-            const playbackReportSection = isWy
+            const wyPlaybackSection = isWy
                 ? `<div class="music-acc-section">
-                       <div class="music-acc-section-title">
-                           <span>听歌上报</span>
-                           <span class="music-acc-section-sub" id="wy-playback-summary"${prOpen ? ' style="display:none;"' : ''}>${prSummary}</span>
-                           <button type="button" class="music-acc-subtoggle" id="wy-playback-toggle"
-                               onclick="app.toggleNeteasePlaybackReport()">${prOpen ? '收起 ▴' : '设置 ▾'}</button>
+                       <div class="music-acc-section-title"><span>听歌上报 · 网易云</span></div>
+                       <div class="music-acc-auto-grid">
+                           <label class="music-acc-auto-field music-acc-auto-field--switch"
+                               title="分平台开关：关掉后只是网易云这一家不报，总闸和别的平台不受影响">
+                               <input type="checkbox" id="wy-playback-source-wy" ${prWyOn ? 'checked' : ''}
+                                   onchange="app.saveNeteasePlaybackReport()"> 网易云上报
+                           </label>
                        </div>
-                       <div class="music-acc-auto-body" id="wy-playback-body"${prOpen ? '' : ' style="display:none;"'}>
-                           <div class="music-acc-auto-grid">
-                               <label class="music-acc-auto-field music-acc-auto-field--switch"
-                                   title="总闸：默认开；关掉后任何平台都不会把你的播放报给平台">
-                                   <input type="checkbox" id="wy-playback-enabled" ${prEnabled ? 'checked' : ''}
-                                       onchange="app.saveNeteasePlaybackReport()"> 启用听歌上报
-                               </label>
-                               <label class="music-acc-auto-field music-acc-auto-field--switch"
-                                   title="分平台开关：关掉后只是网易云这一家不报，总闸和别的平台不受影响">
-                                   <input type="checkbox" id="wy-playback-source-wy" ${prWyOn ? 'checked' : ''}
-                                       onchange="app.saveNeteasePlaybackReport()"> 网易云
-                               </label>
-                               <label class="music-acc-auto-field music-acc-auto-field--switch"
-                                   title="分平台开关：酷狗概念版默认关。开启后，用概念版账号取链播放的歌会按真实已播时长报进概念版听歌历史（upload_songs 接口，mxid = 歌曲混音 id）">
-                                   <input type="checkbox" id="wy-playback-source-kglite" ${prLiteOn ? 'checked' : ''}
-                                       onchange="app.saveNeteasePlaybackReport()"> 酷狗概念版
-                               </label>
-                           </div>
-                           <div class="music-acc-auto-tip">网易云默认开启，酷狗概念版默认关闭，均可随时手动开关。你自己正常听歌、且这次取链走的是对应平台的账号时，播放器会把真实已播秒数（至少 30 秒）报给服务端，服务端用账号凭据告诉平台「听过这首」：网易云进最近播放，酷狗概念版进听歌历史。同歌 30 分钟内不重复、单账号每天最多 200 次；走自定义音源或试听片段的播放不报。</div>
+                       <div class="music-acc-auto-tip">开启后，用网易云账号取链播放的歌会按真实已播时长上报到网易云最近播放（weblog 双事件）。</div>
+                   </div>`
+                : '';
+
+            // 酷狗概念版卡片内的分平台开关：默认关，只影响概念版 upload_songs 听歌历史
+            const prLiteOn = prCfg.sources && prCfg.sources.kglite === true;
+            const kglitePlaybackSection = isKglite
+                ? `<div class="music-acc-section">
+                       <div class="music-acc-section-title"><span>听歌上报 · 酷狗概念版</span></div>
+                       <div class="music-acc-auto-grid">
+                           <label class="music-acc-auto-field music-acc-auto-field--switch"
+                               title="分平台开关：酷狗概念版默认关。开启后，用概念版账号取链播放的歌会按真实已播时长报进概念版听歌历史（upload_songs 接口，mxid = 歌曲混音 id）">
+                               <input type="checkbox" id="wy-playback-source-kglite" ${prLiteOn ? 'checked' : ''}
+                                   onchange="app.saveNeteasePlaybackReport()"> 酷狗概念版上报
+                           </label>
                        </div>
-                       <div class="music-acc-auto-tip" id="wy-playback-state"></div>
+                       <div class="music-acc-auto-tip">开启后，用概念版账号取链播放的歌会按真实已播时长报进酷狗概念版听歌历史（upload_songs，mxid = 歌曲混音 id）。</div>
                    </div>`
                 : '';
 
@@ -6039,7 +6061,8 @@ class App {
                 </div>
                 ${autoSection}
                 ${neteaseListeningSection}
-                ${playbackReportSection}
+                ${wyPlaybackSection}
+                ${kglitePlaybackSection}
                 ${vipLine}
                 ${smsPanel}
                 <div class="music-acc-editor" id="music-acc-editor-${a.id}" style="display:none;" data-append="">
@@ -6803,7 +6826,7 @@ class App {
         }
     }
 
-    /** 载入生效配置并回填网易云卡片设置区 */
+    // 载入生效配置并回填全局总闸 + 平台卡片开关（面板里改完 / 别处改过，重渲染后不会停在旧值）
     async loadNeteaseListening() {
         const card = document.querySelector('.music-acc-item[data-platform="wy"]');
         if (!card) return;

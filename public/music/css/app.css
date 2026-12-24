@@ -1723,3 +1723,51 @@ aside {
     background: var(--c-400, #34d399) !important;
     border-color: var(--c-300, #6ee7b7) !important;
 }
+
+/* 手机/触屏端播放页控件增强：浅色封面下原半透底对比度太低，
+   统一深色实底 + 白色图标文字（桌面端完全不变）。 */
+@media (max-width: 768px), (hover: none) and (pointer: coarse) {
+    .detail-nav-ctrl {
+        color: #ffffff !important;
+        background: rgba(15, 20, 32, 0.72) !important;
+        border-color: rgba(255, 255, 255, 0.35) !important;
+        backdrop-filter: blur(10px);
+        -webkit-backdrop-filter: blur(10px);
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
+    }
+    .detail-nav-ctrl:hover,
+    .detail-nav-ctrl:focus-visible {
+        color: #ffffff !important;
+        background: rgba(15, 20, 32, 0.88) !important;
+    }
+    #btn-immersive.im-active {
+        color: #05070f !important;
+        background: var(--c-400, #34d399) !important;
+        border-color: var(--c-300, #6ee7b7) !important;
+    }
+    #btn-toggle-lyrics.faint {
+        opacity: 1 !important;
+        background: rgba(15, 20, 32, 0.72) !important;
+        border-color: rgba(255, 255, 255, 0.35) !important;
+    }
+    #btn-collapse-panel {
+        color: #ffffff !important;
+        background: rgba(15, 20, 32, 0.72) !important;
+        border: 1px solid rgba(255, 255, 255, 0.35) !important;
+        border-radius: 9999px;
+        width: 36px;
+        height: 36px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        backdrop-filter: blur(10px);
+        -webkit-backdrop-filter: blur(10px);
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
+    }
+    #btn-expand-panel.faint {
+        opacity: 1 !important;
+        color: #ffffff !important;
+        background: rgba(15, 20, 32, 0.72) !important;
+        border-color: rgba(255, 255, 255, 0.35) !important;
+    }
+}

@@ -431,7 +431,11 @@
         resizeGeo();
         applyModeChrome();
         const btn = $('btn-immersive');
-        if (btn) btn.classList.add('im-active');
+        if (btn) {
+            btn.classList.add('im-active');
+            const label = btn.querySelector('span');
+            if (label) label.textContent = '退出沉浸';
+        }
         on = true;
         cancelAnimationFrame(raf);
         curBands = null; lastBeatWrite = 0;
@@ -445,7 +449,11 @@
         const l = layer();
         if (l) l.classList.add('hidden');
         const btn = $('btn-immersive');
-        if (btn) btn.classList.remove('im-active');
+        if (btn) {
+            btn.classList.remove('im-active');
+            const label = btn.querySelector('span');
+            if (label) label.textContent = '沉浸';
+        }
         if (geoCtx) geoCtx.clearRect(0, 0, geoW, geoH);
     }
 

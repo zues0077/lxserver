@@ -6768,6 +6768,19 @@ input:-webkit-autofill:active {
     flex-direction: column;
 }
 
+/* 全局功能卡（听歌上报总闸）：跨整行放在平台账号网格上方，与平台账号卡区分 */
+.music-acc-global-card {
+    grid-column: 1 / -1;
+    border-color: rgba(16, 185, 129, 0.3);
+    background: rgba(16, 185, 129, 0.05);
+}
+
+.music-acc-global-card .music-acc-section {
+    margin-top: 0;
+    padding-top: 0;
+    border-top: none;
+}
+
 .music-acc-item.is-configured {
     border-color: rgba(16, 185, 129, 0.45);
     background: rgba(16, 185, 129, 0.07);
