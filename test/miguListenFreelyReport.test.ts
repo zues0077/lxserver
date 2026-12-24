@@ -129,6 +129,21 @@ test('reportMiguListenFreely：Cookie 直接含 userid 时不再查 queryUserInf
   assert.equal(httpCalls.filter(c => c.url.includes('queryUserInfo')).length, 0)
 })
 
+test('reportMiguListenFreely：加密 cookie 无明文 uid 时接纳账号条目 uid', async () => {
+  httpCalls.length = 0
+  const encCookie = '2d6e2b17953cbd8f1f96e13b:6d5e9d2ad20ca586d050921dd105e467'
+  const r = await rep.reportMiguListenFreely(encCookie, 30, '701000', '15681673881280437409108')
+  assert.equal(r.ok, true)
+  assert.equal(httpCalls.filter(c => c.url.includes('queryUserInfo')).length, 0)
+  const reportCalls = httpCalls.filter(c => c.url.includes('listen-freely/report'))
+  assert.equal(reportCalls.length, 1)
+  const rawCe = Buffer.from(reportCalls[0].opts.headers.ce, 'hex')
+  const kb = Buffer.from('ccTWaprX2aWmTIgA', 'utf8')
+  let plain = ''
+  for (let i = 0; i < rawCe.length; i++) plain += String.fromCharCode((rawCe[i] - kb[i % kb.length]) & 0xff)
+  assert.equal(plain, 'uid=15681673881280437409108&deviceId=17c201edcad082b3')
+})
+
 test('reportMiguListenFreely：sceneId 非白名单直接拒绝，不打上游', async () => {
   httpCalls.length = 0
   await assert.rejects(() => rep.reportMiguListenFreely('userid=92230711069', 30, '999999'), /sceneId 不合法/)

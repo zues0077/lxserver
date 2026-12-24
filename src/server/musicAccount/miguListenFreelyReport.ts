@@ -92,11 +92,13 @@ export async function reportMiguListenFreely(
   cookie: string,
   listenSeconds: number,
   sceneId = '701000',
+  accountUid?: string,
 ): Promise<MiguListenReportResult> {
   const scene = String(sceneId || '701000').trim()
   if (!MIGU_LISTEN_MODEL_IDS.has(scene)) throw new Error(`咪咕畅听 sceneId 不合法: ${scene}`)
   const sec = Math.max(1, Math.min(600, Math.floor(Number(listenSeconds) || 0)))
-  const uid = await resolveMiguReportUid(cookie)
+  // 加密 cookie（三段冒号密文）里没有明文 uid/userid，优先用账号条目保存的 uid
+  const uid = (accountUid && /^\d{6,32}$/.test(accountUid) ? accountUid : '') || await resolveMiguReportUid(cookie)
   if (!uid) return { ok: false, status: 0, info: '未解析到咪咕 uid' }
 
   const ce = buildMiguCe(`uid=${uid}&deviceId=${pickMiguDeviceId(cookie)}`)

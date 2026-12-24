@@ -21,10 +21,14 @@ RUN apk add --update \
 FROM base AS final
 WORKDIR /server
 
-RUN apk add --update --no-cache nodejs ffmpeg \
+RUN apk add --update --no-cache nodejs ffmpeg python3 py3-unicorn \
   && (apk add --no-cache chromaprint || echo "chromaprint apk not found, will use bundled binary")
 
 COPY --from=builder ./source-code/build-output ./
+# 咪咕 V005 签名：mg_sign_end 依赖 native 栈残留，须运行 libmgsign.so 真值器（单次整段 emu_start）
+COPY --from=builder ./source-code/scripts/migu/libmgsign.so ./server/musicAccount/_migu/libmgsign.so
+COPY --from=builder ./source-code/scripts/migu/unicorn_final.py ./server/musicAccount/_migu/unicorn_final.py
+COPY --from=builder ./source-code/scripts/migu/v005_native_cli.py ./server/musicAccount/_migu/v005_native_cli.py
 
 VOLUME /server/data
 ENV DATA_PATH='/server/data'

@@ -343,7 +343,7 @@ export async function reportPlayback(input: PlaybackReportInput): Promise<Playba
     lastReportAt.set(acctKey, qNow)
     try {
       if (source === 'mg') {
-        const r = await reportMiguListenFreely(acct.cookie, sec.seconds, sceneId)
+        const r = await reportMiguListenFreely(acct.cookie, sec.seconds, sceneId, acct.uid)
         if (r.ok) {
           lastSongAt.set(sameKey, Date.now())
           failCount.set(acctKey, 0)
@@ -421,12 +421,12 @@ function normalizeKgliteHash(raw: any): string {
 }
 
 /** 取该平台的主账号（播放上报只认主账号，和取链一致） */
-function pickPrimaryAccount(source: string): { id: string; label: string; cookie: string } | null {
+function pickPrimaryAccount(source: string): { id: string; label: string; cookie: string; uid?: string } | null {
   try {
     const list = getCookies(source)
     const hit = list.find(a => a.primary) || list[0]
     if (!hit || !hit.cookie) return null
-    return { id: hit.id, label: hit.label, cookie: hit.cookie }
+    return { id: hit.id, label: hit.label, cookie: hit.cookie, ...(hit.uid ? { uid: hit.uid } : {}) }
   } catch {
     return null
   }
