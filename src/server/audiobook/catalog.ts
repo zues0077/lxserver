@@ -114,10 +114,15 @@ export async function mgCatalog(): Promise<CatalogNode[]> {
     for (const comp of c.components || []) {
       const ds = comp.dataSource || {}
       if (!ds.id || !String(ds.type).match(/^(8|9)$/)) continue
-      const title = String(c.title || '').trim()
-      // 上游前 3 个运营位没有 title，旧占位「(榜单 N)」看不出是哪一档；
-      // 与酷我分类节点一致，改用 nativeId 后缀，可直接回查数据源
-      const name = title || `(榜单 ${ds.id})`
+      const rawTitle = String(c.title || '').trim()
+      const compTitle = String(comp.title || '').trim()
+      // 上游前 3 个运营位没有 container.title，但 comp.title 就是真实榜单名
+      //（推荐榜 / 免费男频热榜 / 免费女频热榜）；其余「推荐大组件（1*3）」等
+      // 组件占位名无区分度，回退到 container.title，最后才用 nativeId 后缀兜底
+      const candidate = (rawTitle && !/^推荐大组件|^单列瀑布流组件|^$/.test(compTitle))
+        ? compTitle
+        : (rawTitle || compTitle || `(榜单 ${ds.id})`)
+      const name = candidate.trim() || `(榜单 ${ds.id})`
       if (name) channels.push({ id: `mg:${ds.id}`, name, nativeId: String(ds.id) })
     }
   }
