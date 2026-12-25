@@ -18,6 +18,7 @@
  */
 import type { Audiobook } from './index'
 import { biliCatalog, biliShelf } from './index'
+import * as audiobookStats from './stats'
 // musicAccount 在 server 运行时由全局注入，动态 require 避免 ESM 初始化顺序问题
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const musicAccount = require('../musicAccount')
@@ -299,7 +300,11 @@ function setBoundedCache(map: Map<string, { at: number; shelves: CatalogShelf[] 
 }
 
 export async function getAudiobookCatalog(): Promise<CatalogPlatform[]> {
-  if (catalogCache && Date.now() - catalogCache.at < CATALOG_TTL) return catalogCache.data
+  if (catalogCache && Date.now() - catalogCache.at < CATALOG_TTL) {
+    audiobookStats.recordCache(true)
+    return catalogCache.data
+  }
+  audiobookStats.recordCache(false)
   const [kw, mg, wy, bili] = await Promise.all([
     kwCatalog().catch(() => [] as CatalogNode[]),
     mgCatalog().catch(() => [] as CatalogNode[]),
@@ -328,7 +333,11 @@ export function shelfCacheEntries(): IterableIterator<[string, { at: number; she
 export async function getAudiobookShelf(source: string, nodeId: string): Promise<CatalogShelf[]> {
   const key = `${source}:${nodeId}`
   const hit = shelfCache.get(key)
-  if (hit && Date.now() - hit.at < SHELF_TTL) return hit.shelves
+  if (hit && Date.now() - hit.at < SHELF_TTL) {
+    audiobookStats.recordCache(true)
+    return hit.shelves
+  }
+  audiobookStats.recordCache(false)
   const running = shelfInflight.get(key)
   if (running) return running
   const task = (async () => {

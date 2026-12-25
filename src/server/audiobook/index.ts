@@ -34,6 +34,7 @@ const wySdk = wySdkRaw.default || wySdkRaw
 import * as gateway from './gateway'
 import { normalizeGwPermission } from './gatewayContract'
 import * as catalog from './catalog'
+import * as audiobookStats from './stats'
 import { readDetailDiskCache, writeDetailDiskCache } from './detailDiskCache'
 
 export type AudiobookSource = 'kw' | 'bili' | 'wy' | 'mg' | 'qq' | 'tingreader' | 'gateway' | `gateway:${string}`
@@ -668,9 +669,10 @@ export async function getCategoryRecommend(category: AudiobookCategory, req?: an
   const fetchOne = async (s: string): Promise<[string, Audiobook[]]> => {
     const key = `${s}|cat:${category}`
     const cached = recommendCache.get(key)
-    if (cached && Date.now() - cached.at < RECOMMEND_TTL) return [s, cached.list]
+    if (cached && Date.now() - cached.at < RECOMMEND_TTL) { audiobookStats.recordCache(true); return [s, cached.list] }
     const running = recommendInflight.get(key)
     if (running) return [s, (await running) as Audiobook[]]
+    audiobookStats.recordCache(false)
     const wordOf = (src: string) => CATEGORY_SEARCH_WORDS[category][src] || category
     const task = (async () => {
       let list: Audiobook[] = []
@@ -749,7 +751,8 @@ export async function getRecommendBooks(source: string, req?: any): Promise<Audi
     return list
   }
   const cached = recommendCache.get(source)
-  if (cached && Date.now() - cached.at < RECOMMEND_TTL) return cached.list
+  if (cached && Date.now() - cached.at < RECOMMEND_TTL) { audiobookStats.recordCache(true); return cached.list }
+  audiobookStats.recordCache(false)
   // 网关子源（gateway:fanqie 等）：用插件自己的展示名做标签
   if (isGatewaySource(source)) {
     const running = recommendInflight.get(source)

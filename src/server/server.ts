@@ -37,6 +37,7 @@ import * as gatewayStore from './gatewayConfigStore'
 import * as tingAdapter from './audiobook/tingreader'
 import * as gwAdapter from './audiobook/gateway'
 import { miguAudiobookUrl } from './audiobook/migu'
+import * as audiobookStats from './audiobook/stats'
 import { getAudiobookCatalog, getAudiobookShelf } from './audiobook/catalog'
 import * as audiobookOfflineIndex from './audiobook/offlineIndex'
 import { cachePolicyOf, isOfflineEligible } from './audiobook/offlinePolicy'
@@ -3514,7 +3515,8 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         hostActivity: getActiveHostActivities(),
         // 日志分类层的近期 bug 计数与最近摘要（P0/P1/P2）；近 1h 窗口
         bugWatch: getBugWatchSummary(),
-        audiobookWarm: { ...audiobookWarmState }
+        audiobookWarm: { ...audiobookWarmState },
+        audiobookStats: audiobookStats.getStats()
       }))
       return
     }
@@ -9789,9 +9791,13 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
       }
       // 真实分类树 / 书单（2026-12-23 平板抓包 + 匿名复测，酷我/咪咕/QQ 匿名可用）
       if (pathname === '/api/music/audiobook/catalog' && req.method === 'GET') {
+        const t0 = Date.now()
         try {
-          sendJson(req, res, 200, { platforms: await getAudiobookCatalog() })
+          const platforms = await getAudiobookCatalog()
+          sendJson(req, res, 200, { platforms })
+          audiobookStats.recordRequest('/catalog', Date.now() - t0, true, undefined, { empty: !platforms.length })
         } catch (err: any) {
+          audiobookStats.recordRequest('/catalog', Date.now() - t0, false)
           console.error('[有声书] 分类树加载失败:', err)
           sendJson(req, res, 500, { error: err?.message || '分类树加载失败', platforms: [] })
         }
@@ -9819,8 +9825,10 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
       }
       // 分类推荐：?category=儿童[&source=all] → 与 recommend 的 groups 结构一致，前端复用 renderAllGroups
       if (pathname === '/api/music/audiobook/category-recommend' && req.method === 'GET') {
+        const t0 = Date.now()
         const category = urlObj.searchParams.get('category') || ''
         if (!isAudiobookCategory(category)) {
+          audiobookStats.recordRequest('/category-recommend', Date.now() - t0, false)
           res.writeHead(400, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ error: '需要合法的 category', categories: AUDIOBOOK_CATEGORIES }))
           return
@@ -9828,19 +9836,24 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         try {
           const groups = await getCategoryRecommend(category, req)
           sendJson(req, res, 200, { groups, category })
+          audiobookStats.recordRequest('/category-recommend', Date.now() - t0, true, undefined, { empty: !Object.values(groups).some((v: any) => v?.length) })
         } catch (err: any) {
+          audiobookStats.recordRequest('/category-recommend', Date.now() - t0, false)
           console.error(`[有声书] 分类推荐失败 (${category}):`, err)
           sendJson(req, res, 500, { error: err?.message || '分类推荐加载失败', groups: {} })
         }
         return
       }
       if (pathname === '/api/music/audiobook/recommend' && req.method === 'GET') {
+        const t0 = Date.now()
         const sourceParam = urlObj.searchParams.get('source') || 'all'
         if (sourceParam === 'all') {
           try {
             const groups = await getRecommendAll(req)
             sendJson(req, res, 200, { groups })
+            audiobookStats.recordRequest('/recommend', Date.now() - t0, true, 'all', { empty: !Object.values(groups).some((v: any) => v?.length) })
           } catch (err: any) {
+            audiobookStats.recordRequest('/recommend', Date.now() - t0, false, 'all')
             console.error('[有声书] 三平台推荐失败:', err)
             sendJson(req, res, 500, { error: err?.message || '推荐加载失败', groups: {} })
           }
@@ -9862,6 +9875,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         return
       }
       if (pathname === '/api/music/audiobook/search' && req.method === 'GET') {
+        const t0 = Date.now()
         const source = (urlObj.searchParams.get('source') || 'kw') as AudiobookSource
         const name = urlObj.searchParams.get('name') || ''
         const page = parseInt(urlObj.searchParams.get('page') || '1') || 1
@@ -9885,7 +9899,9 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           const data = await searchAudiobooks(source, name, page, ctx)
           res.writeHead(200, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ ...data, source }))
+          audiobookStats.recordRequest('/search', Date.now() - t0, true, source, { empty: !data.list.length })
         } catch (err: any) {
+          audiobookStats.recordRequest('/search', Date.now() - t0, false, source)
           console.error(`[有声书] 搜索失败 (${source} ${name}):`, err)
           res.writeHead(500, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ error: err?.message || '有声书搜索失败', list: [], total: 0 }))
@@ -9893,6 +9909,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         return
       }
       if (pathname === '/api/music/audiobook/detail' && req.method === 'GET') {
+        const t0 = Date.now()
         const source = (urlObj.searchParams.get('source') || 'kw') as AudiobookSource
         const id = urlObj.searchParams.get('id') || ''
         const page = parseInt(urlObj.searchParams.get('page') || '1') || 1
@@ -9916,7 +9933,9 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           }
           const data = await getAudiobookDetail(source, id, page, cookie, ctx)
           sendJson(req, res, 200, data)
+          audiobookStats.recordRequest('/detail', Date.now() - t0, true, source, { empty: !(data.chapters || []).length })
         } catch (err: any) {
+          audiobookStats.recordRequest('/detail', Date.now() - t0, false, source)
           console.error(`[有声书] 详情失败 (${source} ${id}):`, err)
           sendJson(req, res, 500, { error: err?.message || '有声书详情失败' })
         }
@@ -10055,6 +10074,12 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           return
         }
         sendJson(req, res, 404, { error: '未知的有声书离线接口' })
+        return
+      }
+
+      // G9-1：有声书纯内存统计（零上游请求，不需要登录）
+      if (pathname === '/api/music/audiobook/stats' && req.method === 'GET') {
+        sendJson(req, res, 200, audiobookStats.getStats())
         return
       }
 
@@ -11951,6 +11976,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
 
             res.writeHead(200, { 'Content-Type': 'application/json' })
             res.end(JSON.stringify(result))
+            if (_abNoCrossBookSwitch && result.isPreview) audiobookStats.recordPreview()
           } catch (err: any) {
             // err 可能是 undefined / 字符串（自定义源透传），统一经 describeError 归一，
             // 保证响应体里 error 一定是有内容的字符串，前端能直接弹提示
@@ -11965,6 +11991,8 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                 ? 'VIP_REQUIRED'
                 : 'UNAVAILABLE')
               : ''
+            // G9-1：有声书章节取链失败回填统计（不新增上游请求）
+            if (abReason) audiobookStats.recordUrlFail(abReason)
             // [Fix] Return 500 but with specific error JSON to let frontend show detailed toast
             res.writeHead(500, { 'Content-Type': 'application/json' })
             res.end(JSON.stringify({

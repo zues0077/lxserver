@@ -331,6 +331,25 @@
         if (state.category === '@catalog') renderCatalogTree()
     }
 
+    function catalogNodesOf(platform) {
+        // G8-5/6：按 group 分组渲染，同时按 id 去重（避免重复 id 双高亮）
+        const groups = []
+        const byGroup = new Map()
+        const seen = new Set()
+        for (const g of (platform?.nodes || [])) {
+            const children = (g.children && g.children.length) ? g.children : [g]
+            for (const c of children) {
+                if (!c || !c.id || seen.has(c.id)) continue
+                seen.add(c.id)
+                const gn = g.children && g.children.length ? (g.name || '其他') : (c.group || g.name || '全部分类')
+                let arr = byGroup.get(gn)
+                if (!arr) { arr = []; byGroup.set(gn, arr); groups.push(gn) }
+                arr.push({ ...c, group: gn })
+            }
+        }
+        return { groups, byGroup, all: [...byGroup.values()].flat() }
+    }
+
     function renderCatalogTree() {
         const pBox = $('ab-catalog-platforms')
         const nBox = $('ab-catalog-nodes')
@@ -345,17 +364,18 @@
         pBox.innerHTML = platforms.map((p) => `<button onclick="window.AudiobookManager.selectCatalogPlatform('${esc(p.source)}')"
             class="px-3 py-1.5 rounded-lg text-xs whitespace-nowrap transition-colors ${state.catalogPlatform === p.source ? 'bg-sky-500 text-white' : 't-bg-main t-text-muted hover:t-bg-page'}">${esc(p.name)}</button>`).join('')
         const cur = platforms.find((p) => p.source === state.catalogPlatform)
-        const nodes = [];
-        (cur?.nodes || []).forEach((g) => {
-            if (g.children && g.children.length) g.children.forEach((c) => nodes.push({ ...c, group: g.name }))
-            else nodes.push(g)
-        })
+        const { groups, byGroup } = catalogNodesOf(cur)
         const activeId = state.catalogNode ? state.catalogNode.id : ''
-        nBox.innerHTML = `<button onclick="window.AudiobookManager.selectCatalogNode('')"
-            class="px-2.5 py-1 rounded text-xs whitespace-nowrap border t-border-main ${!activeId ? 'bg-emerald-600/80 text-white' : 't-bg-main t-text-muted'}">全部分类</button>` +
-            nodes.map((n) => `<button onclick="window.AudiobookManager.selectCatalogNode('${esc(n.id)}')"
+        // G8-6：「全部分类」仅作重置按钮，不静默落首节点；未选时显示全平台热门推荐
+        let html = `<button onclick="window.AudiobookManager.selectCatalogNode('')"
+            class="px-2.5 py-1 rounded text-xs whitespace-nowrap border t-border-main ${!activeId ? 'bg-emerald-600/80 text-white' : 't-bg-main t-text-muted'}">全部分类</button>`
+        for (const gn of groups) {
+            html += `<span class="col-span-full text-[10px] font-semibold t-text-muted mt-2 mb-0.5">${esc(gn)}</span>`
+            html += (byGroup.get(gn) || []).map(n => `<button onclick="window.AudiobookManager.selectCatalogNode('${esc(n.id)}')"
                 class="px-2.5 py-1 rounded text-xs whitespace-nowrap border t-border-main ${activeId === n.id ? 'bg-emerald-600/80 text-white' : 't-bg-main t-text-muted hover:t-bg-page'}"
                 title="${esc(n.group || '')}">${esc(n.name)}</button>`).join('')
+        }
+        nBox.innerHTML = html
     }
 
     async function loadCatalog() {
@@ -376,9 +396,8 @@
         const platforms = (state.catalog || []).filter((p) => (p.nodes || []).length)
         const cur = platforms.find((p) => p.source === state.catalogPlatform) || platforms[0]
         if (!cur) return null
-        const nodes = [];
-        (cur.nodes || []).forEach((g) => (g.children?.length ? g.children : [g]).forEach((n) => nodes.push(n)))
-        return { platform: cur, node: state.catalogNode || nodes[0] || null }
+        // G8-6：「全部分类」= 未选节点，走全平台热门推荐，不静默落首节点
+        return { platform: cur, node: state.catalogNode || null }
     }
 
     function renderCatalogShelves(shelves) {
@@ -409,9 +428,8 @@
     async function selectCatalogNode(nodeId) {
         const platforms = (state.catalog || []).filter((p) => (p.nodes || []).length)
         const cur = platforms.find((p) => p.source === state.catalogPlatform)
-        const nodes = [];
-        (cur?.nodes || []).forEach((g) => (g.children?.length ? g.children : [g]).forEach((n) => nodes.push(n)))
-        state.catalogNode = nodeId ? (nodes.find((n) => n.id === nodeId) || null) : null
+        const { all } = catalogNodesOf(cur)
+        state.catalogNode = nodeId ? (all.find((n) => n.id === nodeId) || null) : null
         renderCatalogTree()
         await loadCatalogShelf()
     }
@@ -421,7 +439,8 @@
         const empty = $('ab-empty')
         if (empty) { empty.classList.add('hidden'); empty.classList.remove('flex') }
         const sel = currentCatalogNode()
-        if (!sel || !sel.node) { if (grid) grid.innerHTML = '<div class="col-span-full p-8 text-center t-text-muted">暂无可用分类</div>'; return }
+        // G8-6：「全部分类」= 当前平台的推荐书墙，不再静默落首节点
+        if (!sel || !sel.node) { await loadRecommend(); return }
         const key = CATALOG_SHELF_PREFIX + sel.platform.source + '_' + sel.node.id
         const cached = readAbCache(key)
         if (cached && cached.length) renderCatalogShelves(cached)
@@ -653,6 +672,9 @@
         closeDetail()
         const searchInput = $('ab-search-input')
         if (searchInput) searchInput.value = ''
+        // G7-01：切 NAS 清掉上一台书库的搜索词与页码，避免把旧查询带到新 NAS
+        state.bookQuery = ''
+        state.bookPage = 1
         loadRecommend()
     }
 
@@ -818,8 +840,9 @@
         //   系列 series → x/series/archives 已改 sort=asc（最早在前）
         // 所以以前把 bili 归到「上游倒序」是错的：asc 时会 reverse 成「最后一集在前」。
         // 统一规则：asc=第一集在前，desc=最新在前。
+        // G8-7：章序按当前详情的真实来源判断，@catalog 下 state.source='all' 不再误反转
         const ascending = state.chapterOrder === 'asc'
-        const src = state.source
+        const src = (state.detail && state.detail.source) || state.source
         // 数组当前排列：bili/wy/tingreader/gateway 是升序，kw 是降序；要让展示顺序 == 目标顺序，必要时整体反转
         const needsReverse = (isGatewaySrc(src) || src === 'bili' || src === 'wy' || src === 'tingreader') ? !ascending : ascending
         return needsReverse ? idx.reverse() : idx
@@ -864,8 +887,11 @@
             const pay = perm !== 'free'
             const chProg = state.progress && state.progress.chapters && state.progress.chapters[String(c.id)]
             let badge = ''
-            if (chProg && chProg.duration > 0 && chProg.position > 0) {
-                const pct = Math.min(100, Math.round(chProg.position / chProg.duration * 100))
+            // G8-7：优先用 /detail 声明时长作分母；流时长常为 0 或与实际章节不符，避免误标「已播完」
+            const declaredSec = durationToSec(c.durationSec || c.duration)
+            const denom = declaredSec > 0 ? declaredSec : (chProg && chProg.duration > 0 ? chProg.duration : 0)
+            if (chProg && denom > 0 && chProg.position > 0) {
+                const pct = Math.min(100, Math.round(chProg.position / denom * 100))
                 badge = pct >= 95
                     ? '<span class="text-[10px] text-emerald-500 ml-1">已播完</span>'
                     : `<span class="text-[10px] text-emerald-500 ml-1">${pct}% · ${fmtSeconds(chProg.position)}</span>`
@@ -1042,7 +1068,17 @@
     // 从播放页「选集」直达：按 source+id 打开章节列表（无搜索结果时也能回）
     async function openDetailById(source, id, nasId) {
         const book = { source: source || state.source, id: String(id || '') }
-        if (nasId) { state.nasId = String(nasId); state.source = source || state.source }
+        if (nasId) {
+            state.nasId = String(nasId)
+            state.source = source || state.source
+            // G7-01：同步音源与 NAS 下拉框，避免播放页选集后前端状态与下拉不一致
+            const srcSel = $('ab-source-select')
+            if (srcSel) srcSel.value = state.source
+            const nasSel = $('ab-nas-select')
+            if (nasSel) nasSel.value = state.nasId
+            state.bookQuery = ''
+            state.bookPage = 1
+        }
         const panel = $('ab-detail-panel')
         if (panel) panel.classList.remove('hidden')
         const titleEl = $('ab-detail-title')
