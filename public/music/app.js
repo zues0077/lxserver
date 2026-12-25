@@ -7291,14 +7291,14 @@ async function fetchSongUrl(song, quality, isRetry = false, isSilent = false, op
             } catch (e) { }
             // 服务端命中失败短缓存时会带 retryAfterMs：把它当本轮退避的起点，
             // 免得前端「立刻重试」把整条链路（含封面、健康检查）再打一遍。
-            const errObj = { message: errorMsg, attempts: result.attempts, status: res.status, reason: result.reason || '' };
+            const errObj = { message: errorMsg, attempts: result.attempts, status: res.status, reason: result.reason || '', audiobookReason: result.audiobookReason || '' };
             if (result.failureCached && Number(result.retryAfterMs) > 0) {
                 errObj.serverBackoffMs = Number(result.retryAfterMs);
             }
             // 有声书单章失败回填：不额外打上游，交给 AudiobookManager 标记该章不可用
             try {
                 if (currentPlayingScope === 'audiobook' && song && song._abProgress && typeof window.AudiobookManager?.markChapterFailed === 'function') {
-                    window.AudiobookManager.markChapterFailed(song._abProgress, errObj.reason || errorMsg);
+                    window.AudiobookManager.markChapterFailed(song._abProgress, errObj.reason || errorMsg, errObj.audiobookReason || '');
                 }
             } catch (_) {}
             throw errObj;

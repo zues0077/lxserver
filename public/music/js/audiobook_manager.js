@@ -148,7 +148,7 @@
 
     // 取链失败后在会话内回填该章状态（不重打上游、不改后端）
     // 章节 songInfo 无歌手、名多为「第X集」，跨书换源极易命中别书；上游失败就标单章不可用
-    function markChapterFailed(meta, reason) {
+    function markChapterFailed(meta, reason, code) {
         if (!meta || !meta.source || !meta.bookId || !meta.chapterId) return
         const bk = state.detail && state.detail.source === meta.source && String(state.detail.id) === String(meta.bookId)
             ? { chapters: state.chapters } : null
@@ -156,9 +156,15 @@
         if (!Array.isArray(list)) return
         const ch = list.find((c) => String(c.id) === String(meta.chapterId))
         if (!ch) return
-        ch.permission = 'unavailable'
+        if (code === 'VIP_REQUIRED') {
+            ch.permission = 'vip'
+            ch.needPay = true
+            ch.payLabel = ch.payLabel || payLabelOf(meta.source, null)
+        } else {
+            ch.permission = 'unavailable'
+        }
         ch.failReason = String(reason || '').slice(0, 200)
-        console.warn('[有声书] 单章取链失败，已回填状态:', meta.chapterId, ch.failReason)
+        console.warn('[有声书] 单章取链失败，已回填状态:', meta.chapterId, ch.failReason, code || '')
         if (typeof renderChapters === 'function') renderChapters()
     }
 
@@ -1077,7 +1083,7 @@
     }
 
     // ---------------- 服务端离线缓存（仅 B站小批量，独立 audiobook/ 目录）----------------
-    const OFFLINE_SUPPORTED = new Set(['bili', 'kw'])
+    const OFFLINE_SUPPORTED = new Set(['bili', 'kw', 'mg'])
     function durationToSec(raw) {
         if (typeof raw === 'number') return raw
         const parts = String(raw || '').split(':').map(Number)
@@ -1092,7 +1098,7 @@
     }
     async function enqueueOffline(chapters, label) {
         if (!state.detail || !OFFLINE_SUPPORTED.has(state.detail.source)) {
-            toast('info', '当前来源暂未开放批量离线缓存（目前支持 B站 / 酷我）')
+            toast('info', '当前来源暂未开放批量离线缓存（目前支持 B站 / 酷我 / 咪咕）')
             return
         }
         const eligible = chapters.filter(c => chapterPermission(c) === 'free')
@@ -1123,7 +1129,7 @@
     }
     function openOfflineCache() {
         if (!state.detail || !OFFLINE_SUPPORTED.has(state.detail.source)) {
-            toast('info', '当前来源暂未开放批量离线缓存（目前支持 B站 / 酷我）')
+            toast('info', '当前来源暂未开放批量离线缓存（目前支持 B站 / 酷我 / 咪咕）')
             return
         }
         const free = state.chapters.filter(c => chapterPermission(c) === 'free')

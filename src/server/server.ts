@@ -40,6 +40,7 @@ import { miguAudiobookUrl } from './audiobook/migu'
 import { getAudiobookCatalog, getAudiobookShelf } from './audiobook/catalog'
 import * as audiobookOfflineIndex from './audiobook/offlineIndex'
 import { cachePolicyOf, isOfflineEligible } from './audiobook/offlinePolicy'
+import * as miguAudiobook from './audiobook/migu'
 import * as biliExtra from './extraSources/bilibili'
 import * as audiobookPreviewProbe from './audiobookPreviewProbe'
 import { createMsg2call } from 'message2call'
@@ -9941,6 +9942,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               const bookId = String(p.bookId || '')
               if (source === 'bili' && !/^bili-mp\|BV[0-9A-Za-z]{8,}$/.test(bookId)) throw new Error('B站有声书 bookId 不合法')
               if (source === 'kw' && !/^[A-Za-z0-9_-]{1,80}$/.test(bookId)) throw new Error('酷我有声书 bookId 不合法')
+              if (source === 'mg' && !/^[A-Za-z0-9_-]{1,80}$/.test(bookId)) throw new Error('咪咕有声书 bookId 不合法')
               const chapters: any[] = Array.isArray(p.chapters) ? p.chapters.slice(0, policy.maxChaptersPerEnqueue) : []
               if (!chapters.length) throw new Error('没有可缓存的章节')
               const bookTitle = String(p.bookTitle || bookId).slice(0, 120)
@@ -11941,12 +11943,21 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             const errText = describeError(err)
             console.error('[歌曲播放] 音频地址解析失败:', errText)
             const reason = err && err.reason ? String(err.reason) : (_abNoCrossBookSwitch ? 'UNAVAILABLE' : '')
+            // 有声书章节取链失败：给前端结构化错误码，用于单章标 unavailable / VIP_REQUIRED，
+            // 而不是把整页标成加载失败；不额外打上游。
+            const isAbChapter = !!_abNoCrossBookSwitch
+            const abReason = isAbChapter
+              ? (reason === 'VIP_REQUIRED' || /104003|needPay|buy_key|VIP/i.test(errText)
+                ? 'VIP_REQUIRED'
+                : 'UNAVAILABLE')
+              : ''
             // [Fix] Return 500 but with specific error JSON to let frontend show detailed toast
             res.writeHead(500, { 'Content-Type': 'application/json' })
             res.end(JSON.stringify({
               error: errText,
               code: 500,
               ...(reason ? { reason } : {}),
+              ...(abReason ? { audiobookReason: abReason } : {}),
               attempts: err && err.attempts,
               // 命中失败短缓存时告诉前端「多久后可重试」，前端据此退避而不是立刻重来
               failureCached: err && err.failureCached === true,
@@ -17043,6 +17054,14 @@ export const startServer = async (port: number, ip: string) => {
           throw new Error('酷我章节原源取链失败，禁止跨源换书缓存')
         }
         return { url: resolved.url, quality: resolved.quality, songInfo: resolved.songInfo, requestedSource: 'kw', downloadSource: resolved.downloadSource }
+      }
+      if (policy.resolverKind === 'mg') {
+        // 咪咕长音频：匿名 download-url/by-songid 现算明文 mp3，不碰音乐账号 pacmtoken 通道
+        const songInfo = task.songInfo || {}
+        const songId = String(songInfo._mgAudiobookSongId || songInfo.songId || songInfo.id || '')
+        if (!songId) throw new Error('咪咕有声书章节缺少 songId')
+        const url = await miguAudiobook.miguAudiobookUrl(songId)
+        return { url, quality: '128k', songInfo, requestedSource: 'mg', downloadSource: 'mg' }
       }
       throw new Error(`未实现的离线取链策略: ${policy.resolverKind}`)
     }

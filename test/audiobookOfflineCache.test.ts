@@ -28,6 +28,8 @@ describe('有声书离线缓存索引与策略', () => {
     assert.equal(cachePolicyOf('bili').maxChaptersPerEnqueue, 20)
     assert.equal(cachePolicyOf('kw').enabled, true)
     assert.equal(cachePolicyOf('kw').resolverKind, 'kw')
+    assert.equal(cachePolicyOf('mg').enabled, true)
+    assert.equal(cachePolicyOf('mg').resolverKind, 'mg')
     assert.equal(isOfflineEligible({ permission: 'free' }), true)
     assert.equal(isOfflineEligible({ permission: 'vip' }), false)
     assert.equal(isOfflineEligible({ permission: 'preview' }), false)
