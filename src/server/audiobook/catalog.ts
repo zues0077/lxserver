@@ -23,6 +23,16 @@ import * as abThrottle from './throttle'
 // musicAccount 在 server 运行时由全局注入，动态 require 避免 ESM 初始化顺序问题
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const musicAccount = require('../musicAccount')
+function wyParseCookie(cookie: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const part of String(cookie || '').split(/[;,]/)) {
+    const idx = part.indexOf('=')
+    if (idx <= 0) continue
+    const k = part.slice(0, idx).trim()
+    if (k) out[k] = part.slice(idx + 1).trim()
+  }
+  return out
+}
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36'
 const KW_API = 'https://www.kuwo.cn'
@@ -232,13 +242,21 @@ export async function qqShelf(classId = '218'): Promise<CatalogShelf[]> {
 
 // ---------------- 网易云 ----------------
 // 实测（网易云分类头集实测结论.md）：分类树接口唯一必需头是 x-music-u（=cookie MUSIC_U），
-// 完整 Cookie / UA / x-deviceid / x-appver 均为多余；无 wy 账号时降级不显示，凭据不入缓存/日志。
+// 完整 Cookie / UA / x-deviceid / x-appver 均为多余；无 wy 账号或 Cookie 非分号分隔时降级不显示，
+// 凭据不入缓存/日志；wyParseCookie 兼容 ; / , 两类分隔符，避免正则只认分号导致 MUSIC_U 丢失。
 function wyHeaders(): Record<string, string> | null {
   const cookie = musicAccount.getCookie('wy') || ''
-  const musicU = /(?:^|;\s*)MUSIC_U=([^;]+)/.exec(cookie)?.[1]
+  const musicU = wyParseCookie(cookie).MUSIC_U
   if (!musicU) return null
-  return { 'x-music-u': decodeURIComponent(musicU) }
+  try {
+    return { 'x-music-u': decodeURIComponent(musicU) }
+  } catch {
+    return { 'x-music-u': musicU }
+  }
 }
+
+/** 供测试读取 wy 分类树单头构造逻辑（不打印凭据值） */
+export const wyHeadersForTest = wyHeaders
 
 export async function wyCatalog(): Promise<CatalogNode[]> {
   const headers = wyHeaders()
