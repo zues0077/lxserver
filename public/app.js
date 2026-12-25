@@ -6509,33 +6509,39 @@ class App {
             const id = row.dataset.itemId;
             const yHit = id ? yMap[id] : null;
             const tHit = id ? tMap[id] : null;
-            const hit = (yHit && yHit.gainedHours > 0) ? yHit : ((tHit && tHit.gainedHours > 0) ? tHit : null);
-            if (hit) {
-                const isToday = hit === tHit;
-                const date = String(((isToday ? t : y) || {}).date || '').slice(5);
-                row.dataset.gainTip = `${isToday ? '今日已新增' : '昨日新增'} ${hoursText(hit.gainedHours)}`
-                    + (date ? ` · ${date}` : '')
-                    + (hit.rounds > 1 ? ` · ${hit.rounds} 轮` : '');
-                return;
-            }
-            // 新增为 0 时也别把气泡删掉：用户悬停时要能看出「任务正常、只是没到补领条件」，
-            // 而不是只剩「VIP 到期」原生 title、看起来像任务坏了（2026-12-23 需求）。
-            if (!tHit && !(id && remainMap[id] != null)) {
-                delete row.dataset.gainTip;
-                return;
-            }
-            const parts = ['今日未补领'];
             const remain = id ? remainMap[id] : undefined;
-            if (typeof remain === 'number') parts.push(`剩余 ${uptimeText(remain)}`);
-            if (minRemain > 0) {
-                parts.push(`阈值 ${minRemain} 小时`);
-                if (typeof remain === 'number' && remain >= minRemain) parts.push('未到补领条件');
-            } else {
-                parts.push('每轮都补');
+            const lines = [];
+            // 昨日、今日分两行写清楚：昨天有账本就明写小时数（含 0），
+            // 今天无论有没有落账都要说「今日已新增 / 今日未补领」，别只报昨天。
+            if (yHit) {
+                lines.push(`昨日新增 ${hoursText(yHit.gainedHours)}`
+                    + (yHit.adExhausted ? '（昨日额度已用光）' : '')
+                    + (yHit.rounds > 1 ? ` · ${yHit.rounds} 轮` : ''));
             }
-            if (tHit && tHit.rounds > 0) parts.push(`已跑 ${tHit.rounds} 轮`);
-            if (tHit && tHit.adExhausted) parts.push('今日额度已用光');
-            row.dataset.gainTip = parts.join(' · ');
+            const nextRun = this._kgliteAuto && this._kgliteAuto.nextRunAt;
+            const nextText = nextRun
+                ? ` · 下一轮 ${new Date(nextRun).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}`
+                : '';
+            if (tHit && tHit.gainedHours > 0) {
+                lines.push(`今日已新增 ${hoursText(tHit.gainedHours)}`
+                    + (tHit.rounds > 1 ? ` · ${tHit.rounds} 轮` : '')
+                    + (tHit.adExhausted ? '（今日额度已用光）' : ''));
+            } else {
+                lines.push(`今日未补领${tHit && tHit.adExhausted ? '（今日额度已用光）' : ''}${nextText}`);
+            }
+            // 原因解释：为什么今天没补/还能不能补
+            const why = [];
+            if (typeof remain === 'number') why.push(`剩余 ${uptimeText(remain)}`);
+            if (minRemain > 0) {
+                why.push(`阈值 ${minRemain} 小时`);
+                if (typeof remain === 'number' && remain >= minRemain) why.push('未到补领条件');
+            } else {
+                why.push('每轮都补');
+            }
+            if (tHit && tHit.rounds > 0) why.push(`已跑 ${tHit.rounds} 轮`);
+            if (why.length) lines.push(why.join(' · '));
+            if (lines.length) row.dataset.gainTip = lines.join('\n');
+            else delete row.dataset.gainTip;
         });
 
         const yList = (y && y.accounts || []).filter(a => a && a.gainedHours > 0);

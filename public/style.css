@@ -2259,6 +2259,18 @@ body {
     overflow: hidden;
     transition: box-shadow 0.25s ease, border-color 0.25s ease;
 }
+/* 平台账号卡片里有账号行悬停气泡（data-gain-tip / data-wy-tip），
+   气泡要能浮到卡片边缘外；圆角由头部/主体自己维持，避免整卡 overflow:hidden 裁掉气泡。 */
+#music-accounts-card,
+#music-accounts-card.config-card {
+    overflow: visible;
+}
+#music-accounts-card > .config-card-header {
+    border-radius: 12px 12px 0 0;
+}
+#music-accounts-card > .config-card-body:last-child {
+    border-radius: 0 0 12px 12px;
+}
 
 /* hover 只做极轻的浮起：原来 34px 阴影太重，整页卡片一起「发亮」显得吵 */
 .config-card:hover {
@@ -7046,7 +7058,7 @@ input:-webkit-autofill:active {
     font-weight: 500;
     line-height: 1.5;
     max-width: 22rem;
-    white-space: normal;
+    white-space: pre-line;
     pointer-events: none;
     box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
 }
