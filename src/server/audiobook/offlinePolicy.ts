@@ -66,8 +66,8 @@ export const AUDIOBOOK_CACHE_POLICY: Record<string, AudiobookCachePolicy> = {
   tingreader: { enabled: false, resolverKind: 'disabled', minGapMs: 0, maxChaptersPerEnqueue: 0, allowSingle: false, riskFailThreshold: 0, cooldownMs: 0 },
 }
 
-/** 网关插件白名单：仅通过权限/试听归一实测的插件才开放小批量；legado 等有试听冒充免费实证的禁止 */
-export const GATEWAY_OFFLINE_WHITELIST = new Set(['fanqie', 'qtfm'])
+/** 网关插件白名单：仅通过权限/试听归一实测的插件才开放小批量；ximalaya/legado 等有试听冒充免费实证的禁止 */
+export const GATEWAY_OFFLINE_WHITELIST = new Set(['fanqie', 'qtfm', 'bookan'])
 export function gatewayPluginOf(source: string): string {
   const s = String(source || '')
   return s.startsWith('gateway:') ? s.slice(8) : ''

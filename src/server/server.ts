@@ -17115,7 +17115,18 @@ export const startServer = async (port: number, ip: string) => {
         }
         const audio = await gwAdapter.gatewayAudio(String(songInfo._gwChapterId || songInfo.id || ''))
         if (!audio?.url) throw new Error('网关取链为空')
-        return { url: audio.url, quality: '128k', songInfo, requestedSource: 'gateway', downloadSource: 'gateway' }
+        // 取链后二次试听护栏：audiopay/buy_key、_preview_/trial/sample、
+        // 或 388KB 级试听（时长已知且估算码率 <64kbps）一律拒落盘，避免「假整集」长期留在 NAS。
+        const audioUrl = String(audio.url || '')
+        if (/audiopay\/[^\s]*buy_key=|\/_preview_|\/trial|\/sample/i.test(decodeURIComponent(audioUrl))) {
+          throw new Error('网关返回试听/付费片段，禁止离线缓存')
+        }
+        const declaredSec = Number(songInfo._abDeclaredDuration || songInfo._gwDuration || 0) || 0
+        const contentLen = Number(audio?.headers?.['content-length'] || 0) || 0
+        if (declaredSec > 60 && contentLen > 0 && (contentLen * 8) / declaredSec / 1000 < 64) {
+          throw new Error('网关返回低码率试听片段，禁止离线缓存')
+        }
+        return { url: audioUrl, quality: '128k', songInfo, requestedSource: 'gateway', downloadSource: 'gateway' }
       }
       throw new Error(`未实现的离线取链策略: ${policy.resolverKind}`)
     }
