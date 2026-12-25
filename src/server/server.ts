@@ -31,7 +31,7 @@ import { judgePlaybackDuration, parseIntervalSec, looksLikeAudiobook } from '@/u
 // 音源偶尔把 \uXXXX 的反斜杠弄丢，曲名变成 (u5b8cu6574u7248)，需要还原
 import { decodeSongText } from '@/utils/textDecode'
 // 有声书栏目统一聚合层（kw/bili/wy/mg/tingreader）
-import { searchAudiobooks, getAudiobookDetail, getRecommendBooks, getRecommendAll, getCategoryRecommend, isAudiobookCategory, AUDIOBOOK_CATEGORIES, getTingContext, getTingSeries, getAudiobookSources, isAudiobookSource, AUDIOBOOK_SOURCES, type AudiobookSource } from './audiobook'
+import { searchAudiobooks, getAudiobookDetail, getRecommendBooks, getRecommendAll, getCategoryRecommend, isAudiobookCategory, AUDIOBOOK_CATEGORIES, BILI_CATEGORIES, getTingContext, getTingSeries, getAudiobookSources, isAudiobookSource, AUDIOBOOK_SOURCES, type AudiobookSource } from './audiobook'
 import * as tingAccounts from './tingreaderAccounts'
 import * as gatewayStore from './gatewayConfigStore'
 import * as tingAdapter from './audiobook/tingreader'
@@ -9853,7 +9853,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
       }
       // 分类列表：供前端渲染分类 tab（分类=关键词搜索，非 App 栏目接口）
       if (pathname === '/api/music/audiobook/categories' && req.method === 'GET') {
-        sendJson(req, res, 200, { categories: AUDIOBOOK_CATEGORIES })
+        sendJson(req, res, 200, { categories: AUDIOBOOK_CATEGORIES, biliCategories: BILI_CATEGORIES })
         return
       }
       // 分类推荐：?category=儿童[&source=all] → 与 recommend 的 groups 结构一致，前端复用 renderAllGroups

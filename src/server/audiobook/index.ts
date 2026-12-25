@@ -641,20 +641,29 @@ export type AudiobookCategory = typeof AUDIOBOOK_CATEGORIES[number]
 
 /** 分类 → 各源搜索词；缺省回退到分类名本身。可按源调词，避免某些源用栏目词搜不到
  *  B 方案：Ting Reader 是个人 NAS 书库不参与公共分类条，故不配置 tingreader 词 */
-const CATEGORY_SEARCH_WORDS: Record<AudiobookCategory, Partial<Record<string, string>>> = {
+const CATEGORY_SEARCH_WORDS: Record<string, Partial<Record<string, string>>> = {
   有声小说: { kw: '有声小说', bili: '有声小说', wy: '有声小说', mg: '小说', qq: '小说', gateway: '有声小说' },
   评书: { kw: '评书', bili: '评书 单田芳', wy: '评书', mg: '评书', qq: '评书', gateway: '评书' },
   儿童: { kw: '儿童', bili: '儿童睡前故事', wy: '儿童', mg: '儿童', qq: '儿童', gateway: '儿童' },
   相声: { kw: '相声', bili: '相声 德云社', wy: '相声', mg: '相声', qq: '相声', gateway: '相声' },
+  // B站 abts 8 组题材分类词（仅 bili 使用，不污染公共 4 分类与其他源）
+  热门推荐: { bili: '有声小说' },
+  广播剧: { bili: '广播剧' },
+  悬疑: { bili: '悬疑有声小说' },
+  玄幻仙侠: { bili: '玄幻小说听书' },
+  名著悦读: { bili: '世界名著朗读' },
+  儿童故事: { bili: '儿童睡前故事' },
 }
+/** B站专属分类（对照 abts/Timbre 分类体系，经 120 实测每类 26~49 本） */
+export const BILI_CATEGORIES = ['热门推荐', '广播剧', '评书', '相声', '悬疑', '玄幻仙侠', '名著悦读', '儿童故事'] as const
 
-/** 分类是否合法 */
+/** 分类是否合法（公共 4 分类 + B站专属 8 组） */
 export function isAudiobookCategory(c: string): c is AudiobookCategory {
-  return (AUDIOBOOK_CATEGORIES as readonly string[]).includes(c)
+  return (AUDIOBOOK_CATEGORIES as readonly string[]).includes(c) || (BILI_CATEGORIES as readonly string[]).includes(c)
 }
 
 /** 分类 → 列表接口数据：供前端下拉选分类后展示。结构同 getRecommendAll 的 Record<source, Audiobook[]> */
-export async function getCategoryRecommend(category: AudiobookCategory, req?: any): Promise<Record<string, Audiobook[]>> {
+export async function getCategoryRecommend(category: AudiobookCategory | typeof BILI_CATEGORIES[number], req?: any): Promise<Record<string, Audiobook[]>> {
   if (!isAudiobookCategory(category)) return {}
   // 展开网关子源：与 getRecommendAll 一致
   let gwList: string[] = []

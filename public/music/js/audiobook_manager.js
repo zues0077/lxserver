@@ -296,8 +296,10 @@
         await loadRecommend()
     }
 
-    // ---------------- 分类条（关键词分类 + 真实分类树）----------------
-    const CATEGORY_TABS = ['', '有声小说', '评书', '儿童', '相声', '@catalog'] // ''=热门推荐；@catalog=平台 App 真实分类树
+    // 分类条：全部=通用四分类 + 真实分类树；选具体平台=B站 abts 8 组题材分类（真实分类树的平台级落地），
+    // 其余平台沿用其 App 原生分类树（平板抓包）
+    const CATEGORY_TABS = ['', '有声小说', '评书', '儿童', '相声', '@catalog']
+    const BILI_CATEGORY_TABS = ['', '热门推荐', '广播剧', '评书', '相声', '悬疑', '玄幻仙侠', '名著悦读', '儿童故事']
     const CATALOG_TREE_KEY = 'ab_catalog_tree'
     const CATALOG_SHELF_PREFIX = 'ab_catalog_shelf_'
     const CATALOG_CACHE_TTL = 30 * 60 * 1000
@@ -316,13 +318,16 @@
         const box = $('ab-categories')
         const catBox = $('ab-catalog')
         if (!box) return
-        // B 方案：Ting Reader 是个人 NAS 书库，不套公共四分类；分类条整体隐藏（含 CustomSelectManager 之外的普通容器）
+        // B 方案：Ting Reader 是个人 NAS 书库，不套公共四分类；分类条整体隐藏
         const hide = currentSource() === 'tingreader'
         box.classList.toggle('hidden', hide)
-        if (catBox) catBox.classList.toggle('hidden', hide || state.category !== '@catalog')
-        box.innerHTML = CATEGORY_TABS.map((c) => {
-            // 仅音源下拉为「全部」时启用真实分类，避免选了咪咕却显示酷我树
-            if (c === '@catalog' && currentSource() !== 'all') return ''
+        const isAll = currentSource() === 'all'
+        const isBili = currentSource() === 'bili'
+        if (catBox) catBox.classList.toggle('hidden', hide || state.category !== '@catalog' || !isAll)
+        const tabs = isBili ? BILI_CATEGORY_TABS : CATEGORY_TABS
+        box.innerHTML = tabs.map((c) => {
+            // 仅「全部」视图显示平台真实分类树入口；选 B站 时直接用其 8 组题材分类
+            if (c === '@catalog' && !isAll) return ''
             const label = c === '' ? '热门' : (c === '@catalog' ? '真实分类' : c)
             const active = state.category === c
             return `<button onclick="window.AudiobookManager.selectCategory('${esc(c)}')"
@@ -455,7 +460,8 @@
     }
 
     async function selectCategory(category) {
-        if (!CATEGORY_TABS.includes(category)) return
+        const tabs = currentSource() === 'bili' ? BILI_CATEGORY_TABS : CATEGORY_TABS
+        if (!tabs.includes(category)) return
         if (category === '@catalog' && currentSource() !== 'all') return
         if (state.category === category) return
         state.category = category
