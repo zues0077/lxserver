@@ -53,6 +53,8 @@ export interface Audiobook {
   description?: string
   /** 来源标签：Ting Reader 为 NAS 名，在线源为平台名；用于融合展示时区分 */
   sourceLabel?: string
+  /** 网关插件名（纯诊断字段，不影响进度键） */
+  plugin?: string
 }
 
 export interface AudiobookChapter {
@@ -603,6 +605,8 @@ async function detailGateway(source: string, bookId: string, page: number): Prom
     source: 'gateway',
     sourceLabel: pluginName || name || '网关',
     description: cached?.book.description,
+    // C7：网关纯诊断字段（用于 _abProgress.plugin），不影响进度键
+    plugin: effectivePlugin,
   }
   return { book, chapters, total: Number(data.total || chapters.length), allPage: 1 }
 }
@@ -665,17 +669,21 @@ export function isAudiobookCategory(c: string): c is AudiobookCategory {
 /** 分类 → 列表接口数据：供前端下拉选分类后展示。结构同 getRecommendAll 的 Record<source, Audiobook[]> */
 export async function getCategoryRecommend(category: AudiobookCategory | typeof BILI_CATEGORIES[number], req?: any): Promise<Record<string, Audiobook[]>> {
   if (!isAudiobookCategory(category)) return {}
-  // 展开网关子源：与 getRecommendAll 一致
+  // 批次0：B站专属 6 类（排除与公共 4 分类交集的「评书/相声」）只扫 bili，
+  // 不把分类名回退给 kw/wy/mg/qq 与网关子源，避免白打上游与冷延迟。
+  const biliOnly = (BILI_CATEGORIES as readonly string[]).includes(category) &&
+    !(AUDIOBOOK_CATEGORIES as readonly string[]).includes(category)
   let gwList: string[] = []
-  try {
-    const plugins = await gateway.gatewaySources()
-    gwList = plugins.length ? plugins.map((p) => `${GATEWAY_PREFIX}${p.id}`) : ['gateway']
-  } catch { gwList = ['gateway'] }
-  // 基础源可并发（各源独立）；网关子源必须串行 + 间隔——gatewaySearch 无内部队列，
-  // 番茄等同刻 ≥2 并发会整批回空（2026-12-16 实测），与 getRecommendBooks 的网关分支同口径。
-  // B 方案：Ting Reader 不参与公共分类条（个人 NAS 书库），分类推荐仅覆盖公共源。
-  const baseSources = AUDIOBOOK_SOURCES.filter((s) => s !== 'gateway' && s !== 'tingreader') as string[]
-  const gwSources = gwList
+  if (!biliOnly) {
+    try {
+      const plugins = await gateway.gatewaySources()
+      gwList = plugins.length ? plugins.map((p) => `${GATEWAY_PREFIX}${p.id}`) : ['gateway']
+    } catch { gwList = ['gateway'] }
+  }
+  const baseSources = biliOnly
+    ? ['bili']
+    : (AUDIOBOOK_SOURCES.filter((s) => s !== 'gateway' && s !== 'tingreader') as string[])
+  const gwSources = biliOnly ? [] : gwList
   const fetchOne = async (s: string): Promise<[string, Audiobook[]]> => {
     const key = `${s}|cat:${category}`
     const cached = recommendCache.get(key)

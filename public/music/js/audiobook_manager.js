@@ -50,7 +50,8 @@
         '书</text><text x="200" y="360" font-size="14" font-family="sans-serif" fill="#cbb7e6" text-anchor="mi' +
         'ddle" letter-spacing="3" opacity="0.8">AUDIOBOOK</text></svg>'
     )
-    // 封面加载失败兜底：网络书切统一默认封面；Ting Reader 不套默认图（用户自行去 Ting Reader 重新匹配/上传封面）
+    // 封面加载失败兜底：裸外链先切同源白名单代理（C12），再失败切统一默认封面；
+    // Ting Reader 不套默认图（用户自行去 Ting Reader 重新匹配/上传封面）
     function onCoverError(el, source) {
         if (!el) return
         if (source === 'tingreader') {
@@ -58,6 +59,13 @@
             el.style.display = 'none'
             const ph = el.nextElementSibling
             if (ph) ph.style.display = 'flex'
+            return
+        }
+        const raw = el.getAttribute('data-ab-cover') || el.src
+        if (raw && /^https?:\/\//i.test(raw) && !el.dataset.abProxyTried) {
+            el.dataset.abProxyTried = '1'
+            el.onerror = function () { onCoverError(el, source) }
+            el.src = '/api/music/audiobook/cover?u=' + encodeURIComponent(raw)
             return
         }
         if (el.src !== DEFAULT_COVER) { el.onerror = null; el.src = DEFAULT_COVER }
@@ -758,7 +766,7 @@
             ? `<img src="${esc(book.cover)}" class="w-full aspect-square object-cover rounded-lg t-bg-main" loading="lazy" onerror="window.AudiobookManager.onCoverError(this,'tingreader')">`
               + `<div class="w-full aspect-square rounded-lg t-bg-main items-center justify-center" style="display:none;position:absolute;inset:0"><i class="fas fa-headphones-alt text-3xl t-text-muted opacity-40"></i></div>`
             // 网络书：失败切统一默认封面
-            : `<img src="${esc(book.cover || DEFAULT_COVER)}" class="w-full aspect-square object-cover rounded-lg t-bg-main" loading="lazy" onerror="window.AudiobookManager.onCoverError(this,'${esc(book.source)}')">`
+            : `<img src="${esc(book.cover || DEFAULT_COVER)}" data-ab-cover="${esc(book.cover || '')}" class="w-full aspect-square object-cover rounded-lg t-bg-main" loading="lazy" onerror="window.AudiobookManager.onCoverError(this,'${esc(book.source)}')">`
         const cover = coverHtml
         const label = book.sourceLabel || sourceLabelOf(book.source)
         const labelHtml = label
@@ -788,6 +796,7 @@
         const cover = $('ab-detail-cover')
         if (cover) {
             cover.onerror = function () { onCoverError(this, book.source) }
+            cover.setAttribute('data-ab-cover', book.cover || '')
             cover.src = book.cover || (book.source === 'tingreader' ? '' : DEFAULT_COVER)
             cover.style.display = ''
         }
@@ -1002,9 +1011,12 @@
     /** 构造整本书可播章节列表（按展示顺序），每项带 _abProgress；返回 {list, indexOf(chapterIdx)} */
     function buildPlayableChapters() {
         const book = state.detail || {}
+        const gwSrc = String(book.source || state.source)
+        const isGw = gwSrc === 'gateway' || gwSrc.startsWith('gateway:')
         const list = orderedIndices().map((i) => state.chapters[i]).filter((c) => chapterPermission(c) === 'free').map((c) => ({
             ...c.songInfo,
             source: c.source || state.source,
+            // C7：仅增诊断字段，进度键 ${source}:${bookId} 与 chapterId 均不变
             _abProgress: {
                 source: book.source || state.source,
                 bookId: String(book.id || ''),
@@ -1013,6 +1025,7 @@
                 chapterTitle: c.title || '',
                 cover: book.cover || '',
                 nasId: state.nasId || c.songInfo?.nasId || '',
+                ...(isGw ? { plugin: gwSrc.startsWith('gateway:') ? gwSrc.slice(8) : 'gateway', sourceLabel: book.sourceLabel || sourceLabelOf(gwSrc) } : {}),
             },
         }))
         return list
@@ -1140,7 +1153,7 @@
             const cnt = $('ab-detail-count')
             if (cnt) cnt.textContent = `共 ${data.total || state.chapters.length} 集`
             const c = $('ab-detail-cover')
-            if (c && data.book && data.book.cover) { c.onerror = function () { onCoverError(this, book.source) }; c.src = data.book.cover; c.style.display = '' }
+            if (c && data.book && data.book.cover) { c.onerror = function () { onCoverError(this, book.source) }; c.setAttribute('data-ab-cover', data.book.cover); c.src = data.book.cover; c.style.display = '' }
             const sortLabel = $('ab-sort-label')
             if (sortLabel) sortLabel.textContent = '正序'
             const hasPay = state.chapters.some((ch) => chapterPermission(ch) === 'vip')

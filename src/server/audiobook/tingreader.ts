@@ -354,7 +354,7 @@ async function fetchBinary(nas: accounts.TingNas, baseUrl: string, apiPath: stri
  * `/api/music/audiobook/tingreader/cover?path=` 的入参校验（公开路由，必须自己把关）。
  *
  * 这个路由以前只判「http(s) 外链 或 / 开头」，等于给任何人一个开放代理 + 本地文件读取口：
- * `path=http://192.168.1.10:9527/health` 会把内网诊断页当封面拉回来，
+ * `path=http://<LAN_HOST>:9527/health` 会把内网诊断页当封面拉回来，
  * `path=/etc/passwd` 则由 NAS 侧的 /api/proxy/cover 去读它自己的文件系统。
  *
  * 现在分两路放行：
@@ -393,7 +393,8 @@ const TING_COVER_DOMAINS = [
   // 豆瓣图床（同上，Ting Reader cover_url 图床之一）
   'doubanio.com',
 ]
-const TING_COVER_HOSTS = new RegExp(
+/** 有声书封面允许的外链域名（与 A3 /tingreader/cover 同源表，供 C12 同源代理复用） */
+export const TING_COVER_HOSTS = new RegExp(
   `(^|\\.)(${TING_COVER_DOMAINS.map(d => d.replace(/\./g, '\\.')).join('|')})$`,
   'i',
 )

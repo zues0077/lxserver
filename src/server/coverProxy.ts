@@ -126,7 +126,7 @@ function applyImageSize(url: string, size: number): string {
  * 封面回源地址护栏（SSRF）。
  *
  * 背景：封面 URL 来自上游音乐接口（以及 subsonic 客户端传来的 coverArt 直链），
- * 服务端此前不做任何校验就去抓：`http://127.0.0.1:<port>/`、`http://192.168.1.10:9527/health`、
+ * 服务端此前不做任何校验就去抓：`http://127.0.0.1:<port>/`、`http://<LAN_HOST>:9527/health`、
  * 云环境 `169.254.169.254` 都能被当成「封面」拉回来。复用的是自定义源出站护栏
  * （requestGuard.ts）的判定表，内网/保留网段口径与它保持一致。
  *
@@ -164,6 +164,8 @@ const resolveGuard = async (rawUrl: string): Promise<{ ok: true, target?: URL } 
     }
     return { ok: true, target }
 }
+
+export const resolveCoverGuard = resolveGuard
 
 /** needle 透传给 http.request 的 lookup：每次实际建连都按解析结果拦一次 */
 const guardedCoverLookup = createGuardedLookup(() => true, '封面代理')

@@ -36,6 +36,7 @@ import * as tingAccounts from './tingreaderAccounts'
 import * as gatewayStore from './gatewayConfigStore'
 import * as tingAdapter from './audiobook/tingreader'
 import * as gwAdapter from './audiobook/gateway'
+import * as abCoverProxy from './audiobook/coverProxy'
 import { miguAudiobookUrl } from './audiobook/migu'
 import * as audiobookStats from './audiobook/stats'
 import { getAudiobookCatalog, getAudiobookShelf } from './audiobook/catalog'
@@ -9626,6 +9627,13 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         } catch {
           res.writeHead(404); res.end()
         }
+        return
+      }
+
+      // 有声书裸封面同源代理兜底（C12）：酷我/QQ/咪咕等外链防盗链时前端 onerror 切到这里
+      if (pathname === '/api/music/audiobook/cover' && (req.method === 'GET' || req.method === 'HEAD')) {
+        const rawUrl = urlObj.searchParams.get('u') || ''
+        abCoverProxy.proxyAudiobookCover(req, res, rawUrl)
         return
       }
 

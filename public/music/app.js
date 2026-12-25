@@ -9170,7 +9170,9 @@ function updatePlaylist(list, startIndex = 0, scope = 'local_list', shouldAddToD
     }
 
     // [New] Deduplicate by quality if setting enabled
-    if (settings.deduplicatePlaylistByQuality && window.QualityManager) {
+    // C3：有声书章节可能是纯数字 id（咪咕/QQ/网易云），不同书同集号会碰撞；
+    // 有声书播放列表不按 songmid||id 去重，也不改 songInfo.id（取链与离线缓存键依赖原 ID）。
+    if (!(scope === 'audiobook') && settings.deduplicatePlaylistByQuality && window.QualityManager) {
         const targetSong = list[startIndex];
         const targetId = targetSong ? (targetSong.songmid || targetSong.id) : null;
 
