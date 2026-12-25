@@ -1084,7 +1084,7 @@
 
     // ---------------- 服务端离线缓存（仅 B站小批量，独立 audiobook/ 目录）----------------
     const OFFLINE_SUPPORTED = new Set(['bili', 'kw', 'mg'])
-    const OFFLINE_SINGLE_ONLY = new Set(['wy'])
+    const OFFLINE_SINGLE_ONLY = new Set(['wy', 'qq'])
     function durationToSec(raw) {
         if (typeof raw === 'number') return raw
         const parts = String(raw || '').split(':').map(Number)
@@ -1099,11 +1099,11 @@
     }
     async function enqueueOffline(chapters, label) {
         if (!state.detail || (!OFFLINE_SUPPORTED.has(state.detail.source) && !OFFLINE_SINGLE_ONLY.has(state.detail.source))) {
-            toast('info', '当前来源暂未开放批量离线缓存（目前支持 B站 / 酷我 / 咪咕；网易云仅单集手动）')
+            toast('info', '当前来源暂未开放批量离线缓存（目前支持 B站 / 酷我 / 咪咕；网易云 / QQ 仅单集手动）')
             return
         }
         if (OFFLINE_SINGLE_ONLY.has(state.detail.source) && chapters.length > 1) {
-            toast('warning', '网易云仅支持单集手动离线缓存')
+            toast('warning', '网易云 / QQ 仅支持单集手动离线缓存')
             return
         }
         const eligible = chapters.filter(c => chapterPermission(c) === 'free')
@@ -1134,11 +1134,11 @@
     }
     function openOfflineCache() {
         if (!state.detail || (!OFFLINE_SUPPORTED.has(state.detail.source) && !OFFLINE_SINGLE_ONLY.has(state.detail.source))) {
-            toast('info', '当前来源暂未开放批量离线缓存（目前支持 B站 / 酷我 / 咪咕；网易云仅单集手动）')
+            toast('info', '当前来源暂未开放批量离线缓存（目前支持 B站 / 酷我 / 咪咕；网易云 / QQ 仅单集手动）')
             return
         }
         if (OFFLINE_SINGLE_ONLY.has(state.detail.source)) {
-            toast('info', '网易云仅支持单集手动离线缓存：请点章节行右侧下载图标逐集缓存，避免账号限流')
+            toast('info', '网易云 / QQ 仅支持单集手动离线缓存：请点章节行右侧下载图标逐集缓存，避免账号限流与付费误缓存')
             return
         }
         const free = state.chapters.filter(c => chapterPermission(c) === 'free')

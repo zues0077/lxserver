@@ -9944,6 +9944,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               if (source === 'kw' && !/^[A-Za-z0-9_-]{1,80}$/.test(bookId)) throw new Error('酷我有声书 bookId 不合法')
               if (source === 'mg' && !/^[A-Za-z0-9_-]{1,80}$/.test(bookId)) throw new Error('咪咕有声书 bookId 不合法')
               if (source === 'wy' && !/^\d{3,20}$/.test(bookId)) throw new Error('网易云有声书 bookId 不合法')
+              if (source === 'qq' && !/^\d{3,20}$/.test(bookId)) throw new Error('QQ 有声书 bookId 不合法')
               const rawChapters: any[] = Array.isArray(p.chapters) ? p.chapters : []
               if (!rawChapters.length) throw new Error('没有可缓存的章节')
               // 单集手动模式（maxChaptersPerEnqueue=0）：只允许 1 集；批量模式按策略上限截断
@@ -11238,7 +11239,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             const source = songInfo.source
             // 有声书章节禁止跨书换源：章节 songInfo 无 singer、name 多为「第X集」，
             // 按「歌名+歌手」全网匹配极易命中别书/别歌（#P1-5）。上游失败就如实报错，由前端标单章不可用。
-            _abNoCrossBookSwitch = !!(songInfo && (songInfo._abProgress || songInfo._qqAudiobookAlbumId || songInfo._mgAudiobook || songInfo._gwChapterId || songInfo._tingChapterId))
+            _abNoCrossBookSwitch = !!(songInfo && (songInfo._abProgress || songInfo._qqAudiobookAlbumId || songInfo._mgAudiobook || songInfo._gwChapterId || songInfo._tingChapterId || songInfo._abOfflineChapter))
 
             // 缺平台 ID 先补一次（歌单导入 / 本地文件 / 第三方同步的曲子只有名字）。（歌单导入 / 本地文件 / 第三方同步的曲子只有名字）。
             // 不补的话，公开自定义源和平台账号都会报「缺少 songId/songmid/rid」，
@@ -17080,6 +17081,21 @@ export const startServer = async (port: number, ip: string) => {
           throw new Error('网易云章节原源取链失败，禁止跨源换书缓存')
         }
         return { url: resolved.url, quality: resolved.quality, songInfo: resolved.songInfo, requestedSource: 'wy', downloadSource: resolved.downloadSource }
+      }
+      if (policy.resolverKind === 'qq') {
+        // QQ 有声书免费章：仅走原曲 tx 通道，禁跨源换书；付费/试听章由入队闸门拒绝
+        const songInfo = task.songInfo || {}
+        if (Number(songInfo._qqPriceTrack) > 0 || Number(songInfo._qqSizeTry) > 0 || songInfo._abNeedPay === true) {
+          throw new Error('QQ 该章节需会员/单购或仅试听，禁止离线缓存')
+        }
+        // detailQQ 生成 songInfo.source='tx'，离线入队归一成 'qq'；tx 账号通道只认 'tx'，
+        // 此处还原为 'tx' 再取链，避免误报「未找到支持 qq 平台」。
+        const txSongInfo = { ...songInfo, source: 'tx' }
+        const resolved = await resolveServerSong(txSongInfo, '128k', task.username === '_open' ? 'open' : task.username, false)
+        if (resolved.requestedSource !== 'tx' || resolved.songInfo?.source !== 'tx') {
+          throw new Error('QQ 章节原源取链失败，禁止跨源换书缓存')
+        }
+        return { url: resolved.url, quality: resolved.quality, songInfo: resolved.songInfo, requestedSource: 'qq', downloadSource: resolved.downloadSource }
       }
       throw new Error(`未实现的离线取链策略: ${policy.resolverKind}`)
     }

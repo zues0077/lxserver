@@ -4,8 +4,8 @@
  */
 export interface AudiobookCachePolicy {
   enabled: boolean
-  /** 取链方式：bili/kw/mg/wy 直调专用取链器，避免 9 源换源探测与跨书污染 */
-  resolverKind: 'bili' | 'kw' | 'mg' | 'wy' | 'disabled'
+  /** 取链方式：bili/kw/mg/wy/qq 直调专用取链器，避免 9 源换源探测与跨书污染 */
+  resolverKind: 'bili' | 'kw' | 'mg' | 'wy' | 'qq' | 'disabled'
   minGapMs: number
   /** 单用户同书单次入队上限 */
   maxChaptersPerEnqueue: number
@@ -53,7 +53,15 @@ export const AUDIOBOOK_CACHE_POLICY: Record<string, AudiobookCachePolicy> = {
     riskFailThreshold: 2,
     cooldownMs: 5 * 60 * 1000,
   },
-  qq: { enabled: false, resolverKind: 'disabled', minGapMs: 0, maxChaptersPerEnqueue: 0, allowSingle: false, riskFailThreshold: 0, cooldownMs: 0 },
+  qq: {
+    enabled: true,
+    resolverKind: 'qq',
+    minGapMs: 1200,
+    maxChaptersPerEnqueue: 0, // 单集手动模式，不开批量（66% 收费/单购）
+    allowSingle: true,
+    riskFailThreshold: 2,
+    cooldownMs: 5 * 60 * 1000,
+  },
   tx: { enabled: false, resolverKind: 'disabled', minGapMs: 0, maxChaptersPerEnqueue: 0, allowSingle: false, riskFailThreshold: 0, cooldownMs: 0 },
   tingreader: { enabled: false, resolverKind: 'disabled', minGapMs: 0, maxChaptersPerEnqueue: 0, allowSingle: false, riskFailThreshold: 0, cooldownMs: 0 },
 }
