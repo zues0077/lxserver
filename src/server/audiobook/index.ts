@@ -32,6 +32,7 @@ const wySdkRaw = require('../../modules/utils/musicSdk/wy')
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const wySdk = wySdkRaw.default || wySdkRaw
 import * as gateway from './gateway'
+import { normalizeGwPermission } from './gatewayContract'
 import * as catalog from './catalog'
 import { readDetailDiskCache, writeDetailDiskCache } from './detailDiskCache'
 
@@ -554,19 +555,18 @@ async function detailGateway(source: string, bookId: string, page: number): Prom
   // 网关需逐页向上游拉目录：番茄实测 0.9s（缓存）~数十秒（冷拉），给足 180s
   const data = await gateway.gatewayChapters(fullId, effectivePlugin === 'fanqie' ? 180000 : 120000)
   const chapters: AudiobookChapter[] = (data.chapters || []).map((c: any) => {
-    // 网关插件字段归一：qtfm/bookan/ximalaya/lizhi 只输出 c.free 布尔，必须补读 c.free===false
-    const paidFlag = c.free === false || c.isPaid === true || c.isPay === true || Number(c.price) > 0 ||
-      String(c.accessPermission || '').toLowerCase() === 'vip' ||
-      (/^\s*vip\s*$/i.test(String(c.isfree || '')) === false && c.isfree !== undefined && Number(c.isfree) === 0)
+    // 网关契约统一归一（gatewayContract.normalizeGwPermission）：
+    // 包含 free===false / isPaid / price / accessPermission / URL 的 audiopay+buy_key / _preview_ / 标题「试听|片段」
+    const norm = normalizeGwPermission(c)
+    const paidFlag = norm.needPay
     const rawDur = Number(c.duration || c.durationSec || c.interval || c.audioDuration || c.times)
     const durationSec = Number.isFinite(rawDur) && rawDur > 0 ? rawDur : 0
-    const previewRaw = Number(c.sampleDuration || c.previewDuration || c.tryDuration)
-    const sampleSec = (Number.isFinite(previewRaw) && previewRaw > 0 ? previewRaw : 0) ||
-      // 网关部分插件不给试听时长但声明<=180s 且标了 preview/isPreview；
+    const sampleSec = norm.sampleDuration ||
+      // 网关部分插件不给试听时长但声明<=180s 且标了 preview/试听信号；
       // 与 audiobookPreviewProbe 无声明时长时的固定上限保持一致
       (durationSec > 0 && durationSec <= PREVIEW_NO_DECLARED_MAX_SEC &&
-        (c.isPreview === true || c.preview === true || /_preview_/i.test(String(c.id || ''))) ? durationSec : 0)
-    const previewFlag = sampleSec > 0 || c.isPreview === true || c.preview === true || /_preview_/i.test(String(c.id || ''))
+        (c.isPreview === true || c.preview === true || c._gwPreviewSignal === true) ? durationSec : 0)
+    const previewFlag = norm.permission === 'preview' || sampleSec > 0
     const permission = paidFlag ? 'vip' : previewFlag ? 'preview' : 'free'
     return {
       id: String(c.id),

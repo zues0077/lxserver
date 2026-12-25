@@ -4,8 +4,8 @@
  */
 export interface AudiobookCachePolicy {
   enabled: boolean
-  /** 取链方式：bili 直调 getAudioUrl，避免 9 源换源探测与跨书污染 */
-  resolverKind: 'bili' | 'disabled'
+  /** 取链方式：bili/kw 直调专用取链器，避免 9 源换源探测与跨书污染 */
+  resolverKind: 'bili' | 'kw' | 'disabled'
   minGapMs: number
   /** 单用户同书单次入队上限 */
   maxChaptersPerEnqueue: number
@@ -23,7 +23,14 @@ export const AUDIOBOOK_CACHE_POLICY: Record<string, AudiobookCachePolicy> = {
     riskFailThreshold: 2,
     cooldownMs: 5 * 60 * 1000,
   },
-  kw: { enabled: false, resolverKind: 'disabled', minGapMs: 0, maxChaptersPerEnqueue: 0, riskFailThreshold: 0, cooldownMs: 0 },
+  kw: {
+    enabled: true,
+    resolverKind: 'kw',
+    minGapMs: 600,
+    maxChaptersPerEnqueue: 20,
+    riskFailThreshold: 2,
+    cooldownMs: 2 * 60 * 1000,
+  },
   mg: { enabled: false, resolverKind: 'disabled', minGapMs: 0, maxChaptersPerEnqueue: 0, riskFailThreshold: 0, cooldownMs: 0 },
   wy: { enabled: false, resolverKind: 'disabled', minGapMs: 0, maxChaptersPerEnqueue: 0, riskFailThreshold: 0, cooldownMs: 0 },
   qq: { enabled: false, resolverKind: 'disabled', minGapMs: 0, maxChaptersPerEnqueue: 0, riskFailThreshold: 0, cooldownMs: 0 },

@@ -74,9 +74,34 @@ export function validateChaptersBody(body: any): { chapters: any[]; nextCursor: 
     if (!id || !title) { issues.push({ code: 'CHAPTER_MISSING_FIELD', detail: `chapters[${i}] 缺少 id/title` }); continue }
     const dur = Number(c.duration ?? c.durationSec ?? c.interval ?? c.audioDuration ?? c.times ?? 0)
     if (Number.isFinite(dur) && dur < 0) issues.push({ code: 'CHAPTER_NEGATIVE_DURATION', detail: `chapters[${i}] 时长为负` })
+    // 试听/付费字段信号归一（对照 Timbre 契约与 F2 实测）：
+    // 上游可能把试听标成 free，但 URL 带 /_preview_ 或标题含「片段/试听」；
+    // 统一输出 _gwPreviewSignal / _gwPaySignal 供 detailGateway 映射 permission。
+    if (/audiopay\/[^\s]*buy_key=|\/_preview_|\/trial|\/sample/i.test(decodeURIComponent(String(c.url || c.audioUrl || c.id || '')))) {
+      c._gwPaySignal = true
+    }
+    if (/_preview_|\/trial|\/sample|试听|片段/i.test(decodeURIComponent(String(c.url || c.audioUrl || c.id || c.title || '')))) {
+      c._gwPreviewSignal = true
+    }
     chapters.push(c)
   }
   return { chapters, nextCursor, issues }
+}
+
+export function normalizeGwPermission(c: any): { permission: 'free' | 'vip' | 'preview' | 'unavailable'; needPay: boolean; sampleDuration: number } {
+  const paidFlag = c.free === false || c.isPaid === true || c.isPay === true || Number(c.price) > 0 ||
+    String(c.accessPermission || '').toLowerCase() === 'vip' ||
+    (c.isfree !== undefined && Number(c.isfree) === 0) || c._gwPaySignal === true ||
+    /audiopay\/[^\s]*buy_key=|\/_preview_|\/trial|\/sample/i.test(decodeURIComponent(String(c.id || c.url || c.audioUrl || '')))
+  const previewRaw = Number(c.sampleDuration || c.previewDuration || c.tryDuration || 0)
+  const previewFlag = c._gwPreviewSignal === true || c.isPreview === true || c.preview === true ||
+    (Number.isFinite(previewRaw) && previewRaw > 0) ||
+    /试听|片段/i.test(String(c.title || ''))
+  return {
+    permission: paidFlag ? 'vip' : previewFlag ? 'preview' : 'free',
+    needPay: paidFlag,
+    sampleDuration: Number.isFinite(previewRaw) && previewRaw > 0 ? previewRaw : 0,
+  }
 }
 
 export function validateAudioBody(body: any): { url: string; headers: Record<string, string>; issues: ContractIssue[] } {

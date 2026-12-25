@@ -9940,6 +9940,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               if (!policy.enabled) throw new Error(`该源暂未开放有声书离线缓存: ${source}`)
               const bookId = String(p.bookId || '')
               if (source === 'bili' && !/^bili-mp\|BV[0-9A-Za-z]{8,}$/.test(bookId)) throw new Error('B站有声书 bookId 不合法')
+              if (source === 'kw' && !/^[A-Za-z0-9_-]{1,80}$/.test(bookId)) throw new Error('酷我有声书 bookId 不合法')
               const chapters: any[] = Array.isArray(p.chapters) ? p.chapters.slice(0, policy.maxChaptersPerEnqueue) : []
               if (!chapters.length) throw new Error('没有可缓存的章节')
               const bookTitle = String(p.bookTitle || bookId).slice(0, 120)
@@ -17033,6 +17034,15 @@ export const startServer = async (port: number, ip: string) => {
         const songInfo = task.songInfo || {}
         const url = await biliExtra.getAudioUrl(songInfo, '128k', musicAccount.getCookie('bili') || '')
         return { url: url.url, quality: '128k', songInfo, requestedSource: 'bili', downloadSource: 'bili' }
+      }
+      if (policy.resolverKind === 'kw') {
+        // 酷我离线章节：只走原曲 kw 通道，禁跨源/跨书换源；不命中则显式报错而不是拿别书顶替
+        const songInfo = task.songInfo || {}
+        const resolved = await resolveServerSong(songInfo, '128k', task.username === '_open' ? 'open' : task.username, false)
+        if (resolved.requestedSource !== 'kw' || resolved.songInfo?.source !== 'kw') {
+          throw new Error('酷我章节原源取链失败，禁止跨源换书缓存')
+        }
+        return { url: resolved.url, quality: resolved.quality, songInfo: resolved.songInfo, requestedSource: 'kw', downloadSource: resolved.downloadSource }
       }
       throw new Error(`未实现的离线取链策略: ${policy.resolverKind}`)
     }

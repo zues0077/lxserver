@@ -63,7 +63,9 @@ export default {
         img: formatPic(item.pic),
         // 有声书章节权限：真付费判据是 payInfo.feeType.bookvip='1' + pay='255' / tips_intercept='1'；
         // audiobookpayinfo.play='1' 免费/付费章恒为 1，不能单用；svip_preview 只表抢先听，不标 VIP。
-        _kwNeedVip: item.payInfo?.feeType?.bookvip === '1' || String(item.payInfo?.pay) === '255' || String(item.tips_intercept) === '1',
+        // 2026-12-25 修正：pay='255' 在免费章也出现，单凭它误报；以 bookvip='1' 或 tips_intercept='1'
+        // 为主判据（与 P0 报告一致），svip_preview 仅作抢先听提示不标付费。
+        _kwNeedVip: item.payInfo?.feeType?.bookvip === '1' || String(item.tips_intercept) === '1',
         _kwSvipPreview: String(item.svip_preview) === '1',
         lrc: null,
         otherSource: null,

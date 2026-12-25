@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 ;(globalThis as any).lx = { dataPath: 'E:/AI/lx-music/repo-au-rebase/_test_data' }
 import { safeSegment, safeBookTitle, compareByOrder, estimateSpaceBytes, bookDirPath, chapterFilePath } from '../src/server/audiobook/offlineIndex.ts'
 import { cachePolicyOf, isOfflineEligible } from '../src/server/audiobook/offlinePolicy.ts'
-import { sanitizeAudioHeaders, validateSearchBody, validateChaptersBody, validateAudioBody } from '../src/server/audiobook/gatewayContract.ts'
+import { sanitizeAudioHeaders, validateSearchBody, validateChaptersBody, validateAudioBody, normalizeGwPermission } from '../src/server/audiobook/gatewayContract.ts'
 
 describe('有声书离线缓存索引与策略', () => {
   it('书名/路径安全化：防路径穿越且可读', () => {
@@ -26,7 +26,8 @@ describe('有声书离线缓存索引与策略', () => {
   it('阶段1仅 B站开放，且只收免费整集', () => {
     assert.equal(cachePolicyOf('bili').enabled, true)
     assert.equal(cachePolicyOf('bili').maxChaptersPerEnqueue, 20)
-    assert.equal(cachePolicyOf('kw').enabled, false)
+    assert.equal(cachePolicyOf('kw').enabled, true)
+    assert.equal(cachePolicyOf('kw').resolverKind, 'kw')
     assert.equal(isOfflineEligible({ permission: 'free' }), true)
     assert.equal(isOfflineEligible({ permission: 'vip' }), false)
     assert.equal(isOfflineEligible({ permission: 'preview' }), false)
@@ -53,5 +54,12 @@ describe('网关契约（向后兼容 + 最小必检）', () => {
     assert.equal(sanitizeAudioHeaders({ Cookie: 'a=1', 'X-Bad': 'a\r\nb', Referer: 'javascript:alert(1)' })['X-Bad'], undefined)
     assert.equal(sanitizeAudioHeaders({ Cookie: 'a=1', Referer: 'javascript:alert(1)' }).Referer, undefined)
     assert.throws(() => validateAudioBody({ url: 'file:///etc/passwd' }))
+  })
+
+  it('网关权限归一识别试听/付费信号（F2）', () => {
+    assert.equal(normalizeGwPermission({ free: true, title: '第1集_片段' }).permission, 'preview')
+    assert.equal(normalizeGwPermission({ free: true, id: 'https://vod.xmcdn.com/audiopay/x.m4a?buy_key=abc' }).permission, 'vip')
+    assert.equal(normalizeGwPermission({ free: false, isPreview: true }).permission, 'vip')
+    assert.equal(normalizeGwPermission({ free: true, title: '第1集' }).permission, 'free')
   })
 })

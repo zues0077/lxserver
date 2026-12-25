@@ -867,7 +867,7 @@
             const label = perm === 'vip' ? `需${payLabelOfChapter(c)}` : perm === 'preview' ? '试听片段' : '暂不可用'
             const offlineBadge = state.offlineChapters && state.offlineChapters.has(String(c.id))
                 ? '<span class="text-[10px] text-emerald-500 ml-1" title="已离线缓存到服务器">已缓存</span>' : ''
-            const offlineBtn = (!pay && state.detail && state.detail.source === 'bili')
+            const offlineBtn = (!pay && state.detail && OFFLINE_SUPPORTED.has(state.detail.source))
                 ? `<button type="button" onclick="event.preventDefault();event.stopPropagation();window.AudiobookManager.cacheOfflineChapter(${idx})" title="离线缓存本集" class="px-1.5 text-xs text-sky-500 hover:text-sky-400"><i class="fas fa-download"></i></button>` : ''
             return `
             <div class="flex items-center gap-3 px-2 py-2.5 border-b t-border-main ${pay ? 'opacity-60' : 'cursor-pointer hover:t-bg-main'}"
@@ -1077,7 +1077,7 @@
     }
 
     // ---------------- 服务端离线缓存（仅 B站小批量，独立 audiobook/ 目录）----------------
-    const OFFLINE_SUPPORTED = new Set(['bili'])
+    const OFFLINE_SUPPORTED = new Set(['bili', 'kw'])
     function durationToSec(raw) {
         if (typeof raw === 'number') return raw
         const parts = String(raw || '').split(':').map(Number)
@@ -1092,30 +1092,28 @@
     }
     async function enqueueOffline(chapters, label) {
         if (!state.detail || !OFFLINE_SUPPORTED.has(state.detail.source)) {
-            toast('info', '当前来源暂未开放批量离线缓存（阶段1仅支持 B站）')
+            toast('info', '当前来源暂未开放批量离线缓存（目前支持 B站 / 酷我）')
             return
         }
         const eligible = chapters.filter(c => chapterPermission(c) === 'free')
         if (!eligible.length) { toast('warning', '没有可缓存的免费章节'); return }
-        const dur = eligible.reduce((a, c) => a + durationToSec(c.durationSec || c.duration), 0)
-        const estMB = Math.round((dur * 24000 + eligible.length * 2 * 1024 * 1024) / 1024 / 1024)
-        if (!confirm(`离线缓存 ${eligible.length} 集（${label || ''}）到服务器独立有声书目录？\n预计占用约 ${estMB} MB，按 B站限速串行下载。`)) return
+        const body = {
+            source: state.detail.source,
+            bookId: state.detail.id,
+            bookTitle: state.detail.title || '',
+            author: state.detail.author || '',
+            cover: state.detail.cover || '',
+            chapters: eligible.map((c, i) => ({
+                id: String(c.id), title: c.title, order: Number(c.order) > 0 ? Number(c.order) : i + 1,
+                durationSec: durationToSec(c.durationSec || c.duration),
+                permission: 'free', songInfo: c.songInfo || c,
+            })),
+        }
+        const dur = body.chapters.reduce((a, c) => a + c.durationSec, 0)
+        const estMB = Math.round((dur * 24000 + body.chapters.length * 2 * 1024 * 1024) / 1024 / 1024)
+        if (!confirm(`离线缓存 ${body.chapters.length} 集（${label || ''}）到服务器独立有声书目录？\n预计占用约 ${estMB} MB，按 ${sourceLabelOf(state.detail.source) || state.detail.source} 限速串行下载。`)) return
         try {
-            const data = await api('/offline/enqueue', {
-                method: 'POST',
-                body: JSON.stringify({
-                    source: state.detail.source,
-                    bookId: state.detail.id,
-                    bookTitle: state.detail.title || '',
-                    author: state.detail.author || '',
-                    cover: state.detail.cover || '',
-                    chapters: eligible.map((c, i) => ({
-                        id: String(c.id), title: c.title, order: Number(c.order) > 0 ? Number(c.order) : i + 1,
-                        durationSec: durationToSec(c.durationSec || c.duration),
-                        permission: 'free', songInfo: c.songInfo || c,
-                    })),
-                }),
-            })
+            const data = await api('/offline/enqueue', { method: 'POST', body: JSON.stringify(body) })
             const n = (data && data.queued && data.queued.length) || 0
             const skip = (data && data.skipped && data.skipped.length) || 0
             toast('info', `已加入离线缓存队列 ${n} 集${skip ? `，跳过 ${skip} 集（已缓存/受限）` : ''}；可在下载管理抽屉查看进度`)
@@ -1123,18 +1121,25 @@
             renderChapters()
         } catch (e) { toast('warning', '离线缓存入队失败：' + (e.message || e)) }
     }
-    async function openOfflineCache() {
+    function openOfflineCache() {
         if (!state.detail || !OFFLINE_SUPPORTED.has(state.detail.source)) {
-            toast('info', '当前来源暂未开放批量离线缓存（阶段1仅支持 B站）')
+            toast('info', '当前来源暂未开放批量离线缓存（目前支持 B站 / 酷我）')
             return
         }
         const free = state.chapters.filter(c => chapterPermission(c) === 'free')
-        const msg = `B站《${state.detail.title || ''}》离线缓存\n\n` +
-            '1. 缓存后续 20 集\n2. 缓存前 20 集\n3. 缓存全部免费章节（最多 20 集/批）\n4. 取消'
-        const pick = prompt(msg, '1')
-        if (pick === '1') await enqueueOffline(free.slice(0, 20), '后续 20 集')
-        else if (pick === '2') await enqueueOffline(free.slice(-20), '前 20 集')
-        else if (pick === '3') await enqueueOffline(free.slice(0, 20), '全部免费章节（首批 20 集）')
+        if (!free.length) { toast('warning', '本书没有可离线缓存的免费章节'); return }
+        const chapters = free.slice(0, 20).map((c, i) => ({
+            ...c, durationSec: durationToSec(c.durationSec || c.duration),
+        }))
+        if (window.AudiobookOfflinePanel) {
+            window.AudiobookOfflinePanel.open({
+                book: state.detail, chapters,
+                initialIndices: chapters.map((_, i) => i),
+                onConfirm: chosen => enqueueOffline(chosen, '选集'),
+            })
+        } else {
+            enqueueOffline(chapters, '前 20 集')
+        }
     }
     async function cacheOfflineChapter(idx) {
         const c = state.chapters[idx]
