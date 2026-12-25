@@ -9938,8 +9938,19 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             ctx = getTingContext(nasId, req)
           }
           const data = await searchAudiobooks(source, name, page, ctx)
+          // C1：只计算同书多版本/同源数量，列表不自动合并（明确放弃自动合并）
+          const norm = (s: string) => String(s || '').toLowerCase().replace(/[《》【】\[\]（）()\s·\-_|]+/g, '')
+          const versionCount = new Map<string, number>()
+          for (const b of (data.list || [])) {
+            const k = `${norm(b.title)}|${norm(b.author || '')}`
+            versionCount.set(k, (versionCount.get(k) || 0) + 1)
+          }
+          const enriched = (data.list || []).map((b) => ({
+            ...b,
+            versions: versionCount.get(`${norm(b.title)}|${norm(b.author || '')}`) || 1,
+          }))
           res.writeHead(200, { 'Content-Type': 'application/json' })
-          res.end(JSON.stringify({ ...data, source }))
+          res.end(JSON.stringify({ ...data, list: enriched, source }))
           audiobookStats.recordRequest('/search', Date.now() - t0, true, source, { empty: !data.list.length })
         } catch (err: any) {
           audiobookStats.recordRequest('/search', Date.now() - t0, false, source)

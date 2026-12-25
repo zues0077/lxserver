@@ -534,13 +534,34 @@ async function searchGateway(source: string, keyword: string, page: number): Pro
   const data = await gateway.gatewaySearch(plugin, keyword, page)
   // 来源标签直接用插件展示名（番茄听书/荔枝FM…），不带网关代号 zues-ting（用户视角无意义）
   const label = name || plugin
-  const list: Audiobook[] = (data.books || []).map((b: any) => ({
-    ...normalizeAudiobook({
-      id: b.id, title: b.title, author: b.author || b.narrator, cover: gateway.normalizeCoverUrl(b.cover),
-      chaptersCount: b.chaptersCount, description: b.description,
-    }, 'gateway'),
-    sourceLabel: label,
-  }))
+  // B6：legado 搜索常无封面、chaptersCount=0；若 bookId 指向喜马拉雅专辑，
+  // 仅从同批 ximalaya 结果借 cover/chaptersCount（零额外上游、不臆测、不改权限与取链）
+  const xmMatches = new Map<string, any>()
+  if (plugin === 'legado') {
+    for (const b of (data.books || [])) {
+      const m = /\/track\/(\d+)\//.exec(String(b.id || ''))
+      if (m) xmMatches.set(m[1], b)
+    }
+  }
+  const list: Audiobook[] = (data.books || []).map((b: any) => {
+    let cover = gateway.normalizeCoverUrl(b.cover)
+    let chaptersCount = b.chaptersCount
+    if (plugin === 'legado' && (!cover || !Number(chaptersCount))) {
+      const m = /\/track\/(\d+)\//.exec(String(b.id || ''))
+      const xm = m && xmMatches.get(m[1])
+      if (xm) {
+        if (!cover) cover = gateway.normalizeCoverUrl(xm.cover)
+        if (!Number(chaptersCount)) chaptersCount = xm.chaptersCount
+      }
+    }
+    return {
+      ...normalizeAudiobook({
+        id: b.id, title: b.title, author: b.author || b.narrator, cover,
+        chaptersCount, description: b.description,
+      }, 'gateway'),
+      sourceLabel: label,
+    }
+  })
   for (const b of list) saveGwBookMeta(b, plugin)
   if (gwBookCache.size > 500) {
     for (const k of gwBookCache.keys()) { if (gwBookCache.size <= 300) break; gwBookCache.delete(k) }

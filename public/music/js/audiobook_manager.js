@@ -188,9 +188,13 @@
 
     let recommendLoaded = false
     const REC_CACHE_KEY = 'ab_recommend_all'
-    // 分类推荐缓存 key：与「热门」分开，避免切分类命中旧书墙（B 方案：Ting Reader 不走分类）
-    const recCacheKey = (category) => category
-        ? `ab_recommend_cat_${category}` : REC_CACHE_KEY
+    // C5：缓存 key 含当前音源/NAS，避免切源或切 NAS 后命中旧书墙
+    const recCacheKey = (category, nasId) => {
+        const src = state.source || 'all'
+        const nas = src === 'tingreader' ? (nasId || state.nasId || '') : ''
+        const base = category ? `ab_recommend_cat_${category}` : REC_CACHE_KEY
+        return `${base}_${src}${nas ? '_' + nas : ''}`
+    }
     // 与后端 recommendCache / seriesCache 的 TTL 对齐（30 分钟）：书墙数据本就不常变，
     // 5 分钟太短会让「进有声书」频繁退化成等一轮上游（bili 那条尤其慢，实测 1~6s）。
     const REC_CACHE_TTL = 30 * 60 * 1000
@@ -213,8 +217,16 @@
     /** 把四组推荐渲染成「网络 / 我的书库」两区书墙，返回 {flat, html}；flat 供 openDetail 按索引取书 */
     function renderAllGroups(groups, seriesData) {
         groups = groups || {}
+        // C10：展示层按标题+来源去重（保留首个来源标签），不改上游
+        const seenBooks = new Set()
+        const dedupeBooks = (arr) => (arr || []).filter((b) => {
+            const k = `${String(b.title || '').trim().toLowerCase()}|${b.sourceLabel || b.source || ''}`
+            if (seenBooks.has(k)) return false
+            seenBooks.add(k)
+            return true
+        })
         const interleave = (srcArr) => {
-            const queues = srcArr.map((s) => (groups[s] || []).slice())
+            const queues = srcArr.map((s) => dedupeBooks(groups[s]))
             const out = []
             let remaining = queues.reduce((n, q) => n + q.length, 0)
             while (remaining > 0) {
@@ -431,10 +443,18 @@
         const empty = $('ab-empty')
         const flat = []
         let html = ''
+        // C10：分类书单跨 shelf 展示层去重（按 id + 标题/来源），保留首个来源标签
+        const seen = new Set()
         for (const s of (shelves || [])) {
-            if (!(s.books || []).length) continue
-            html += `<div class="col-span-full flex items-center gap-2 mt-3 mb-1"><span class="text-sm font-semibold t-text-main">${esc(s.title)}</span><span class="text-xs t-text-muted">${s.books.length} 本</span></div>`
-            for (const b of s.books) { html += bookCard(b, flat.length); flat.push(b) }
+            const books = (s.books || []).filter((b) => {
+                const k = `${b.id}|${String(b.title || '').trim().toLowerCase()}|${b.sourceLabel || b.source || ''}`
+                if (seen.has(k)) return false
+                seen.add(k)
+                return true
+            })
+            if (!books.length) continue
+            html += `<div class="col-span-full flex items-center gap-2 mt-3 mb-1"><span class="text-sm font-semibold t-text-main">${esc(s.title)}</span><span class="text-xs t-text-muted">${books.length} 本</span></div>`
+            for (const b of books) { html += bookCard(b, flat.length); flat.push(b) }
         }
         state.books = flat
         state.bookAllPage = 1
@@ -772,10 +792,15 @@
         const labelHtml = label
             ? `<span class="absolute top-1 left-1 bg-emerald-600/85 text-white text-[10px] px-1.5 py-0.5 rounded max-w-[70%] truncate">${esc(label)}</span>`
             : ''
+        // C1：只做「同书多版本/同源」角标，不自动合并搜索结果
+        const versionHtml = book.versions && book.versions > 1
+            ? `<span class="absolute top-1 right-1 bg-sky-600/85 text-white text-[10px] px-1.5 py-0.5 rounded" title="存在多个版本/同源书">多版本</span>`
+            : ''
         return `
             <div class="cursor-pointer group" onclick="window.AudiobookManager.openDetail(${index})">
                 <div class="relative">${cover}
                     ${labelHtml}
+                    ${versionHtml}
                     ${book.chaptersCount ? `<span class="absolute bottom-1 right-1 bg-black/60 text-white text-[10px] px-1.5 py-0.5 rounded">${book.chaptersCount}集</span>` : ''}
                 </div>
                 <p class="mt-1.5 text-xs md:text-sm font-medium line-clamp-2 group-hover:text-emerald-500">${esc(book.title)}</p>
@@ -802,8 +827,12 @@
         }
         const listEl = $('ab-chapter-list')
         if (listEl) listEl.innerHTML = '<div class="p-8 text-center t-text-muted">加载章节中…</div>'
+        const slowTimer = setTimeout(() => {
+            if (listEl) listEl.innerHTML = '<div class="p-8 text-center t-text-muted"><i class="fas fa-spinner fa-spin mr-2"></i>目录较长，正在拉取，最长约 180s…</div>'
+        }, 3000)
         try {
             const data = await api(`/detail?source=${encodeURIComponent(book.source)}&id=${encodeURIComponent(book.id)}&page=1${nasParam()}`)
+            clearTimeout(slowTimer)
             state.detail = data.book || book
             state.chapters = data.chapters || []
             state.chapterOrder = 'asc'
@@ -816,7 +845,7 @@
             const payNote = $('ab-detail-paynote')
             if (payNote) {
                 payNote.classList.toggle('hidden', !hasPay)
-                if (hasPay) payNote.textContent = `本源部分章节需 ${payLabelOf(state.chapters[0]?.source || book.source)}，点击锁定章节可前往账号页绑定`
+                if (hasPay) payNote.textContent = `本源部分章节需 ${payLabelOf(state.chapters[0]?.source || book.source)}，点击锁定章节可前往账号页绑定；平台看广告权益需在各平台 App 内领取，不支持代领有声书会员`
             }
             $('ab-detail-count').textContent = `共 ${data.total || state.chapters.length} 集`
             await loadProgress()
@@ -905,6 +934,20 @@
         return payLabelOf(src, c && c.payLabel)
     }
 
+    /** B11 尾巴：3 分钟低频刷新能力位（只读布尔，不打上游），确保重登/失效后提示更新 */
+    let lastCapsAt = 0
+    async function refreshCapabilitiesThrottled(force) {
+        if (!force && Date.now() - lastCapsAt < 3 * 60 * 1000) return
+        lastCapsAt = Date.now()
+        try {
+            const data = await api('/sources')
+            if (data && data.capabilities) {
+                state.sourceCaps = data.capabilities
+                renderSources && renderSources()
+            }
+        } catch (_) {}
+    }
+
     /** 会员受限提示：先判账号失效（需重登），再判会员/权益不足；不承诺会员覆盖单购专辑 */
     function payNotice(c) {
         const cap = state.sourceCaps && (state.sourceCaps[c.source] || state.sourceCaps[state.detail?.source] || state.sourceCaps[state.source])
@@ -915,7 +958,9 @@
             : bound
                 ? `该章节需「${payLabelOfChapter(c)}」或单独购买，当前账号权益可能不含本专辑`
                 : `该章节需「${payLabelOfChapter(c)}」，可在平台账号页绑定会员账号后播放`
-        toast('warning', msg)
+        toast('warning', msg + '；平台看广告权益需在各平台 App 内领取，不支持代领有声书会员')
+        // B11 尾巴：低频节流刷新能力位，避免重登/失效后一直用旧状态
+        refreshCapabilitiesThrottled()
         const btn = $('ab-account-locked')
         if (btn) {
             btn.classList.remove('hidden')
@@ -1138,8 +1183,12 @@
         if (cover) cover.style.display = 'none'
         const listEl = $('ab-chapter-list')
         if (listEl) listEl.innerHTML = '<div class="p-8 text-center t-text-muted">加载章节中…</div>'
+        const slowTimer = setTimeout(() => {
+            if (listEl) listEl.innerHTML = '<div class="p-8 text-center t-text-muted"><i class="fas fa-spinner fa-spin mr-2"></i>目录较长，正在拉取，最长约 180s…</div>'
+        }, 3000)
         try {
             const data = await api(`/detail?source=${encodeURIComponent(book.source)}&id=${encodeURIComponent(book.id)}&page=1${nasParam()}`)
+            clearTimeout(slowTimer)
             state.detail = data.book || book
             state.chapters = data.chapters || []
             state.chapterOrder = 'asc'
@@ -1160,7 +1209,7 @@
             const payNote = $('ab-detail-paynote')
             if (payNote) {
                 payNote.classList.toggle('hidden', !hasPay)
-                if (hasPay) payNote.textContent = `本源部分章节需 ${payLabelOf(state.chapters[0]?.source || book.source)}，点击锁定章节可前往账号页绑定`
+                if (hasPay) payNote.textContent = `本源部分章节需 ${payLabelOf(state.chapters[0]?.source || book.source)}，点击锁定章节可前往账号页绑定；平台看广告权益需在各平台 App 内领取，不支持代领有声书会员`
             }
             const offlineBtn = $('ab-offline-cache')
             if (offlineBtn) offlineBtn.classList.toggle('hidden', !offlineAllowed(book.source) || OFFLINE_SINGLE_ONLY.has(book.source))

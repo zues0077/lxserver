@@ -11,6 +11,7 @@ import http from 'node:http'
 import https from 'node:https'
 import { getPlainConfig } from '../gatewayConfigStore'
 import { validateSearchBody, validateChaptersBody, validateAudioBody } from './gatewayContract'
+import * as abThrottle from './throttle'
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36'
 
@@ -81,13 +82,22 @@ let gwSourcesCache: { at: number; list: GatewaySource[] } | null = null
 export function invalidateGatewayCache(): void { gwSourcesCache = null }
 export async function gatewaySources(): Promise<GatewaySource[]> {
   if (gwSourcesCache && Date.now() - gwSourcesCache.at < 5 * 60 * 1000) return gwSourcesCache.list
-  const r = await gwRequest('/sources', 8000)
-  if (r.status !== 200 || !r.body) throw new Error('网关音源列表失败: HTTP ' + r.status + ' ' + (r.body?.error || ''))
-  const list: GatewaySource[] = (r.body.sources || [])
-    .filter((s: any) => s && s.id)
-    .map((s: any) => ({ id: String(s.id), name: String(s.name || s.id) }))
-  gwSourcesCache = { at: Date.now(), list }
-  return list
+  // C13 尾巴：网关抖动时 45s 短负缓存，避免整页并发重试白打上游
+  const neg = abThrottle.checkNegative('gw-sources', 'gateway')
+  if (neg.blocked) throw new Error(`网关音源列表暂不可用（${Math.ceil(neg.retryAfterMs / 1000)}s 后重试）`)
+  try {
+    const r = await gwRequest('/sources', 8000)
+    if (r.status !== 200 || !r.body) throw new Error('网关音源列表失败: HTTP ' + r.status + ' ' + (r.body?.error || ''))
+    const list: GatewaySource[] = (r.body.sources || [])
+      .filter((s: any) => s && s.id)
+      .map((s: any) => ({ id: String(s.id), name: String(s.name || s.id) }))
+    gwSourcesCache = { at: Date.now(), list }
+    abThrottle.clearFailure('gw-sources', 'gateway')
+    return list
+  } catch (e) {
+    abThrottle.recordFailure('gw-sources', 'gateway', '', String((e as any)?.message || e))
+    throw e
+  }
 }
 
 export async function gatewaySearch(source: string, keyword: string, page = 1) {
