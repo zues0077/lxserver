@@ -13,6 +13,17 @@ import { buildStreamHeaders } from '../utils/streamHeaders'
 import { extFromUrl } from '../musicAccount/http'
 import * as offlineIndex from './offlineIndex'
 
+/** 网关同源代理返回 /api/music/... 相对地址；离线下载器需解析成同源绝对 URL 才能 get */
+function resolveAbsoluteUrl(rawUrl: string, baseHost = '127.0.0.1'): string {
+  const url = String(rawUrl || '')
+  if (/^https?:\/\//i.test(url)) return url
+  if (url.startsWith('/')) {
+    const port = Number(process.env.PORT) || 9527
+    return `http://${baseHost}:${port}${url}`
+  }
+  return url
+}
+
 const MAX_REDIRECTS = 10
 const REQUEST_TIMEOUT = 30000
 
@@ -31,7 +42,7 @@ export async function saveChapter(opts: SaveChapterOptions): Promise<{ filename:
   const target = offlineIndex.chapterFilePath(username, meta, extFromUrl(url) || '.m4a')
   fs.mkdirSync(path.dirname(target), { recursive: true })
   const tmp = `${target}.part`
-  const originUrl = url
+  const originUrl = resolveAbsoluteUrl(url)
 
   return await new Promise<{ filename: string; sizeBytes: number }>((resolve, reject) => {
     let req: http.ClientRequest | null = null
@@ -122,6 +133,6 @@ export async function saveChapter(opts: SaveChapterOptions): Promise<{ filename:
       req.end()
     }
 
-    downloadFrom(url)
+    downloadFrom(originUrl)
   }).finally(() => {})
 }

@@ -1085,7 +1085,7 @@
     // ---------------- 服务端离线缓存（仅 B站小批量，独立 audiobook/ 目录）----------------
     const OFFLINE_SUPPORTED = new Set(['bili', 'kw', 'mg'])
     const OFFLINE_SINGLE_ONLY = new Set(['wy', 'qq'])
-    const GW_OFFLINE_ALLOWED = new Set(['fanqie', 'qtfm', 'bookan'])
+    const GW_OFFLINE_ALLOWED = new Set(['fanqie', 'qtfm', 'bookan', 'lizhi'])
     function offlineAllowed(src) {
         return OFFLINE_SUPPORTED.has(src) || OFFLINE_SINGLE_ONLY.has(src) ||
             (String(src || '').startsWith('gateway:') && GW_OFFLINE_ALLOWED.has(String(src).slice(8)))
@@ -1109,7 +1109,7 @@
     async function enqueueOffline(chapters, label) {
         const src = state.detail && state.detail.source
         if (!state.detail || !offlineAllowed(src)) {
-            toast('info', '当前来源暂未开放离线缓存（目前支持 B站 / 酷我 / 咪咕 / 番茄 / 蜻蜓 / 博看；网易云 / QQ 仅单集手动）')
+            toast('info', '当前来源暂未开放离线缓存（目前支持 B站 / 酷我 / 咪咕 / 番茄 / 蜻蜓 / 博看 / 荔枝；网易云 / QQ 仅单集手动）')
             return
         }
         if (OFFLINE_SINGLE_ONLY.has(src) && chapters.length > 1) {
@@ -1145,7 +1145,7 @@
     function openOfflineCache() {
         const src = state.detail && state.detail.source
         if (!state.detail || !offlineAllowed(src)) {
-            toast('info', '当前来源暂未开放离线缓存（目前支持 B站 / 酷我 / 咪咕 / 番茄 / 蜻蜓 / 博看；网易云 / QQ 仅单集手动）')
+            toast('info', '当前来源暂未开放离线缓存（目前支持 B站 / 酷我 / 咪咕 / 番茄 / 蜻蜓 / 博看 / 荔枝；网易云 / QQ 仅单集手动）')
             return
         }
         if (OFFLINE_SINGLE_ONLY.has(src)) {

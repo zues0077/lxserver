@@ -67,7 +67,7 @@ export const AUDIOBOOK_CACHE_POLICY: Record<string, AudiobookCachePolicy> = {
 }
 
 /** 网关插件白名单：仅通过权限/试听归一实测的插件才开放小批量；ximalaya/legado 等有试听冒充免费实证的禁止 */
-export const GATEWAY_OFFLINE_WHITELIST = new Set(['fanqie', 'qtfm', 'bookan'])
+export const GATEWAY_OFFLINE_WHITELIST = new Set(['fanqie', 'qtfm', 'bookan', 'lizhi'])
 export function gatewayPluginOf(source: string): string {
   const s = String(source || '')
   return s.startsWith('gateway:') ? s.slice(8) : ''

@@ -48,7 +48,7 @@ describe('有声书离线缓存索引与策略', () => {
     assert.equal(cachePolicyOf('gateway:fanqie').maxChaptersPerEnqueue, 10)
     assert.equal(cachePolicyOf('gateway:qtfm').enabled, true)
     assert.equal(cachePolicyOf('gateway:bookan').enabled, true)
-    assert.equal(cachePolicyOf('gateway:lizhi').enabled, false)
+    assert.equal(cachePolicyOf('gateway:lizhi').enabled, true)
     assert.equal(cachePolicyOf('gateway:ximalaya').enabled, false)
     assert.equal(isOfflineEligible({ permission: 'free' }), true)
     assert.equal(isOfflineEligible({ permission: 'vip' }), false)
