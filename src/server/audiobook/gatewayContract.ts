@@ -1,0 +1,94 @@
+/**
+ * zues-ting 网关契约校验（对照 Timbre SourceContract，向后兼容优先）。
+ *
+ * 原则（沿用 sourceContract.ts）：最小必检字段显式报错，别名兼容旧协议，
+ * headers 白名单清洗 + CRLF 防护；不把凭据透传给浏览器或落盘。
+ */
+export interface ContractIssue { code: string; detail: string }
+
+const HEADER_NAME_RE = /^[A-Za-z0-9-]{1,64}$/
+const ALLOWED_HEADERS = new Set([
+  'user-agent', 'referer', 'origin', 'accept', 'accept-language', 'range',
+  'cookie', 'authorization',
+])
+const FORBIDDEN_HEADERS = new Set([
+  'host', 'connection', 'content-length', 'transfer-encoding', 'proxy-authorization',
+  'proxy-connection', 'te', 'trailer', 'upgrade', 'expect', 'x-forwarded-for',
+  'x-forwarded-host', 'x-forwarded-proto',
+])
+
+export function sanitizeAudioHeaders(raw: any): Record<string, string> {
+  const out: Record<string, string> = {}
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out
+  let count = 0
+  let total = 0
+  for (const [k, v] of Object.entries(raw)) {
+    const name = String(k || '').trim()
+    const value = String(v ?? '').trim()
+    if (count >= 32 || total >= 8192) break
+    if (!HEADER_NAME_RE.test(name)) continue
+    const lower = name.toLowerCase()
+    if (FORBIDDEN_HEADERS.has(lower)) continue
+    if (lower.startsWith('x-') && !ALLOWED_HEADERS.has(lower) && !/^x-[a-z0-9-]{1,48}$/.test(lower)) continue
+    if (!ALLOWED_HEADERS.has(lower) && !lower.startsWith('x-')) continue
+    if (!value || value.length > 4096 || /[\r\n\0]/.test(value)) continue
+    if (lower === 'referer' && !/^https?:\/\//i.test(value)) continue
+    out[name] = value
+    count++
+    total += name.length + value.length
+  }
+  return out
+}
+
+export function validateSearchBody(body: any): { items: any[]; issues: ContractIssue[] } {
+  const issues: ContractIssue[] = []
+  if (!body || typeof body !== 'object') throw new Error('网关搜索返回的不是对象')
+  const arr = Array.isArray(body.books) ? body.books : Array.isArray(body.items) ? body.items : null
+  if (!arr) throw new Error('网关搜索缺少 books/items 数组')
+  const items: any[] = []
+  for (let i = 0; i < arr.length; i++) {
+    const it = arr[i]
+    if (!it || typeof it !== 'object') { issues.push({ code: 'SEARCH_ITEM_NOT_OBJECT', detail: `books[${i}] 不是对象` }); continue }
+    const id = it.id ?? it.bookId
+    const title = it.title ?? it.bookTitle
+    if (!id || typeof id !== 'string' && typeof id !== 'number') { issues.push({ code: 'SEARCH_MISSING_ID', detail: `books[${i}] 缺少 id` }); continue }
+    if (!title || typeof title !== 'string') { issues.push({ code: 'SEARCH_MISSING_TITLE', detail: `books[${i}] 缺少 title/bookTitle` }); continue }
+    if (/[\\/\r\n\0]/.test(String(id))) { issues.push({ code: 'SEARCH_BAD_ID', detail: `books[${i}] id 含非法字符` }); continue }
+    items.push(it)
+  }
+  return { items, issues }
+}
+
+export function validateChaptersBody(body: any): { chapters: any[]; nextCursor: string | null; issues: ContractIssue[] } {
+  const issues: ContractIssue[] = []
+  if (!body || typeof body !== 'object') throw new Error('网关章节返回的不是对象')
+  const arr = Array.isArray(body.chapters) ? body.chapters : Array.isArray(body.items) ? body.items : null
+  if (!arr) throw new Error('网关章节缺少 chapters/items 数组')
+  const nextCursor = typeof body.nextCursor === 'string' && body.nextCursor.trim() ? body.nextCursor : null
+  const chapters: any[] = []
+  for (let i = 0; i < arr.length; i++) {
+    const c = arr[i]
+    if (!c || typeof c !== 'object') { issues.push({ code: 'CHAPTER_NOT_OBJECT', detail: `chapters[${i}] 不是对象` }); continue }
+    const id = c.id ?? c.chapter_id ?? c.trackId
+    const title = c.title ?? c.name
+    if (!id || !title) { issues.push({ code: 'CHAPTER_MISSING_FIELD', detail: `chapters[${i}] 缺少 id/title` }); continue }
+    const dur = Number(c.duration ?? c.durationSec ?? c.interval ?? c.audioDuration ?? c.times ?? 0)
+    if (Number.isFinite(dur) && dur < 0) issues.push({ code: 'CHAPTER_NEGATIVE_DURATION', detail: `chapters[${i}] 时长为负` })
+    chapters.push(c)
+  }
+  return { chapters, nextCursor, issues }
+}
+
+export function validateAudioBody(body: any): { url: string; headers: Record<string, string>; issues: ContractIssue[] } {
+  const issues: ContractIssue[] = []
+  if (!body || typeof body !== 'object') throw new Error('网关取链返回的不是对象')
+  const raw = String(body.url || body.audio_url || body.playUrl || '')
+  if (!raw) throw new Error('网关取链未返回音频 URL')
+  if (!/^https?:\/\//i.test(raw) && !/^\/audio\/(stream|proxy)(\?|$)/.test(raw)) {
+    throw new Error('网关取链 URL 协议或路径不合法')
+  }
+  if (body.headers !== undefined && (!body.headers || typeof body.headers !== 'object' || Array.isArray(body.headers))) {
+    issues.push({ code: 'AUDIO_BAD_HEADERS', detail: 'audio.headers 必须为对象，已忽略' })
+  }
+  return { url: raw, headers: sanitizeAudioHeaders(body.headers), issues }
+}

@@ -10,6 +10,7 @@
 import http from 'node:http'
 import https from 'node:https'
 import { getPlainConfig } from '../gatewayConfigStore'
+import { validateSearchBody, validateChaptersBody, validateAudioBody } from './gatewayContract'
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36'
 
@@ -90,9 +91,11 @@ export async function gatewaySources(): Promise<GatewaySource[]> {
 }
 
 export async function gatewaySearch(source: string, keyword: string, page = 1) {
-  const q = `/search?source=${encodeURIComponent(source)}&q=${encodeURIComponent(keyword)}&page=${page}`
+  const q = `/search?source=${encodeURIComponent(source)}&q=${encodeURIComponent(keyword)}&page=${Math.max(1, Number(page) || 1)}`
   const r = await gwRequest(q, 20000)
   if (r.status !== 200 || !r.body) throw new Error('网关搜索失败: HTTP ' + r.status + ' ' + (r.body?.error || ''))
+  const { issues } = validateSearchBody(r.body)
+  for (const issue of issues) console.warn(`[网关契约] ${issue.code}: ${issue.detail}`)
   return r.body
 }
 
@@ -101,6 +104,8 @@ export async function gatewayChapters(bookId: string, timeoutMs = 120000) {
   // 网关要逐页向上游拉目录（实测 320 集约 30 页、每页间隔 220ms），12s 默认超时会超时
   const r = await gwRequest(q, timeoutMs)
   if (r.status !== 200 || !r.body) throw new Error('网关章节失败: HTTP ' + r.status + ' ' + (r.body?.error || ''))
+  const { issues } = validateChaptersBody(r.body)
+  for (const issue of issues) console.warn(`[网关契约] ${issue.code}: ${issue.detail}`)
   return r.body
 }
 
@@ -108,10 +113,12 @@ export async function gatewayChapters(bookId: string, timeoutMs = 120000) {
 export async function gatewayAudio(chapterId: string): Promise<{ url: string; headers?: any }> {
   const q = `/audio?chapter_id=${encodeURIComponent(chapterId)}`
   const r = await gwRequest(q, 20000)
-  if (r.status !== 200 || !r.body?.url) throw new Error('网关取链失败: HTTP ' + r.status + ' ' + (r.body?.error || ''))
+  if (r.status !== 200 || !r.body) throw new Error('网关取链失败: HTTP ' + r.status + ' ' + (r.body?.error || ''))
+  const { url, headers, issues } = validateAudioBody(r.body)
+  for (const issue of issues) console.warn(`[网关契约] ${issue.code}: ${issue.detail}`)
   // 网关本地流（/audio/stream?...，如番茄解密缓存）或上游 UA 代理（/audio/proxy?...，如荔枝 CDN 只认 okhttp UA）：
   // 浏览器访问不到网关 / 不能带自定义 UA，统一包装成 lxserver 同源代理地址
-  return { url: normalizeAudioUrl(String(r.body.proxyUrl || r.body.url)), headers: r.body.headers }
+  return { url: normalizeAudioUrl(String(r.body.proxyUrl || url)), headers }
 }
 
 /**
@@ -119,6 +126,7 @@ export async function gatewayAudio(chapterId: string): Promise<{ url: string; he
  * - http(s):// 直链：原样返回
  * - /audio/stream?...（网关本地解密缓存流）：包装成 lxserver 代理端点，保留签名参数
  * - /audio/proxy?...（网关带插件 headers 回源的上游代理）：包装成 lxserver 代理端点
+ * 其它未知协议/路径显式拒绝，防开放代理/SSRF。
  */
 export function normalizeAudioUrl(rawUrl: string): string {
   const url = String(rawUrl || '')
@@ -126,7 +134,7 @@ export function normalizeAudioUrl(rawUrl: string): string {
   if (/^https?:\/\//i.test(url) || url.startsWith('/api/music/')) return url
   if (url.startsWith('/audio/stream')) return `/api/music/audiobook/gateway/local-audio?u=${encodeURIComponent(url)}`
   if (url.startsWith('/audio/proxy')) return `/api/music/audiobook/gateway/proxy-audio?u=${encodeURIComponent(url)}`
-  return url
+  throw new Error('网关返回了不允许的音频地址')
 }
 
 // 封面域名白名单（与网关 src/cover.js 一致）：番茄 HEIC 封面 Chrome 不解码、部分图床有防盗链，

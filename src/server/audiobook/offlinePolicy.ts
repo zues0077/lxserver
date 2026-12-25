@@ -1,0 +1,44 @@
+/**
+ * 按源有声书离线缓存策略表（阶段 1 默认仅 B站小批量实测开启）。
+ * 差异收敛在此：取链器、并发/间隔、权限判据、批量上限；不写死在下载队列。
+ */
+export interface AudiobookCachePolicy {
+  enabled: boolean
+  /** 取链方式：bili 直调 getAudioUrl，避免 9 源换源探测与跨书污染 */
+  resolverKind: 'bili' | 'disabled'
+  minGapMs: number
+  /** 单用户同书单次入队上限 */
+  maxChaptersPerEnqueue: number
+  /** 风控连续失败阈值与冷却 */
+  riskFailThreshold: number
+  cooldownMs: number
+}
+
+export const AUDIOBOOK_CACHE_POLICY: Record<string, AudiobookCachePolicy> = {
+  bili: {
+    enabled: true,
+    resolverKind: 'bili',
+    minGapMs: 1800,
+    maxChaptersPerEnqueue: 20,
+    riskFailThreshold: 2,
+    cooldownMs: 5 * 60 * 1000,
+  },
+  kw: { enabled: false, resolverKind: 'disabled', minGapMs: 0, maxChaptersPerEnqueue: 0, riskFailThreshold: 0, cooldownMs: 0 },
+  mg: { enabled: false, resolverKind: 'disabled', minGapMs: 0, maxChaptersPerEnqueue: 0, riskFailThreshold: 0, cooldownMs: 0 },
+  wy: { enabled: false, resolverKind: 'disabled', minGapMs: 0, maxChaptersPerEnqueue: 0, riskFailThreshold: 0, cooldownMs: 0 },
+  qq: { enabled: false, resolverKind: 'disabled', minGapMs: 0, maxChaptersPerEnqueue: 0, riskFailThreshold: 0, cooldownMs: 0 },
+  tx: { enabled: false, resolverKind: 'disabled', minGapMs: 0, maxChaptersPerEnqueue: 0, riskFailThreshold: 0, cooldownMs: 0 },
+  tingreader: { enabled: false, resolverKind: 'disabled', minGapMs: 0, maxChaptersPerEnqueue: 0, riskFailThreshold: 0, cooldownMs: 0 },
+}
+
+export function cachePolicyOf(source: string): AudiobookCachePolicy {
+  return AUDIOBOOK_CACHE_POLICY[String(source || '')] || { enabled: false, resolverKind: 'disabled', minGapMs: 0, maxChaptersPerEnqueue: 0, riskFailThreshold: 0, cooldownMs: 0 }
+}
+
+/** 章节是否允许离线缓存：只收免费整集，拒 VIP/单购/试听/不可用 */
+export function isOfflineEligible(chapter: any): boolean {
+  if (!chapter || chapter.needPay === true || chapter._abNeedPay === true || chapter._abIsPreview === true) return false
+  if (chapter.permission && chapter.permission !== 'free') return false
+  if (chapter._abSampleDuration || chapter.sampleDuration) return false
+  return true
+}

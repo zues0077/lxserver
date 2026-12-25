@@ -38,6 +38,9 @@ import * as tingAdapter from './audiobook/tingreader'
 import * as gwAdapter from './audiobook/gateway'
 import { miguAudiobookUrl } from './audiobook/migu'
 import { getAudiobookCatalog, getAudiobookShelf } from './audiobook/catalog'
+import * as audiobookOfflineIndex from './audiobook/offlineIndex'
+import { cachePolicyOf, isOfflineEligible } from './audiobook/offlinePolicy'
+import * as biliExtra from './extraSources/bilibili'
 import * as audiobookPreviewProbe from './audiobookPreviewProbe'
 import { createMsg2call } from 'message2call'
 import { ElFinderConnector, getSystemRoot } from './elfinderConnector'
@@ -9919,6 +9922,125 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         return
       }
 
+      // ---------- 有声书服务端离线缓存（独立 audiobook/ 目录，不写歌曲缓存索引）----------
+      if (pathname.startsWith('/api/music/audiobook/offline/')) {
+        const username = verifyUserAuth(req) || getCacheRequestUsername(req)
+        if (!username) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        const sub = pathname.slice('/api/music/audiobook/offline/'.length)
+        if (sub === 'enqueue' && req.method === 'POST') {
+          void readBody(req).then(body => {
+            try {
+              const p = JSON.parse(body)
+              const source = String(p.source || 'bili')
+              const policy = cachePolicyOf(source)
+              if (!policy.enabled) throw new Error(`该源暂未开放有声书离线缓存: ${source}`)
+              const bookId = String(p.bookId || '')
+              if (source === 'bili' && !/^bili-mp\|BV[0-9A-Za-z]{8,}$/.test(bookId)) throw new Error('B站有声书 bookId 不合法')
+              const chapters: any[] = Array.isArray(p.chapters) ? p.chapters.slice(0, policy.maxChaptersPerEnqueue) : []
+              if (!chapters.length) throw new Error('没有可缓存的章节')
+              const bookTitle = String(p.bookTitle || bookId).slice(0, 120)
+              const author = String(p.author || '').slice(0, 120)
+              const cover = String(p.cover || '').slice(0, 500)
+              const queued = []
+              const skipped = []
+              for (let i = 0; i < chapters.length; i++) {
+                const c = chapters[i]
+                const chapterId = String(c.id || c.chapterId || '')
+                if (!chapterId || !isOfflineEligible(c)) { skipped.push({ chapterId, reason: '付费或试听章节不可离线缓存' }); continue }
+                const meta = {
+                  source, bookId, bookTitle, author, cover, chapterId,
+                  chapterTitle: String(c.title || `第${i + 1}集`).slice(0, 200),
+                  order: Number(c.order) > 0 ? Number(c.order) : i + 1,
+                  durationSec: Number(c.durationSec || 0) || 0,
+                }
+                if (audiobookOfflineIndex.hasChapter(username, meta)) { skipped.push({ chapterId, reason: '已缓存' }); continue }
+                const songInfo = c.songInfo && typeof c.songInfo === 'object' ? c.songInfo : {
+                  source, id: chapterId, name: meta.chapterTitle,
+                }
+                queued.push({
+                  songInfo: { ...songInfo, source, id: String(songInfo.id || songInfo.songmid || chapterId), _abOfflineChapter: true },
+                  quality: '128k',
+                  courseKind: 'audiobook' as const,
+                  source,
+                  groupKey: `${source}:${bookId}`,
+                  minGapMs: policy.minGapMs,
+                  offlineMeta: meta,
+                })
+              }
+              const result = queued.length ? serverDownloadQueue.enqueue(username, queued) : []
+              sendJson(req, res, 200, { success: true, queued: result, skipped, estimateBytes: audiobookOfflineIndex.estimateSpaceBytes(chapters.map(c => Number(c.durationSec || 0)), chapters.length) })
+            } catch (err: any) {
+              sendJson(req, res, 400, { success: false, error: err?.message || '离线缓存入队失败' })
+            }
+          })
+          return
+        }
+        if (sub === 'books' && req.method === 'GET') {
+          sendJson(req, res, 200, { success: true, books: audiobookOfflineIndex.getBooks(username) })
+          return
+        }
+        if (sub === 'chapters' && req.method === 'GET') {
+          const source = urlObj.searchParams.get('source') || 'bili'
+          const bookId = urlObj.searchParams.get('bookId') || ''
+          const chapters = audiobookOfflineIndex.getChapters(username, source, bookId)
+          const base = '/api/music/audiobook/offline/file'
+          sendJson(req, res, 200, {
+            success: true,
+            chapters: chapters.map(c => ({
+              ...c,
+              url: `${base}?username=${encodeURIComponent(username)}&source=${encodeURIComponent(c.source)}&bookId=${encodeURIComponent(c.bookId)}&chapterId=${encodeURIComponent(c.chapterId)}`,
+            })),
+          })
+          return
+        }
+        if (sub === 'book' && req.method === 'DELETE') {
+          const source = urlObj.searchParams.get('source') || 'bili'
+          const bookId = urlObj.searchParams.get('bookId') || ''
+          const bookTitle = urlObj.searchParams.get('bookTitle') || ''
+          const removed = audiobookOfflineIndex.removeBook(username, source, bookId, bookTitle)
+          sendJson(req, res, 200, { success: true, removed })
+          return
+        }
+        if (sub === 'file' && (req.method === 'GET' || req.method === 'HEAD')) {
+          const source = urlObj.searchParams.get('source') || ''
+          const bookId = urlObj.searchParams.get('bookId') || ''
+          const bookTitle = urlObj.searchParams.get('bookTitle') || ''
+          const chapterId = urlObj.searchParams.get('chapterId') || ''
+          const list = audiobookOfflineIndex.getChapters(username, source, bookId)
+          const hit = list.find(c => c.chapterId === chapterId)
+          if (!hit) { res.writeHead(404); res.end('Not found'); return }
+          const file = path.join(audiobookOfflineIndex.bookDirPath(username, source, bookId, hit.bookTitle || bookTitle), hit.filename)
+          if (!fs.existsSync(file)) { res.writeHead(404); res.end('Not found'); return }
+          const stat = fs.statSync(file)
+          const ext = path.extname(file).toLowerCase()
+          const mime = ext === '.m4a' ? 'audio/mp4' : ext === '.mp3' ? 'audio/mpeg' : ext === '.flac' ? 'audio/flac' : 'application/octet-stream'
+          const range = req.headers.range
+          if (range) {
+            const m = /^bytes=(\d*)-(\d*)$/.exec(String(range))
+            if (m) {
+              const start = m[1] ? parseInt(m[1], 10) : 0
+              const end = m[2] ? Math.min(parseInt(m[2], 10), stat.size - 1) : stat.size - 1
+              if (start <= end && start < stat.size) {
+                res.writeHead(206, { 'Content-Type': mime, 'Content-Range': `bytes ${start}-${end}/${stat.size}`, 'Accept-Ranges': 'bytes', 'Content-Length': end - start + 1 })
+                if (req.method === 'HEAD') { res.end(); return }
+                fs.createReadStream(file, { start, end }).pipe(res)
+                return
+              }
+            }
+          }
+          res.writeHead(200, { 'Content-Type': mime, 'Accept-Ranges': 'bytes', 'Content-Length': stat.size })
+          if (req.method === 'HEAD') { res.end(); return }
+          fs.createReadStream(file).pipe(res)
+          return
+        }
+        sendJson(req, res, 404, { error: '未知的有声书离线接口' })
+        return
+      }
+
       // [新增] 音乐解析进度 SSE 端点 (无需登录, 用 requestId 区分)
       if (pathname === '/api/music/progress' && req.method === 'GET') {
         const reqId = urlObj.searchParams.get('reqId')
@@ -11200,7 +11322,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                 const declaredSec = parseIntervalSeconds(songInfo.interval || songInfo._abDeclaredDuration || songInfo._gwDuration)
                 const estKbps = audioSize > 0 && declaredSec > 0 ? (audioSize * 8) / declaredSec / 1000 : 0
                 const urlPaySignal = /audiopay\/[^\s]*buy_key=|\/_preview_|\/trial|\/sample/i.test(decodeURIComponent(audioUrl))
-                const isPreview = songInfo._abIsPreview === true || sampleSec > 0 || urlPaySignal || (estKbps > 0 && estKbps < 64)
+                const isPreview = songInfo._abNeedPay === true || songInfo._abIsPreview === true || sampleSec > 0 || urlPaySignal || (estKbps > 0 && estKbps < 64)
                 result = {
                   url: audioUrl,
                   type: 'local',
@@ -16903,6 +17025,17 @@ export const startServer = async (port: number, ip: string) => {
   }
 
   serverDownloadQueue.initialize(async task => {
+    // 有声书离线章节：按源策略直调取链器，禁跨源换源/音质降级，避免把别书写入离线缓存
+    if (task.courseKind === 'audiobook' && task.offlineMeta) {
+      const policy = cachePolicyOf(task.source || '')
+      if (!policy.enabled) throw new Error(`该源暂未开放有声书离线缓存: ${task.source || ''}`)
+      if (policy.resolverKind === 'bili') {
+        const songInfo = task.songInfo || {}
+        const url = await biliExtra.getAudioUrl(songInfo, '128k', musicAccount.getCookie('bili') || '')
+        return { url: url.url, quality: '128k', songInfo, requestedSource: 'bili', downloadSource: 'bili' }
+      }
+      throw new Error(`未实现的离线取链策略: ${policy.resolverKind}`)
+    }
     const songInfo = normalizeSongInfo(task.songInfo)
     const apiUsername = task.username === '_open' ? 'open' : task.username
     const resolved = await resolveServerSong(songInfo, task.requestedQuality, apiUsername, true)

@@ -1,8 +1,14 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { createHash } from 'node:crypto'
 import * as fileCache from './fileCache'
+import { extFromUrl } from './musicAccount/http'
+import * as offlineIndex from './audiobook/offlineIndex'
+import * as offlineCache from './audiobook/offlineCache'
 
 export type ServerDownloadStatus = 'waiting' | 'downloading' | 'tagging' | 'paused' | 'finished' | 'exists' | 'error'
+
+export interface OfflineTaskMeta extends offlineIndex.OfflineChapterMeta {}
 
 export interface ServerDownloadTask {
   id: string
@@ -23,6 +29,14 @@ export interface ServerDownloadTask {
   embedLyric: boolean
   createdAt: number
   updatedAt: number
+  /** 有声书离线缓存扩展字段（可选，老任务完全兼容） */
+  courseKind?: 'audiobook'
+  source?: string
+  groupKey?: string
+  minGapMs?: number
+  offlineMeta?: OfflineTaskMeta
+  pausedByUser?: boolean
+  attempts?: number
 }
 
 interface QueueInput {
@@ -32,6 +46,11 @@ interface QueueInput {
   enableOnlyDownloadMode?: boolean
   cacheLyric?: boolean
   embedLyric?: boolean
+  courseKind?: 'audiobook'
+  source?: string
+  groupKey?: string
+  minGapMs?: number
+  offlineMeta?: OfflineTaskMeta
 }
 
 interface ResolveResult {
@@ -47,6 +66,9 @@ type DownloadResolver = (task: ServerDownloadTask) => Promise<ResolveResult>
 
 const DEFAULT_CONCURRENT = 3
 const MAX_CONCURRENT_PER_USER = 5
+/** 单次 POST 入队上限与每用户总任务数上限，避免整本/多本刷爆队列与上游 */
+const MAX_ENQUEUE_BATCH = 60
+const MAX_TASKS_PER_USER = 600
 const tasks = new Map<string, ServerDownloadTask>()
 const controllers = new Map<string, AbortController>()
 const concurrencyByUser = new Map<string, number>()
@@ -54,6 +76,9 @@ let resolver: DownloadResolver | null = null
 let initialized = false
 let processing = false
 let saveTimer: ReturnType<typeof setTimeout> | null = null
+/** 按 source 的全局取链节奏：记录上一次开始时间（非单用户），避免多用户击穿同源于风控 */
+const lastSourceStartAt = new Map<string, number>()
+const activeSourceKeys = new Set<string>()
 
 const taskMapKey = (username: string, id: string) => `${username}:${id}`
 const getRuntimeDir = () => {
@@ -116,8 +141,14 @@ const loadTasks = () => {
         concurrencyByUser.set(username, normalizeConcurrency(value))
       }
     }
+    const maxRestore = 30
+    let restored = 0
     for (const raw of savedTasks) {
       if (!raw || !raw.username || !raw.songInfo) continue
+      if (raw.pausedByUser === true || raw.status === 'paused') continue
+      if (raw.status === 'error' && restored >= maxRestore) continue
+      if (restored >= maxRestore) break
+      restored++
       const id = sanitizeId(raw.id)
       const savedStatus = validStatuses.has(raw.status) ? raw.status as ServerDownloadStatus : 'waiting'
       const status: ServerDownloadStatus = savedStatus === 'downloading' || savedStatus === 'tagging' ? 'waiting' : savedStatus
@@ -143,6 +174,13 @@ const loadTasks = () => {
         embedLyric: raw.embedLyric !== false,
         createdAt: Number(raw.createdAt || now),
         updatedAt: now,
+        courseKind: raw.courseKind === 'audiobook' ? 'audiobook' : undefined,
+        source: raw.source ? String(raw.source) : undefined,
+        groupKey: raw.groupKey ? String(raw.groupKey) : undefined,
+        minGapMs: Number(raw.minGapMs) > 0 ? Number(raw.minGapMs) : undefined,
+        offlineMeta: raw.offlineMeta && raw.offlineMeta.bookId && raw.offlineMeta.chapterId ? raw.offlineMeta : undefined,
+        pausedByUser: !!raw.pausedByUser,
+        attempts: Number(raw.attempts || 0),
       }
       tasks.set(taskMapKey(task.username, task.id), task)
     }
@@ -171,6 +209,12 @@ const getPublicTask = (task: ServerDownloadTask) => {
     errorMsg: String(live?.errorMsg || task.errorMsg || ''),
     createdAt: task.createdAt,
     updatedAt: Number(live?.updatedAt || task.updatedAt),
+    courseKind: task.courseKind,
+    source: task.source,
+    groupKey: task.groupKey,
+    offlineMeta: task.offlineMeta,
+    pausedByUser: task.pausedByUser,
+    attempts: task.attempts,
   }
 }
 
@@ -194,30 +238,58 @@ const runTask = async (task: ServerDownloadTask) => {
     if (!resolved?.url) throw new Error('无法解析下载地址')
     task.songInfo = resolved.songInfo || task.songInfo
     task.quality = resolved.quality || task.requestedQuality
-    task.activeSongKey = fileCache.normalizeSongId(task.songInfo) + '_' + task.quality
-    task.updatedAt = Date.now()
-    scheduleSave()
+    task.attempts = (task.attempts || 0) + 1
 
-    await fileCache.downloadAndCache(task.songInfo, resolved.url, task.quality, task.username, controller.signal,
-      task.enableOnlyDownloadMode, task.cacheLyric, task.embedLyric, {
-      requestedSource: resolved.requestedSource,
-      downloadSource: resolved.downloadSource,
-      sourceName: resolved.sourceName,
-      decryptKey: (resolved as any).key, // 汽水版权曲 CENC 流的解密密钥（仅汽水通道有）
-    })
+    if (task.courseKind === 'audiobook' && task.offlineMeta) {
+      // 有声书章节走独立离线目录，不碰 fileCache 三目录与歌曲防投毒守卫
+      await offlineCache.saveChapter({
+        username: task.username,
+        meta: task.offlineMeta,
+        url: resolved.url,
+        signal: controller.signal,
+        onProgress: ({ progress, total, received, speed }) => {
+          task.progress = Math.round(progress * 100)
+          task.total = total
+          task.received = received
+          task.speed = speed
+          task.updatedAt = Date.now()
+        },
+      })
+      if (controller.signal.aborted) return
+      offlineIndex.recordSuccess(task.username, task.offlineMeta,
+        offlineIndex.chapterFilePath(task.username, task.offlineMeta, extFromUrl(resolved.url)), task.received)
+      task.status = 'finished'
+      task.progress = 100
+      task.speed = 0
+      task.errorMsg = ''
+    } else {
+      task.activeSongKey = fileCache.normalizeSongId(task.songInfo) + '_' + task.quality
+      task.updatedAt = Date.now()
+      scheduleSave()
 
-    if (controller.signal.aborted) return
-    const progress = fileCache.cacheProgress.get(task.activeSongKey)
-    task.status = progress?.status === 'exists' ? 'exists' : 'finished'
-    task.progress = 100
-    task.total = Number(progress?.total || progress?.received || task.total || 0)
-    task.received = Number(progress?.received || task.total || 0)
-    task.speed = 0
-    task.errorMsg = ''
+      await fileCache.downloadAndCache(task.songInfo, resolved.url, task.quality, task.username, controller.signal,
+        task.enableOnlyDownloadMode, task.cacheLyric, task.embedLyric, {
+        requestedSource: resolved.requestedSource,
+        downloadSource: resolved.downloadSource,
+        sourceName: resolved.sourceName,
+        decryptKey: (resolved as any).key, // 汽水版权曲 CENC 流的解密密钥（仅汽水通道有）
+      })
+
+      if (controller.signal.aborted) return
+      const progress = fileCache.cacheProgress.get(task.activeSongKey)
+      task.status = progress?.status === 'exists' ? 'exists' : 'finished'
+      task.progress = 100
+      task.total = Number(progress?.total || progress?.received || task.total || 0)
+      task.received = Number(progress?.received || task.total || 0)
+      task.speed = 0
+      task.errorMsg = ''
+    }
   } catch (err: any) {
     if (controller.signal.aborted || err?.message === 'Aborted') {
       task.status = 'paused'
       task.errorMsg = '已暂停'
+      task.pausedByUser = true
+      task.updatedAt = Date.now()
     } else {
       task.status = 'error'
       task.errorMsg = err?.message || '下载失败'
@@ -225,11 +297,14 @@ const runTask = async (task: ServerDownloadTask) => {
     task.speed = 0
   } finally {
     controllers.delete(key)
+    if (task.source) activeSourceKeys.delete(task.source)
     task.updatedAt = Date.now()
     scheduleSave()
     void processQueue()
   }
 }
+
+const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms))
 
 const processQueue = async () => {
   if (processing || !resolver) return
@@ -246,6 +321,21 @@ const processQueue = async () => {
         task.status === 'waiting' && (activeByUser.get(task.username) || 0) < getConcurrency(task.username)
       ))
       if (!next) break
+      // 按源全局串行闸门（多用户也会共用同一 source 节奏，避免击穿风控）
+      if (next.source && next.courseKind === 'audiobook') {
+        if (activeSourceKeys.has(next.source)) {
+          await sleep(300)
+          continue
+        }
+        const gap = Number(next.minGapMs || 0)
+        const last = lastSourceStartAt.get(next.source) || 0
+        if (gap > 0 && Date.now() - last < gap) {
+          await sleep(Math.min(gap - (Date.now() - last), 1000))
+          continue
+        }
+        lastSourceStartAt.set(next.source, Date.now())
+        activeSourceKeys.add(next.source)
+      }
       void runTask(next)
     }
   } finally {
@@ -272,18 +362,27 @@ export const initialize = (downloadResolver: DownloadResolver) => {
 }
 
 export const enqueue = (username: string, inputs: QueueInput[]) => {
+  if (inputs.length > MAX_ENQUEUE_BATCH) {
+    throw new Error(`单次入队最多 ${MAX_ENQUEUE_BATCH} 个任务，请分批缓存`)
+  }
+  const userCount = Array.from(tasks.values()).filter(t => t.username === username).length
+  if (userCount + inputs.length > MAX_TASKS_PER_USER) {
+    throw new Error(`当前用户下载队列已达上限（${MAX_TASKS_PER_USER}），请先清理已完成任务`)
+  }
   const added: ServerDownloadTask[] = []
   for (const input of inputs) {
     if (!input?.songInfo) continue
-    const id = sanitizeId(input.id)
-    const key = taskMapKey(username, id)
     const quality = input.quality || '320k'
+    const rawSongKey = fileCache.normalizeSongId(input.songInfo) + '_' + quality
+    // 确定性 ID：避免含 ':' 的 id 触发 sanitizeId 随机兜底导致同一章重复入队
+    const id = input.id || `dl_${createHash('sha256').update(`${username}|${rawSongKey}`).digest('hex').slice(0, 24)}`
+    const key = taskMapKey(username, id)
     const existing = tasks.get(key)
     if (existing) {
       if (['waiting', 'downloading', 'tagging'].includes(existing.status)) continue
 
       const now = Date.now()
-      existing.songKey = fileCache.normalizeSongId(input.songInfo) + '_' + quality
+      existing.songKey = rawSongKey
       existing.activeSongKey = undefined
       existing.songInfo = input.songInfo
       existing.quality = quality
@@ -297,6 +396,12 @@ export const enqueue = (username: string, inputs: QueueInput[]) => {
       existing.enableOnlyDownloadMode = !!input.enableOnlyDownloadMode
       existing.cacheLyric = input.cacheLyric !== false
       existing.embedLyric = input.embedLyric !== false
+      existing.courseKind = input.courseKind
+      existing.source = input.source
+      existing.groupKey = input.groupKey
+      existing.minGapMs = input.minGapMs
+      existing.offlineMeta = input.offlineMeta
+      existing.pausedByUser = false
       existing.createdAt = now
       existing.updatedAt = now
       added.push(existing)
@@ -305,7 +410,7 @@ export const enqueue = (username: string, inputs: QueueInput[]) => {
     const now = Date.now()
     const task: ServerDownloadTask = {
       id, username,
-      songKey: fileCache.normalizeSongId(input.songInfo) + '_' + quality,
+      songKey: rawSongKey,
       songInfo: input.songInfo,
       quality,
       requestedQuality: quality,
@@ -313,6 +418,12 @@ export const enqueue = (username: string, inputs: QueueInput[]) => {
       enableOnlyDownloadMode: !!input.enableOnlyDownloadMode,
       cacheLyric: input.cacheLyric !== false,
       embedLyric: input.embedLyric !== false,
+      courseKind: input.courseKind,
+      source: input.source,
+      groupKey: input.groupKey,
+      minGapMs: input.minGapMs,
+      offlineMeta: input.offlineMeta,
+      pausedByUser: false,
       createdAt: now, updatedAt: now,
     }
     tasks.set(key, task)
@@ -346,6 +457,7 @@ export const resume = (username: string, id?: string) => {
     if (task.username !== username || (id && task.id !== id)) continue
     if (task.status !== 'paused' && task.status !== 'error') continue
     task.status = 'waiting'
+    task.pausedByUser = false
     task.progress = 0
     task.total = 0
     task.received = 0
