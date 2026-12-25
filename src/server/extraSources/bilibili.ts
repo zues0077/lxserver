@@ -263,6 +263,10 @@ export async function searchSongs(keyword: string, page = 1, pageSize = 20): Pro
       const title = decodeEntities(item.title)
       const upMid = String(item.mid || '')
       const upName = decodeEntities(item.author)
+      const rawDur = String(item.duration || '')
+      // 保留 B站搜索原生的分/P 数与 typeid/标签/简介，供有声书栏目做「有声 vs 解说/短视频」过滤
+      const videos = Number(item.videos || 0) || 0
+      const typeid = Number(item.typeid || 0) || 0
       return {
         source: 'bili',
         // 播放时 cid 再查 pagelist 补，搜索阶段不多打 20 个请求（否则一次搜索要 20 秒）
@@ -272,8 +276,11 @@ export async function searchSongs(keyword: string, page = 1, pageSize = 20): Pro
         singer: upName,
         albumName: '',
         albumId: '',
+        duration: rawDur,
         interval: secToInterval(sec),
         img: normalizeCover(item.pic),
+        description: decodeEntities(item.description || ''),
+        tag: decodeEntities(item.tag || ''),
         types: [
           { type: '128k' },
           { type: '320k' },
@@ -287,7 +294,7 @@ export async function searchSongs(keyword: string, page = 1, pageSize = 20): Pro
         artistId: upMid || undefined,
         artistName: upName || undefined,
         singerId: upMid || undefined,
-        meta: { bvid, mid: upMid },
+        meta: { bvid, mid: upMid, videos, typeid },
       }
     })
 

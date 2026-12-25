@@ -17,6 +17,7 @@
  *     听歌 weblog 上报另需 UA/os=osx + 13 字段设备指纹（见 neteaseListening.ts），不可混用。
  */
 import type { Audiobook } from './index'
+import { biliCatalog, biliShelf } from './index'
 // musicAccount 在 server 运行时由全局注入，动态 require 避免 ESM 初始化顺序问题
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const musicAccount = require('../musicAccount')
@@ -299,18 +300,20 @@ function setBoundedCache(map: Map<string, { at: number; shelves: CatalogShelf[] 
 
 export async function getAudiobookCatalog(): Promise<CatalogPlatform[]> {
   if (catalogCache && Date.now() - catalogCache.at < CATALOG_TTL) return catalogCache.data
-  const [kw, mg, wy] = await Promise.all([
+  const [kw, mg, wy, bili] = await Promise.all([
     kwCatalog().catch(() => [] as CatalogNode[]),
     mgCatalog().catch(() => [] as CatalogNode[]),
     wyCatalog().catch(() => [] as CatalogNode[]),
+    biliCatalog().catch(() => [] as CatalogNode[]),
   ])
   const platforms: CatalogPlatform[] = [
     { source: 'kw', name: '酷我', nodes: kw },
+    { source: 'bili', name: 'B站', nodes: bili },
     { source: 'mg', name: '咪咕', nodes: mg },
     { source: 'qq', name: 'QQ音乐', nodes: QQ_CLASS_NODES },
   ]
   if (wy.length) platforms.push({ source: 'wy', name: '网易云', nodes: wy })
-  if (kw.length || mg.length || wy.length) catalogCache = { at: Date.now(), data: platforms }
+  if (kw.length || mg.length || wy.length || bili.length) catalogCache = { at: Date.now(), data: platforms }
   return platforms
 }
 
@@ -331,6 +334,7 @@ export async function getAudiobookShelf(source: string, nodeId: string): Promise
   const task = (async () => {
     let shelves: CatalogShelf[]
     if (source === 'kw') shelves = await kwShelf(nodeId.replace(/^kw:/, ''))
+    else if (source === 'bili') shelves = await biliShelf(nodeId)
     else if (source === 'mg') shelves = await mgShelf(nodeId.replace(/^mg:/, ''))
     else if (source === 'qq') shelves = await qqShelf(nodeId.replace(/^qq:/, ''))
     else if (source === 'wy') shelves = await wyShelf(nodeId)

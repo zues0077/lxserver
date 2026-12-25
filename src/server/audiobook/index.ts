@@ -9,6 +9,12 @@
  *     本模块不碰取链，账号优先/降级/缓存全部复用现有管线。
  *   - 只做免费公开内容：付费章节（如 wy fee=1）标记 needPay=true、不取链，由前端展示提示。
  *   - 复用现成音源能力：kw/bili 直接调 musicSdk / extraSources 已有函数，不另起炉灶。
+ *
+ * B站有声书对照 abts(阿B听书)/Timbre 优化（2026-12-25）：
+ *   - 分类不靠单一关键词硬搜：用 abts 的 7 组题材词 + 有声特征词/时长/分区/噪声过滤，
+ *     命中搜索结果直接当成「书」展示（B站有声书主力就是单视频多P，非 UP 合集）。
+ *   - 风控：abts 的游客限速(450ms)、buvid 激活与阶梯退避吸收进 bilibili.ts 的
+ *     串行队列 / WBI / 匿名指纹；本模块只做低请求量的分类书单与结果质量过滤。
  */
 
 import * as bili from '../extraSources/bilibili'
@@ -17,6 +23,7 @@ import * as migu from './migu'
 import * as qq from './qq'
 import * as tingAccounts from '../tingreaderAccounts'
 import { PREVIEW_NO_DECLARED_MAX_SEC } from '../audiobookPreviewProbe'
+import type { CatalogNode, CatalogShelf } from './catalog'
 // musicSdk / musicAccount 在 server 运行时由全局注入，这里用动态 require 避免 ESM 初始化顺序问题
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const kwSdk = require('../../modules/utils/musicSdk/kw').default || require('../../modules/utils/musicSdk/kw')
@@ -160,22 +167,88 @@ async function detailKw(bookId: string, page: number): Promise<AudiobookDetail> 
 }
 
 // ---------------- bili B站 ----------------
-async function searchBili(keyword: string, page: number): Promise<{ list: Audiobook[]; total: number; allPage: number }> {
-  const data = await bili.searchAlbums(keyword, page, 20)
-  const rawList: any[] = data.list || []
-  // 只留「真合集」：`meta.collection === true` 的才是 B站 的合集(season)/系列/多P 视频，
-  // 点进去是这本书的章节；`bili-kw|` 是「拿关键词搜视频」包装出来的假专辑，
-  // 点进去是一堆无关视频（每个视频当一集）——在有声书栏目里是误导，直接滤掉。
-  // 搜不到真合集时宁可是空列表（前端有"暂无结果"），也不拿视频列表冒充一本书。
-  const real = rawList.filter((it: any) => it?.meta?.collection === true)
-  if (rawList.length && !real.length) {
-    console.log(`[有声书] B站「${keyword}」只解析到虚拟专辑 bili-kw|，有声书栏目已过滤（点进去是视频列表，不是书）`)
-  }
+// 对照 abts(阿B听书)/Timbre 的优化（不照搬整 App，只吸收搜索/分类/风控思路）：
+//   1) B站有声书主力是「单视频多P」（实测「有声小说」前 6 条有 183P/90P/40P/197P，
+//      「单田芳 评书」前 6 条有 150P/200P/180P/200P），不是 UP 主合集(season)。
+//      旧实现走 searchAlbums 只认 meta.collection=true，彩色分类词下几乎恒空；
+//      现在直接走 searchSongs + abts 有声判据，把每本书的多P章节挂到 bili-mp|<bvid>。
+//   2) 沿用 abts 分类词（热门/广播剧/评书/相声/悬疑/玄幻仙侠/名著悦读），
+//      并加「儿童故事」适配我们的「儿童」分类；abts 原词「儿童故事」实测仅 1/20 命中，
+//      放宽为「儿童睡前故事」并只要求标题含「儿童/故事/童话/绘本」且时长≥5分钟。
+//   3) 风控：复用 bilibili.ts 的 WBI 签名 + 1.8s 串行队列 + 匿名指纹，
+//      再加请求级内存缓存与结果过滤，避免重复打同一关键词。
+const BILI_AUDIO_HINTS = [
+  '有声小说', '有声书', '有声剧', '有声读物', '有声', '听书', '评书', '相声',
+  '广播剧', '演播', '朗读', '诵读', '长书', '连播', '说书', '单口', '播讲',
+  '多人剧', '小说剧',
+]
+const BILI_NOISE_HINTS = [
+  '一口气看完', '漫推', '漫画', '解说', '讲解', '解读', '动画', '鬼畜', '混剪',
+  '沙雕', '速看', 'reaction', '预告', '游戏实况', '配音秀',
+]
+const BILI_PODCAST_HINTS = ['播客', '电台', '对谈', '访谈', '脱口秀', '圆桌', '茶话会']
+const BILI_GENRE_HINTS = ['评书', '相声', '广播剧', '听书', '演播', '朗读', '诵读', '长书', '连播', '说书', '单口', '播讲']
+const BILI_CHILD_HINTS = ['儿童', '睡前故事', '童话', '绘本', '幼儿', '少儿']
+
+/** 解析 B站搜索时长：可能是秒数，也可能是 "5152:33"（分:秒）或 "1:02:03" */
+function biliDurationSec(raw: any): number {
+  if (typeof raw === 'number' && Number.isFinite(raw)) return Math.round(raw)
+  const parts = String(raw || '').trim().split(':').map(n => Number(n))
+  if (!parts.length || parts.some(n => !Number.isFinite(n))) return 0
+  return parts.reduce((acc, n) => acc * 60 + n, 0)
+}
+
+/** abts 有声判据（按我们的业务取舍：剔除漫推/解说/短视频，保留长音频播客） */
+export function isBiliAudiobookResult(m: any, keyword: string): boolean {
+  const title = cleanText(m?.name ?? m?.title ?? '')
+  const meta = cleanText(m?.description ?? '') + ' ' + cleanText(m?.tag ?? '')
+  if (BILI_NOISE_HINTS.some(n => (title + ' ' + meta).toLowerCase().includes(n))) return false
+  const sec = biliDurationSec(m?.interval || m?.duration)
+  const typeid = Number(m?.typeid || m?.meta?.typeid || 0) || 0
+  if (BILI_AUDIO_HINTS.some(h => title.includes(h)) && sec >= 300) return true
+  if (typeid === 195 && sec >= 600) return true // 动态漫·广播剧主分区
+  if (BILI_AUDIO_HINTS.some(h => meta.includes(h)) && sec >= 1800) return true
+  if (BILI_GENRE_HINTS.some(h => keyword.includes(h)) && sec >= 1800) return true
+  if (BILI_PODCAST_HINTS.some(h => title.includes(h)) && sec >= 600) return true
+  if (keyword.includes('儿童') && BILI_CHILD_HINTS.some(h => title.includes(h)) && sec >= 300) return true
+  return false
+}
+
+/** 从搜索结果构造 B站书卡片：单视频多P 用 bili-mp|<bvid>，点进去就是分P章节 */
+function biliSearchResultToBook(m: any): Audiobook | null {
+  const bvid = String(m?.id || m?.songmid || m?.meta?.bvid || '')
+  if (!bili.isBilibiliId(bvid) || bvid !== String(m?.id || m?.songmid || '')) return null
   return {
-    list: real.map((it: any) => normalizeAudiobook(it, 'bili')),
-    total: real.length,
-    allPage: Number(data.allPage) || 1,
+    id: `bili-mp|${bvid}`,
+    title: cleanText(m.name || m.title || bvid),
+    author: cleanText(m.singer || m.artistName || m.meta?.author || ''),
+    cover: String(m.img || m.picUrl || ''),
+    chaptersCount: Number(m.meta?.videos || m.videos || 1) || 1,
+    source: 'bili',
+    description: m.description ? cleanText(m.description) : undefined,
   }
+}
+
+const biliSearchCache = new Map<string, { at: number; list: Audiobook[] }>()
+const BILI_SEARCH_CACHE_TTL = 10 * 60 * 1000
+const BILI_SEARCH_CACHE_MAX = 120
+
+async function searchBili(keyword: string, page: number): Promise<{ list: Audiobook[]; total: number; allPage: number }> {
+  if (Math.max(1, page) > 1) return { list: [], total: 0, allPage: 1 }
+  const key = String(keyword || '').trim()
+  if (!key) return { list: [], total: 0, allPage: 1 }
+  const hit = biliSearchCache.get(key)
+  if (hit && Date.now() - hit.at < BILI_SEARCH_CACHE_TTL) return { list: hit.list, total: hit.list.length, allPage: 1 }
+  const data = await bili.searchSongs(key, 1, 50)
+  const rawList: any[] = data.list || []
+  const real = rawList.filter(m => isBiliAudiobookResult(m, key))
+  const list = real.map(biliSearchResultToBook).filter((b): b is Audiobook => !!b)
+  if (biliSearchCache.size >= BILI_SEARCH_CACHE_MAX) {
+    const oldest = biliSearchCache.keys().next().value
+    if (oldest !== undefined) biliSearchCache.delete(oldest)
+  }
+  biliSearchCache.set(key, { at: Date.now(), list })
+  return { list, total: list.length, allPage: 1 }
 }
 
 async function detailBili(bookId: string, page: number): Promise<AudiobookDetail> {
@@ -196,6 +269,29 @@ async function detailBili(bookId: string, page: number): Promise<AudiobookDetail
     source: 'bili',
   }
   return { book, chapters, total: Number(data.total) || chapters.length, allPage: 1 }
+}
+
+/** B站真实分类树（对照 abts 7 组题材 + 我们的「儿童」分类，关键词由分类书单点播） */
+export const BILI_CATEGORY_NODES: CatalogNode[] = [
+  { id: 'bili:有声小说', name: '热门推荐' },
+  { id: 'bili:广播剧 全集', name: '广播剧' },
+  { id: 'bili:评书 单田芳', name: '评书' },
+  { id: 'bili:相声 德云社', name: '相声' },
+  { id: 'bili:悬疑有声小说', name: '悬疑' },
+  { id: 'bili:玄幻小说听书', name: '玄幻仙侠' },
+  { id: 'bili:世界名著朗读', name: '名著悦读' },
+  { id: 'bili:儿童睡前故事', name: '儿童故事' },
+]
+
+export async function biliCatalog(): Promise<CatalogNode[]> {
+  return BILI_CATEGORY_NODES
+}
+
+export async function biliShelf(nodeId: string): Promise<CatalogShelf[]> {
+  const kw = nodeId.startsWith('bili:') ? nodeId.slice(5) : nodeId
+  if (!kw) return []
+  const r = await searchBili(kw, 1)
+  return r.list.length ? [{ title: '分类书单', books: r.list.slice(0, 40) }] : []
 }
 
 async function detailWy(bookId: string, page: number, cookie = ''): Promise<AudiobookDetail> {
@@ -513,10 +609,7 @@ async function detailGateway(source: string, bookId: string, page: number): Prom
 // 每个源用少量高热词各取前几本，拼成「进页即有」的推荐位；带内存缓存避免频繁打上游。
 const RECOMMEND_KEYWORDS: Record<string, string[]> = {
   kw: ['有声小说', '评书', '盗墓笔记', '三体'],
-  // bili 每次搜索都会实打一次上游 search 接口（WBI 签名 + ≥1.8s 串行间隔，见 bilibili.ts），
-  // 而 B站 对一个关键词的合集解析本身还要探最多 20 次 wbi/view；3 个词并发 = 3 倍风控暴露，
-  // 实测 3 词齐发时整页经常空。降到 1 个高热词，且推荐结果 5 分钟内存缓存 + 专辑搜索自带缓存，足够。
-  bili: ['单田芳 评书'],
+  bili: ['有声小说', '广播剧 全集', '评书 单田芳'],
   wy: ['有声书', '评书', '小说'],
   mg: ['小说', '盗墓笔记', '三体'],
   // QQ 有声书搜索直达卡片命中率低，仅用高热词，避免推荐页空结果
@@ -548,9 +641,9 @@ export type AudiobookCategory = typeof AUDIOBOOK_CATEGORIES[number]
  *  B 方案：Ting Reader 是个人 NAS 书库不参与公共分类条，故不配置 tingreader 词 */
 const CATEGORY_SEARCH_WORDS: Record<AudiobookCategory, Partial<Record<string, string>>> = {
   有声小说: { kw: '有声小说', bili: '有声小说', wy: '有声小说', mg: '小说', qq: '小说', gateway: '有声小说' },
-  评书: { kw: '评书', bili: '单田芳 评书', wy: '评书', mg: '评书', qq: '评书', gateway: '评书' },
-  儿童: { kw: '儿童', bili: '儿童故事', wy: '儿童', mg: '儿童', qq: '儿童', gateway: '儿童' },
-  相声: { kw: '相声', bili: '相声', wy: '相声', mg: '相声', qq: '相声', gateway: '相声' },
+  评书: { kw: '评书', bili: '评书 单田芳', wy: '评书', mg: '评书', qq: '评书', gateway: '评书' },
+  儿童: { kw: '儿童', bili: '儿童睡前故事', wy: '儿童', mg: '儿童', qq: '儿童', gateway: '儿童' },
+  相声: { kw: '相声', bili: '相声 德云社', wy: '相声', mg: '相声', qq: '相声', gateway: '相声' },
 }
 
 /** 分类是否合法 */
@@ -623,8 +716,8 @@ export async function getCategoryRecommend(category: AudiobookCategory, req?: an
 // 网关子源推荐关键词之间的间隔：每个词 = 一次网关 /search = 一次上游插件请求，
 // 而番茄这类上游同刻 ≥2 并发就整批回空响应（2026-12-16 实测）→ 必须串行 + 留间隔
 const GATEWAY_RECOMMEND_GAP_MS = 400
-// 推荐是「进页即有」的展示位，内容本身几分钟内不会变；TTL 太短会让「每次进有声书都重新打一轮上游」
-// （bili 那条最慢：1.8s 串行搜索 + 20 次 wbi/view 探测，实测 1.2~5.7s）。放宽到 30 分钟。
+// 推荐是「进页即有」的展示位，内容本身几分钟内不会变；TTL 太短会让「每次进有声书都重新打一轮上游」。
+// B站新实现复用 searchSongs 的 WBI + 1.8s 串行队列 + 10 分钟关键词缓存，不再探 20 次 wbi/view。
 const RECOMMEND_TTL = 30 * 60 * 1000
 
 export async function getRecommendBooks(source: string, req?: any): Promise<Audiobook[]> {
