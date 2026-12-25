@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 ;(globalThis as any).lx = { dataPath: 'E:/AI/lx-music/repo-au-rebase/_test_data' }
-import { safeSegment, safeBookTitle, compareByOrder, estimateSpaceBytes, bookDirPath, chapterFilePath } from '../src/server/audiobook/offlineIndex.ts'
+import { safeSegment, safeBookTitle, compareByOrder, estimateSpaceBytes, bookDirPath, chapterFilePath, quotaBytes, checkQuota } from '../src/server/audiobook/offlineIndex.ts'
 import { cachePolicyOf, isOfflineEligible } from '../src/server/audiobook/offlinePolicy.ts'
 import { sanitizeAudioHeaders, validateSearchBody, validateChaptersBody, validateAudioBody, normalizeGwPermission } from '../src/server/audiobook/gatewayContract.ts'
 
@@ -21,6 +21,13 @@ describe('有声书离线缓存索引与策略', () => {
     const arr = [{ order: 3, chapterId: 'c' }, { order: 1, chapterId: 'a' }, { order: 2, chapterId: 'b' }]
     assert.deepEqual(arr.sort(compareByOrder).map(x => x.chapterId), ['a', 'b', 'c'])
     assert.ok(estimateSpaceBytes([3600, 3600], 2) > 100 * 1024 * 1024)
+  })
+
+  it('独立目录容量统计与配额护栏', () => {
+    assert.ok(quotaBytes() > 0)
+    const q = checkQuota('quota_test_user', quotaBytes() + 1)
+    assert.equal(q.ok, false)
+    assert.equal(q.limitBytes, quotaBytes())
   })
 
   it('阶段1仅 B站开放，且只收免费整集', () => {

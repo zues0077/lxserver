@@ -232,6 +232,34 @@ export function reconcile(username: string): { dropped: number } {
   return { dropped }
 }
 
+/** 启动时对账所有用户（容器重启后清掉失效索引） */
+export function reconcileAll(): number {
+  const db = load()
+  let dropped = 0
+  for (const user of Object.keys(db.users)) dropped += reconcile(user).dropped
+  if (dropped > 0) console.log(`[有声书离线索引] 启动对账清理 ${dropped} 条失效记录`)
+  return dropped
+}
+
+/** 独立有声书目录占用统计（字节与集数），不扫 fileCache 三目录 */
+export function diskUsage(username: string): { bytes: number; chapters: number } {
+  const list = load().users[normalizeUser(username)] || []
+  return { bytes: list.reduce((n, e) => n + e.sizeBytes, 0), chapters: list.length }
+}
+
+/** 单用户离线缓存容量上限（默认 20GB，可用环境变量 AUDIOBOOK_OFFLINE_QUOTA_BYTES 覆盖）；0/负值=不限 */
+export function quotaBytes(): number {
+  const raw = Number(process.env.AUDIOBOOK_OFFLINE_QUOTA_BYTES)
+  return Number.isFinite(raw) && raw > 0 ? Math.round(raw) : 20 * 1024 * 1024 * 1024
+}
+
+/** 入队前空间护栏：已用 + 预计新增 > 上限则拒绝，避免 NAS 被写满 */
+export function checkQuota(username: string, addBytes: number): { ok: boolean; usedBytes: number; limitBytes: number; addBytes: number } {
+  const usedBytes = diskUsage(username).bytes
+  const limitBytes = quotaBytes()
+  return { ok: limitBytes > 0 ? usedBytes + addBytes <= limitBytes : true, usedBytes, limitBytes, addBytes }
+}
+
 /** 按 128~192kbps 估算整批所需字节（按 192kbps + 2MB/集安全余量） */
 export function estimateSpaceBytes(durationSecs: number[], chapters = durationSecs.length): number {
   return Math.round(durationSecs.reduce((a, b) => a + Math.max(0, Number(b) || 0), 0) * 24000 + chapters * 2 * 1024 * 1024)

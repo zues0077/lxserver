@@ -9983,7 +9983,13 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                 })
               }
               const result = queued.length ? serverDownloadQueue.enqueue(username, queued) : []
-              sendJson(req, res, 200, { success: true, queued: result, skipped, estimateBytes: audiobookOfflineIndex.estimateSpaceBytes(chapters.map(c => Number(c.durationSec || 0)), chapters.length) })
+              const estimateBytes = audiobookOfflineIndex.estimateSpaceBytes(chapters.map(c => Number(c.durationSec || 0)), chapters.length)
+              const usage = audiobookOfflineIndex.checkQuota(username, estimateBytes)
+              if (!usage.ok) {
+                sendJson(req, res, 507, { success: false, error: '有声书离线缓存空间不足', usedBytes: usage.usedBytes, limitBytes: usage.limitBytes, estimateBytes })
+                return
+              }
+              sendJson(req, res, 200, { success: true, queued: result, skipped, estimateBytes, usage })
             } catch (err: any) {
               sendJson(req, res, 400, { success: false, error: err?.message || '离线缓存入队失败' })
             }
@@ -9991,7 +9997,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           return
         }
         if (sub === 'books' && req.method === 'GET') {
-          sendJson(req, res, 200, { success: true, books: audiobookOfflineIndex.getBooks(username) })
+          sendJson(req, res, 200, { success: true, books: audiobookOfflineIndex.getBooks(username), usage: audiobookOfflineIndex.checkQuota(username, 0) })
           return
         }
         if (sub === 'chapters' && req.method === 'GET') {
@@ -17045,6 +17051,7 @@ export const startServer = async (port: number, ip: string) => {
   }
 
   serverDownloadQueue.initialize(async task => {
+    audiobookOfflineIndex.reconcileAll()
     // 有声书离线章节：按源策略直调取链器，禁跨源换源/音质降级，避免把别书写入离线缓存
     if (task.courseKind === 'audiobook' && task.offlineMeta) {
       const policy = cachePolicyOf(task.source || '')
