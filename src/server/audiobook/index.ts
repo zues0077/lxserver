@@ -680,6 +680,8 @@ const CATEGORY_SEARCH_WORDS: Record<string, Partial<Record<string, string>>> = {
   儿童故事: { bili: '儿童睡前故事' },
 }
 /** B站专属分类（对照 abts/Timbre 分类体系，经 120 实测每类 26~49 本） */
+  // D6 内容边界后续微调：播客归 #view-radio、广播剧/戏曲/相声归属、contentKind 黑白名单与
+  // qq:192 是否拆 9 节点见 catalog.ts NODE_POLICY / QQ_CLASS_NODES；当前按推荐拍板冻结 35 节点 + 单节点去重。
 export const BILI_CATEGORIES = ['热门推荐', '广播剧', '评书', '相声', '悬疑', '玄幻仙侠', '名著悦读', '儿童故事'] as const
 
 /** 分类是否合法（公共 4 分类 + B站专属 8 组） */

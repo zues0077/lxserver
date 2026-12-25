@@ -1061,7 +1061,8 @@
         const list = orderedIndices().map((i) => state.chapters[i]).filter((c) => chapterPermission(c) === 'free').map((c) => ({
             ...c.songInfo,
             source: c.source || state.source,
-            // C7：仅增诊断字段，进度键 ${source}:${bookId} 与 chapterId 均不变
+            // C7/C8：仅增诊断字段；Ting _abProgress.chapterId 保留裸 UUID 与老进度文件一致，
+            // 取链用 _tingChapterId+_tingNasId，进度键已含 nasId 隔离，不做统一迁移。
             _abProgress: {
                 source: book.source || state.source,
                 bookId: String(book.id || ''),

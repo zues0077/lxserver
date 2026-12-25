@@ -2111,7 +2111,8 @@ let cacheAuditRunning = false
  * 只预热、不阻塞启动；失败只是让第一次点击回到原来的耗时，不影响功能。
  */
 // [有声书续热] 配置化与可观测：沿用本文件的 process.env + Number + 下限钳制惯例，
-// 测试容器可设 AUDIOBOOK_WARM_INTERVAL_MS=60000 在 2~3 分钟内验证第二轮，生产默认 25min。
+// D4/C15：下次合法重建容器设 AUDIOBOOK_WARM_INTERVAL_MS=60000，观察 >=3 轮
+// /health.audiobookWarm.count/lastStatus，并配合 /api/music/audiobook/stats 固化低频串行回归基线。
 const AUDIOBOOK_WARM_INTERVAL_MS = (() => {
   const raw = Number(process.env.AUDIOBOOK_WARM_INTERVAL_MS)
   if (raw === 0) return 0 // 显式 0 = 关闭周期续热，仅启动预热
@@ -9740,18 +9741,49 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         return
       }
       // Ting Reader 合集整组连播：一次拿齐合集内所有书的所有章节，组装成可播 songInfo + _abProgress
-      // G7-03：Ting Reader 合集整组连播 30min 内存缓存 + inflight 去重（7MB/7473 集，避免每次重拉）
+      // G7-03 / C6：30min 内存缓存 + inflight 去重 + 24h 磁盘缓存 + 分段加载（7MB/7473 集）
       const seriesCache = new Map<string, { at: number; data: any }>()
       const seriesInflight = new Map<string, Promise<any>>()
+      const SERIES_DISK_DIR = path.join(global.lx.dataPath, 'audiobook', 'series-disk-cache')
+      const SERIES_DISK_TTL = 24 * 60 * 60 * 1000
+      const seriesDiskFile = (id: string) => {
+        const hash = crypto.createHash('sha256').update(String(id)).digest('hex').slice(0, 24)
+        return path.join(SERIES_DISK_DIR, `series_${hash}.json`)
+      }
+      const readSeriesDisk = (id: string): any | null => {
+        try {
+          const f = seriesDiskFile(id)
+          if (!fs.existsSync(f)) return null
+          const st = fs.statSync(f)
+          if (Date.now() - st.mtimeMs > SERIES_DISK_TTL || st.size <= 2) return null
+          return JSON.parse(fs.readFileSync(f, 'utf8'))
+        } catch { return null }
+      }
+      const writeSeriesDisk = (id: string, data: any) => {
+        try {
+          fs.mkdirSync(SERIES_DISK_DIR, { recursive: true })
+          const f = seriesDiskFile(id)
+          const tmp = `${f}.tmp`
+          fs.writeFileSync(tmp, JSON.stringify(data), 'utf8')
+          fs.renameSync(tmp, f)
+        } catch (e) { console.warn('[有声书] 合集磁盘缓存写入失败:', e) }
+      }
       if (pathname === '/api/music/audiobook/tingreader/series/chapters' && req.method === 'GET') {
         const t0 = Date.now()
         const id = urlObj.searchParams.get('id') || '' // `${nasId}:${seriesId}`
+        const offset = Math.max(0, parseInt(urlObj.searchParams.get('offset') || '0', 10) || 0)
+        const limit = Math.min(5000, Math.max(1, parseInt(urlObj.searchParams.get('limit') || '0', 10) || 0))
         const hit = seriesCache.get(id)
-        if (hit && Date.now() - hit.at < 30 * 60 * 1000) {
-          audiobookStats.recordCache(true)
+        const cached = hit && Date.now() - hit.at < 30 * 60 * 1000 ? hit.data : readSeriesDisk(id)
+        if (cached) {
+          if (cached.list && cached.list.length) {
+            if (!hit) seriesCache.set(id, { at: Date.now(), data: cached })
+            audiobookStats.recordCache(true)
+          } else audiobookStats.recordCache(false)
+          const page = limit ? { ...cached, list: cached.list.slice(offset, offset + limit), offset, limit, total: cached.list.length } : cached
           audiobookStats.recordRequest('/tingreader/series/chapters', Date.now() - t0, true, 'tingreader')
           res.writeHead(200, { 'Content-Type': 'application/json' })
-          res.end(JSON.stringify(hit.data))
+          res.end(JSON.stringify(page))
           return
         }
         audiobookStats.recordCache(false)
@@ -9803,7 +9835,9 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                   _tingBookId: b.id,
                   _abProgress: {
                     source: 'tingreader', bookId: `${nasId}:${b.id}`, bookTitle: b.title,
-                    chapterId: c.id, chapterTitle: c.title, cover: b.cover, nasId,
+                    // C8 决策：_abProgress.chapterId 保留裸 UUID（与老进度文件键一致），
+                  // songInfo.id/list[].id 带 ${nasId}: 前缀；进度键已含 nasId 隔离，不做统一以免丢老进度。
+                  chapterId: c.id, chapterTitle: c.title, cover: b.cover, nasId,
                   },
                 })
               }
@@ -9813,15 +9847,17 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           if (data.list.length) {
             if (seriesCache.size >= 30) seriesCache.delete(seriesCache.keys().next().value!)
             seriesCache.set(id, { at: Date.now(), data })
+            writeSeriesDisk(id, data)
           }
           return data
         })().finally(() => { seriesInflight.delete(id) })
         seriesInflight.set(id, task)
         try {
           const data = await task
+          const page = limit ? { ...data, list: data.list.slice(offset, offset + limit), offset, limit, total: data.list.length } : data
           audiobookStats.recordRequest('/tingreader/series/chapters', Date.now() - t0, true, 'tingreader', { empty: !data.list.length })
           res.writeHead(200, { 'Content-Type': 'application/json' })
-          res.end(JSON.stringify(data))
+          res.end(JSON.stringify(page))
         } catch (err: any) {
           audiobookStats.recordRequest('/tingreader/series/chapters', Date.now() - t0, false, 'tingreader')
           console.error('[有声书] Ting Reader 合集章节加载失败:', err)
@@ -12047,6 +12083,8 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             const reason = err && err.reason ? String(err.reason) : (_abNoCrossBookSwitch ? 'UNAVAILABLE' : '')
             // 有声书章节取链失败：给前端结构化错误码，用于单章标 unavailable / VIP_REQUIRED，
             // 而不是把整页标成加载失败；不额外打上游。
+            // D9：purchase 第四态需 QQ 绿钻/酷我听书 VIP 账号做 2×2 对照，当前保守兜底：
+            // 不产 purchase，付费统一归 vip + 保守文案；取链后结构化错误码区分 VIP_REQUIRED/UNAVAILABLE。
             const isAbChapter = !!_abNoCrossBookSwitch
             const abReason = isAbChapter
               ? (reason === 'VIP_REQUIRED' || /104003|needPay|buy_key|VIP/i.test(errText)
