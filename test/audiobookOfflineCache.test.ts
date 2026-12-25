@@ -78,10 +78,13 @@ describe('网关契约（向后兼容 + 最小必检）', () => {
     assert.throws(() => validateAudioBody({ url: 'file:///etc/passwd' }))
   })
 
-  it('网关权限归一识别试听/付费信号（F2）', () => {
+  it('网关权限归一识别试听/付费信号（F2）与 access 字段（D10）', () => {
     assert.equal(normalizeGwPermission({ free: true, title: '第1集_片段' }).permission, 'preview')
     assert.equal(normalizeGwPermission({ free: true, id: 'https://vod.xmcdn.com/audiopay/x.m4a?buy_key=abc' }).permission, 'vip')
     assert.equal(normalizeGwPermission({ free: false, isPreview: true }).permission, 'vip')
     assert.equal(normalizeGwPermission({ free: true, title: '第1集' }).permission, 'free')
+    assert.equal(normalizeGwPermission({ access: 'paid', free: true }).permission, 'vip')
+    assert.equal(normalizeGwPermission({ access: 'preview', free: true }).permission, 'preview')
+    assert.equal(normalizeGwPermission({ access: 'unknown', free: true }).accessUnknown, true)
   })
 })

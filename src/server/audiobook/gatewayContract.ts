@@ -88,11 +88,22 @@ export function validateChaptersBody(body: any): { chapters: any[]; nextCursor: 
   return { chapters, nextCursor, issues }
 }
 
-export function normalizeGwPermission(c: any): { permission: 'free' | 'vip' | 'preview' | 'unavailable'; needPay: boolean; sampleDuration: number } {
-  const paidFlag = c.free === false || c.isPaid === true || c.isPay === true || Number(c.price) > 0 ||
+export function normalizeGwPermission(c: any): { permission: 'free' | 'vip' | 'preview' | 'unavailable'; needPay: boolean; sampleDuration: number; accessUnknown?: boolean } {
+  // D10：网关宿主新增可选 access 字段，最高优先级；unknown 表示插件未给付费信号，
+  // 仅作诊断标记（不把旧 free 展示改坏），离线/批量按非 free 收紧由策略保证。
+  const access = String(c.access || '').toLowerCase()
+  if (access === 'paid' || access === 'preview' || access === 'unavailable') {
+    const previewRaw = Number(c.sampleDuration || c.previewDuration || c.tryDuration || 0)
+    return {
+      permission: access === 'paid' ? 'vip' : access,
+      needPay: access === 'paid',
+      sampleDuration: Number.isFinite(previewRaw) && previewRaw > 0 ? previewRaw : 0,
+    }
+  }
+  const paidFlag = access === 'free' ? false : (c.free === false || c.isPaid === true || c.isPay === true || Number(c.price) > 0 ||
     String(c.accessPermission || '').toLowerCase() === 'vip' ||
     (c.isfree !== undefined && Number(c.isfree) === 0) || c._gwPaySignal === true ||
-    /audiopay\/[^\s]*buy_key=|\/_preview_|\/trial|\/sample/i.test(decodeURIComponent(String(c.id || c.url || c.audioUrl || '')))
+    /audiopay\/[^\s]*buy_key=|\/_preview_|\/trial|\/sample/i.test(decodeURIComponent(String(c.id || c.url || c.audioUrl || ''))))
   const previewRaw = Number(c.sampleDuration || c.previewDuration || c.tryDuration || 0)
   const previewFlag = c._gwPreviewSignal === true || c.isPreview === true || c.preview === true ||
     (Number.isFinite(previewRaw) && previewRaw > 0) ||
@@ -101,6 +112,7 @@ export function normalizeGwPermission(c: any): { permission: 'free' | 'vip' | 'p
     permission: paidFlag ? 'vip' : previewFlag ? 'preview' : 'free',
     needPay: paidFlag,
     sampleDuration: Number.isFinite(previewRaw) && previewRaw > 0 ? previewRaw : 0,
+    ...(access === 'unknown' ? { accessUnknown: true } : {}),
   }
 }
 

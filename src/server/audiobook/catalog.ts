@@ -45,6 +45,8 @@ const QQ_COMM = {
   notice: 0, platform: 'yqq.json', needNewCode: 1, uin: 0,
 }
 
+export type ContentKind = 'audiobook' | 'xiangsheng' | 'opera' | 'radio-drama' | 'podcast' | 'music-news' | 'unknown'
+
 export interface CatalogNode {
   id: string
   name: string
@@ -52,7 +54,51 @@ export interface CatalogNode {
   nativeId?: string
   /** 按题材归入的分组（QQ 35 节点；非官方「全部分类」映射） */
   group?: string
+  /** D5/D6：产品内容边界元数据（非上游权威字段，用于展示与黑白名单） */
+  contentKind?: ContentKind
+  /** D5/D6：节点被排除的内容边界原因（审计用） */
+  blockReason?: string
   children?: CatalogNode[]
+}
+
+/**
+ * D5/D6 内容边界策略（产品口径，推荐拍板）：
+ * - 白名单：有声书 / 相声 / 戏曲 / 广播剧；
+ * - 排除：播客（归 #view-radio，不进有声书）、音乐榜单解读；
+ * - 已确认错配/薄节点：下线或改名，原因码可审计；
+ * - unknown 默认允许（不误杀酷我/咪咕新运营位）但打日志、不承诺内容类型。
+ */
+export const ALLOW_KINDS: ContentKind[] = ['audiobook', 'xiangsheng', 'opera', 'radio-drama', 'unknown']
+export const EXCLUDE_KINDS: ContentKind[] = ['podcast', 'music-news']
+export const NODE_POLICY: Record<string, { contentKind?: ContentKind; blockReason?: string; rename?: string }> = {
+  'kw:1219': { contentKind: 'unknown', blockReason: 'content-mismatch-zero-chapters' },
+  'kw:1217': { contentKind: 'unknown', blockReason: 'content-mismatch-zero-chapters' },
+  'kw:1548': { contentKind: 'unknown', blockReason: 'thin-or-misnamed' },
+  'kw:42': { contentKind: 'unknown', blockReason: 'thin-or-misnamed', rename: '听书焦点' },
+  'qq:168': { contentKind: 'podcast', blockReason: 'podcast-not-in-audiobook' },
+  'qq:70': { contentKind: 'podcast', blockReason: 'podcast-not-in-audiobook' },
+  'qq:51': { contentKind: 'music-news', blockReason: 'music-news' },
+  'qq:166': { contentKind: 'opera' },
+  'qq:135': { contentKind: 'radio-drama' },
+  'qq:109': { contentKind: 'xiangsheng' },
+  'qq:188': { contentKind: 'xiangsheng' },
+  'qq:192': { contentKind: 'audiobook' },
+}
+function applyNodePolicy(node: CatalogNode): CatalogNode {
+  const pol = NODE_POLICY[node.id]
+  if (!pol) return node
+  return {
+    ...node,
+    name: pol.rename || node.name,
+    contentKind: pol.contentKind || node.contentKind,
+    blockReason: pol.blockReason,
+  }
+}
+function isNodeAllowed(node: CatalogNode): boolean {
+  const pol = NODE_POLICY[node.id]
+  if (pol?.blockReason) return false
+  if (pol?.contentKind && EXCLUDE_KINDS.includes(pol.contentKind)) return false
+  return true
 }
 export interface CatalogPlatform { source: string; name: string; nodes: CatalogNode[] }
 export interface CatalogShelf { title: string; books: Audiobook[] }
@@ -71,10 +117,11 @@ export async function kwCatalog(): Promise<CatalogNode[]> {
   const data = await getJson(url, { headers: KW_HEADERS })
   const roots = (data?.data?.child || []).find((x: any) => x.type === 'all_radio_classify')?.child || []
   // 内容错配（评书/相声下是名著且详情 0 章）与播客/音乐榜单解读节点已下线
-  const BLOCKED_KW = new Set(['1219', '1217'])
+  const BLOCKED_KW = ['1219', '1217', '1548', '42']
+  const blocked = (n: CatalogNode): boolean => BLOCKED_KW.includes(n.nativeId || '') || !!NODE_POLICY[n.id]?.blockReason
   return roots.map((g: any) => {
     const p = g?.route?.params?.url?.params || {}
-    return {
+    return applyNodePolicy({
       id: `kw:${p.categoryId || ''}`,
       name: String(g.name || g.lable || ''),
       nativeId: p.categoryId ? String(p.categoryId) : undefined,
@@ -87,10 +134,10 @@ export async function kwCatalog(): Promise<CatalogNode[]> {
             name: String(c.name || c.lable || ''),
             nativeId: cp.classifyId || cp.categoryId ? String(cp.classifyId || cp.categoryId) : '',
           }
-        }).filter((n: CatalogNode) => n.name && n.nativeId && n.nativeId !== 'undefined'),
+        }).filter((n: CatalogNode) => n.name && n.nativeId && n.nativeId !== 'undefined' && !blocked(n)),
       ],
-    }
-  }).filter((n: CatalogNode) => n.name && n.children?.length && !BLOCKED_KW.has(n.nativeId || ''))
+    })
+  }).filter((n: CatalogNode) => n.name && n.children?.length && !blocked(n))
 }
 
 export async function kwShelf(classifyId: string): Promise<CatalogShelf[]> {
@@ -135,8 +182,10 @@ export async function mgCatalog(): Promise<CatalogNode[]> {
       const candidate = (rawTitle && !/^推荐大组件|^单列瀑布流组件|^$/.test(compTitle))
         ? compTitle
         : (rawTitle || compTitle || `(榜单 ${ds.id})`)
-      const name = candidate.trim() || `(榜单 ${ds.id})`
-      if (name) channels.push({ id: `mg:${ds.id}`, name, nativeId: String(ds.id) })
+      const name = candidate.trim()
+      // D5/D6：无法从上游拿到真实榜名的占位项直接跳过，不展示「(榜单 N)」
+      if (!name || /^\(榜单\s*\d+\)$/.test(name)) continue
+      channels.push(applyNodePolicy({ id: `mg:${ds.id}`, name, nativeId: String(ds.id), contentKind: 'audiobook' }))
     }
   }
   return channels
@@ -163,9 +212,9 @@ export async function mgShelf(dataId: string): Promise<CatalogShelf[]> {
 }
 
 // ---------------- QQ ----------------
-// 已匿名实测有声书卡 >0 的 QQ ClassID（来源 qq-classid-enum.md 176 个全量扫描），
-// 按题材归入 8 大组（基于 Title/En/400卡数；非官方「全部分类」映射）。
-// 已剔除播客（qq:168 小宇宙）、音乐榜单解读（qq:51 巅峰榜）等越界内容。
+// D8：冻结方案 A 的 35 节点为生产基线（按题材近似归 8 大组，非官方精确映射）。
+// 官方 rdelivery 密文未解、平板点抓已证伪，后续若取得明文映射再离线替换本表。
+// 已剔除播客（qq:168 小宇宙 / qq:70）、音乐榜单解读（qq:51）等越界内容。
 export const QQ_GROUPS = ['有声小说', '人文历史', '出版文学', '知识充电', '相声曲艺', '儿童', '助眠解压', '广播剧']
 const QQ_CLASS_NODES: CatalogNode[] = ([
   ['103', '玄幻奇幻', '有声小说'], ['101', '悬疑推理', '有声小说'], ['100', '女频甜宠', '有声小说'],
@@ -179,7 +228,7 @@ const QQ_CLASS_NODES: CatalogNode[] = ([
   ['88', '宝宝巴士', '儿童'], ['89', '儿歌多多', '儿童'], ['94', '碰碰狐', '儿童'], ['193', '西游记儿童故事', '儿童'],
   ['194', '护芽专区', '儿童'], ['46', '助眠', '助眠解压'], ['15', '疗愈', '助眠解压'],
   ['135', '广播剧', '广播剧'], ['192', '喜马拉雅有声书精选', '有声小说'],
-] as [string, string, string][]).map(([nativeId, name, group]) => ({ id: `qq:${nativeId}`, name, nativeId, group }))
+] as [string, string, string][]).map(([nativeId, name, group]) => applyNodePolicy({ id: `qq:${nativeId}`, name, nativeId, group }))
 
 function uniqBooks(books: Audiobook[]): Audiobook[] {
   const seen = new Set<string>()
@@ -335,12 +384,12 @@ export async function getAudiobookCatalog(): Promise<CatalogPlatform[]> {
         biliCatalog().catch(() => [] as CatalogNode[]),
       ])
       const platforms: CatalogPlatform[] = [
-        { source: 'kw', name: '酷我', nodes: kw },
-        { source: 'bili', name: 'B站', nodes: bili },
-        { source: 'mg', name: '咪咕', nodes: mg },
-        { source: 'qq', name: 'QQ音乐', nodes: QQ_CLASS_NODES },
+        { source: 'kw', name: '酷我', nodes: kw.filter(isNodeAllowed) },
+        { source: 'bili', name: 'B站', nodes: bili.filter(isNodeAllowed) },
+        { source: 'mg', name: '咪咕', nodes: mg.filter(isNodeAllowed) },
+        { source: 'qq', name: 'QQ音乐', nodes: QQ_CLASS_NODES.filter(isNodeAllowed) },
       ]
-      if (wy.length) platforms.push({ source: 'wy', name: '网易云', nodes: wy })
+      if (wy.length) platforms.push({ source: 'wy', name: '网易云', nodes: wy.filter(isNodeAllowed) })
       if (kw.length || mg.length || wy.length || bili.length) {
         abThrottle.clearFailure('catalog', 'all')
         catalogCache = { at: Date.now(), data: platforms }
