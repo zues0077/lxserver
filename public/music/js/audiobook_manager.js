@@ -321,9 +321,21 @@
         // B 方案：Ting Reader 是个人 NAS 书库，不套公共四分类；分类条整体隐藏
         const hide = currentSource() === 'tingreader'
         box.classList.toggle('hidden', hide)
-        const isAll = currentSource() === 'all'
-        const isBili = currentSource() === 'bili'
-        if (catBox) catBox.classList.toggle('hidden', hide || state.category !== '@catalog' || !isAll)
+        const curSrc = currentSource()
+        const isAll = curSrc === 'all'
+        const isBili = curSrc === 'bili'
+        // 选具体平台（非 B站、非网关）时，直接展示该平台 App 原生分类树（平板抓包）
+        const nativePlatform = isAll || isBili || curSrc === 'gateway' || String(curSrc).startsWith('gateway:') ? '' : curSrc
+        if (catBox) catBox.classList.toggle('hidden', hide || (state.category !== '@catalog' && !nativePlatform))
+        if (nativePlatform) {
+            state.catalogPlatform = nativePlatform
+            box.innerHTML = ''
+            if (catBox) {
+                catBox.classList.remove('hidden')
+                renderCatalogTree()
+            }
+            return
+        }
         const tabs = isBili ? BILI_CATEGORY_TABS : CATEGORY_TABS
         box.innerHTML = tabs.map((c) => {
             // 仅「全部」视图显示平台真实分类树入口；选 B站 时直接用其 8 组题材分类
@@ -401,8 +413,9 @@
         const platforms = (state.catalog || []).filter((p) => (p.nodes || []).length)
         const cur = platforms.find((p) => p.source === state.catalogPlatform) || platforms[0]
         if (!cur) return null
-        // G8-6：「全部分类」= 未选节点，走全平台热门推荐，不静默落首节点
-        return { platform: cur, node: state.catalogNode || null }
+        const native = !['all', 'bili', 'tingreader', 'gateway'].includes(currentSource()) && !String(currentSource()).startsWith('gateway:')
+        // 单源原生分类：未选节点时显示该平台热门推荐，不静默落首节点；全部分类视图同理
+        return { platform: cur, node: state.catalogNode || null, native }
     }
 
     function renderCatalogShelves(shelves) {
@@ -423,7 +436,7 @@
     }
 
     async function selectCatalogPlatform(source) {
-        if (state.catalogPlatform === source) return
+        if (state.catalogPlatform === source && state.catalogNode !== undefined) return
         state.catalogPlatform = source
         state.catalogNode = null
         renderCatalogTree()
@@ -445,7 +458,14 @@
         if (empty) { empty.classList.add('hidden'); empty.classList.remove('flex') }
         const sel = currentCatalogNode()
         // G8-6：「全部分类」= 当前平台的推荐书墙，不再静默落首节点
-        if (!sel || !sel.node) { await loadRecommend(); return }
+        if (!sel || !sel.node) {
+            const shown = await loadRecommend()
+            if (sel && sel.native && shown) {
+                const only = shown[sel.platform.source]
+                if (only && only.length) renderCatalogShelves([{ title: `${sourceLabelOf(sel.platform.source) || sel.platform.name}热门推荐`, books: only }])
+            }
+            return
+        }
         const key = CATALOG_SHELF_PREFIX + sel.platform.source + '_' + sel.node.id
         const cached = readAbCache(key)
         if (cached && cached.length) renderCatalogShelves(cached)
@@ -551,6 +571,7 @@
                 recommendLoaded = true
                 if (grid) grid.innerHTML = r.html
                 if (empty && !r.flat.length) { grid.innerHTML = ''; empty.classList.remove('hidden'); empty.classList.add('flex') }
+                return
             } catch (e) {
                 const r = cached ? renderAllGroups(shownOf(cached)) : null
                 if (r && r.flat.length) {
@@ -561,8 +582,8 @@
                 } else if (grid) {
                     grid.innerHTML = '<div class="col-span-full p-8 text-center t-text-muted">分类加载失败，试试搜索书名</div>'
                 }
+                return
             }
-            return
         }
         // Ting Reader 单源视图：直接列出整个 NAS 书库（分页）
         if (state.source === 'tingreader') {
@@ -609,8 +630,10 @@
             }
             // 「全部」视图：网络区秒显后，异步把 Ting 区换成合集折叠分组
             if (state.source === 'all') loadTingSeries(data.groups || {})
+            return { source: recommendSource, list: flat }
         } catch (e) {
             if (grid) grid.innerHTML = '<div class="col-span-full p-8 text-center t-text-muted">推荐加载失败，试试搜索书名</div>'
+            return null
         }
     }
 
@@ -659,6 +682,12 @@
         state.catalogPlatform = ''
         state.catalogNode = null
         renderCategories()
+        const nativePlatform = !['all', 'bili', 'tingreader', 'gateway'].includes(state.source) && !String(state.source).startsWith('gateway:')
+        if (nativePlatform) {
+            await loadCatalog()
+            if (state.category === '@catalog') await loadCatalogShelf()
+            return
+        }
         const nasSel = $('ab-nas-select')
         if (state.source === 'tingreader') {
             if (nasSel) nasSel.classList.remove('hidden')
@@ -755,7 +784,7 @@
         $('ab-detail-author').textContent = book.author || sourceLabelOf(book.source)
         $('ab-detail-count').textContent = book.chaptersCount ? `共 ${book.chaptersCount} 集` : ''
         const offlineBtn = $('ab-offline-cache')
-        if (offlineBtn) offlineBtn.classList.toggle('hidden', !OFFLINE_SUPPORTED.has(book.source))
+        if (offlineBtn) offlineBtn.classList.toggle('hidden', !offlineAllowed(book.source) || OFFLINE_SINGLE_ONLY.has(book.source))
         const cover = $('ab-detail-cover')
         if (cover) {
             cover.onerror = function () { onCoverError(this, book.source) }
@@ -1120,7 +1149,10 @@
                 payNote.classList.toggle('hidden', !hasPay)
                 if (hasPay) payNote.textContent = `本源部分章节需 ${payLabelOf(state.chapters[0]?.source || book.source)}，点击锁定章节可前往账号页绑定`
             }
+            const offlineBtn = $('ab-offline-cache')
+            if (offlineBtn) offlineBtn.classList.toggle('hidden', !offlineAllowed(book.source) || OFFLINE_SINGLE_ONLY.has(book.source))
             await loadProgress()
+            await refreshOfflineChapters()
             renderChapters()
         } catch (e) {
             if (listEl) listEl.innerHTML = `<div class="p-8 text-center text-red-500">加载失败：${esc(e.message || e)}</div>`
@@ -1151,6 +1183,11 @@
             state.offlineChapters = new Set(((data && data.chapters) || []).map(c => String(c.chapterId)))
         } catch (_) { state.offlineChapters = new Set() }
     }
+    function offlineMaxPerEnqueue(src) {
+        if (src === 'bili' || src === 'kw') return 20
+        if (src === 'mg' || String(src || '').startsWith('gateway:')) return 10
+        return 1
+    }
     async function enqueueOffline(chapters, label) {
         const src = state.detail && state.detail.source
         if (!state.detail || !offlineAllowed(src)) {
@@ -1163,6 +1200,7 @@
         }
         const eligible = chapters.filter(c => chapterPermission(c) === 'free')
         if (!eligible.length) { toast('warning', '没有可缓存的免费章节'); return }
+        const paidSkipped = chapters.length - eligible.length
         const body = {
             source: state.detail.source,
             bookId: state.detail.id,
@@ -1177,15 +1215,29 @@
         }
         const dur = body.chapters.reduce((a, c) => a + c.durationSec, 0)
         const estMB = Math.round((dur * 24000 + body.chapters.length * 2 * 1024 * 1024) / 1024 / 1024)
-        if (!confirm(`离线缓存 ${body.chapters.length} 集（${label || ''}）到服务器独立有声书目录？\n预计占用约 ${estMB} MB，按 ${sourceLabelOf(state.detail.source) || state.detail.source} 限速串行下载。`)) return
+        // 单集免确认；批量保留确认（防误触写 NAS），并汇总需用户注意的异常
+        if (body.chapters.length > 1 &&
+            !confirm(`离线缓存 ${body.chapters.length} 集（${label || ''}）到服务器独立有声书目录？\n预计占用约 ${estMB} MB${paidSkipped ? `，跳过 ${paidSkipped} 集付费/试听` : ''}，按 ${sourceLabelOf(state.detail.source) || state.detail.source} 限速串行下载。`)) return
         try {
             const data = await api('/offline/enqueue', { method: 'POST', body: JSON.stringify(body) })
             const n = (data && data.queued && data.queued.length) || 0
             const skip = (data && data.skipped && data.skipped.length) || 0
-            toast('info', `已加入离线缓存队列 ${n} 集${skip ? `，跳过 ${skip} 集（已缓存/受限）` : ''}；可在下载管理抽屉查看进度`)
+            const truncated = (data && data.truncated) || 0
+            // 常规成功只写日志/抽屉状态，异常才汇总提示一次
+            console.log('[有声书离线] 入队结果', n, '跳过', skip, '截断', truncated)
+            const notes = []
+            if (data && data.paidSkipped) notes.push(`付费/试听跳过 ${data.paidSkipped} 集`)
+            if (skip) notes.push(`已缓存跳过 ${skip} 集`)
+            if (truncated) notes.push(`超出单次上限截断 ${truncated} 集`)
+            if (notes.length) toast('info', notes.join('；'))
+            if (window.AudiobookOfflineManager) window.AudiobookOfflineManager.refresh()
             await refreshOfflineChapters()
             renderChapters()
-        } catch (e) { toast('warning', '离线缓存入队失败：' + (e.message || e)) }
+        } catch (e) {
+            let msg = '离线缓存入队失败：' + (e.message || e)
+            if (e.message && e.message.includes('空间不足')) msg += '（请到下载管理抽屉清理旧缓存）'
+            toast('warning', msg)
+        }
     }
     function openOfflineCache() {
         const src = state.detail && state.detail.source
@@ -1197,19 +1249,22 @@
             toast('info', '网易云 / QQ 仅支持单集手动离线缓存：请点章节行右侧下载图标逐集缓存，避免账号限流与付费误缓存')
             return
         }
-        const free = state.chapters.filter(c => chapterPermission(c) === 'free')
-        if (!free.length) { toast('warning', '本书没有可离线缓存的免费章节'); return }
-        const chapters = free.slice(0, 20).map((c, i) => ({
-            ...c, durationSec: durationToSec(c.durationSec || c.duration),
+        // 按当前展示顺序（含倒序/分页）传入全部已加载免费章，不再 slice(0,20)
+        const ordered = orderedIndices().map(i => state.chapters[i])
+        const free = ordered.filter(c => chapterPermission(c) === 'free').map((c, i) => ({
+            ...c, durationSec: durationToSec(c.durationSec || c.duration), displayNo: i + 1,
         }))
+        if (!free.length) { toast('warning', '本书没有可离线缓存的免费章节'); return }
         if (window.AudiobookOfflinePanel) {
             window.AudiobookOfflinePanel.open({
-                book: state.detail, chapters,
-                initialIndices: chapters.map((_, i) => i),
+                book: state.detail, chapters: free,
+                cachedIds: state.offlineChapters || new Set(),
+                maxPerEnqueue: offlineMaxPerEnqueue(src),
+                initialIndices: free.slice(0, offlineMaxPerEnqueue(src)).map((_, i) => i),
                 onConfirm: chosen => enqueueOffline(chosen, '选集'),
             })
         } else {
-            enqueueOffline(chapters, '前 20 集')
+            enqueueOffline(free.slice(0, offlineMaxPerEnqueue(src)), '前若干集')
         }
     }
     async function cacheOfflineChapter(idx) {

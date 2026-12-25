@@ -2,8 +2,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
 import * as fileCache from './fileCache'
-import { extFromUrl } from './musicAccount/http'
 import * as offlineIndex from './audiobook/offlineIndex'
+import { cachePolicyOf } from './audiobook/offlinePolicy'
 import * as offlineCache from './audiobook/offlineCache'
 
 export type ServerDownloadStatus = 'waiting' | 'downloading' | 'tagging' | 'paused' | 'finished' | 'exists' | 'error'
@@ -182,7 +182,13 @@ const loadTasks = () => {
         pausedByUser: !!raw.pausedByUser,
         attempts: Number(raw.attempts || 0),
       }
-      tasks.set(taskMapKey(task.username, task.id), task)
+      // 替代 policyVersion：重启恢复时按当前策略重算 minGapMs，禁用源任务直接不恢复
+      const restoredPolicy = task.courseKind === 'audiobook' ? cachePolicyOf(task.source || '') : null
+      if (task.courseKind === 'audiobook' && (!restoredPolicy || !restoredPolicy.enabled)) continue
+      tasks.set(taskMapKey(task.username, task.id), {
+        ...task,
+        minGapMs: task.courseKind === 'audiobook' ? (restoredPolicy?.minGapMs || 0) : task.minGapMs,
+      })
     }
     console.log(`[下载队列] 已恢复 ${tasks.size} 个持久化下载任务`)
   } catch (err) {
@@ -242,7 +248,7 @@ const runTask = async (task: ServerDownloadTask) => {
 
     if (task.courseKind === 'audiobook' && task.offlineMeta) {
       // 有声书章节走独立离线目录，不碰 fileCache 三目录与歌曲防投毒守卫
-      await offlineCache.saveChapter({
+      const saved = await offlineCache.saveChapter({
         username: task.username,
         meta: task.offlineMeta,
         url: resolved.url,
@@ -256,8 +262,7 @@ const runTask = async (task: ServerDownloadTask) => {
         },
       })
       if (controller.signal.aborted) return
-      offlineIndex.recordSuccess(task.username, task.offlineMeta,
-        offlineIndex.chapterFilePath(task.username, task.offlineMeta, extFromUrl(resolved.url)), task.received)
+      offlineIndex.recordSuccess(task.username, task.offlineMeta, saved.filename, saved.sizeBytes)
       task.status = 'finished'
       task.progress = 100
       task.speed = 0

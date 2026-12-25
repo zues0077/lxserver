@@ -1,4 +1,4 @@
-/* 有声书离线缓存选集面板（替换 confirm/prompt，复用现有 t-bg/t-border 样式） */
+/* 有声书离线缓存选集面板（区间 + 勾选，复用现有 t-bg/t-border 样式，不新增 view- 前缀 DOM） */
 (function () {
   'use strict'
   let mask = null
@@ -13,18 +13,32 @@
     mask = null
     current = null
   }
+  function clampSelection() {
+    if (!current) return
+    const limit = current.maxPerEnqueue || 20
+    if (selected.size <= limit) return
+    const keep = new Set()
+    for (const i of selected) {
+      if (keep.size >= limit) break
+      keep.add(i)
+    }
+    selected = keep
+  }
   function render() {
     if (!mask || !current) return
-    const { book, chapters, onConfirm } = current
+    clampSelection()
+    const { chapters, cachedIds } = current
     const list = document.getElementById('ab-offline-panel-list')
     if (!list) return
     list.innerHTML = chapters.map((c, i) => {
       const idx = String(i)
       const on = selected.has(idx)
+      const cached = cachedIds && cachedIds.has(String(c.id))
+      const no = c.displayNo || (i + 1)
       return `<label class="flex items-center gap-2 px-2 py-1.5 border-b t-border-main cursor-pointer hover:t-bg-main">
-        <input type="checkbox" data-idx="${idx}" ${on ? 'checked' : ''} class="ab-offline-cb accent-emerald-500">
-        <span class="w-6 text-xs t-text-muted">${i + 1}</span>
-        <span class="flex-1 text-xs truncate">${esc(c.title || `第${i + 1}集`)}</span>
+        <input type="checkbox" data-idx="${idx}" ${on ? 'checked' : ''} ${cached ? 'disabled' : ''} class="ab-offline-cb accent-emerald-500">
+        <span class="w-8 text-xs t-text-muted">${no}</span>
+        <span class="flex-1 text-xs truncate">${esc(c.title || `第${no}集`)}${cached ? '<span class="text-emerald-500 ml-1">已缓存</span>' : ''}</span>
         ${c.duration ? `<span class="text-[10px] t-text-muted">${esc(c.duration)}</span>` : ''}
       </label>`
     }).join('')
@@ -42,12 +56,16 @@
     if (!stat || !current) return
     const dur = current.chapters.reduce((a, c, i) => a + (selected.has(String(i)) ? (Number(c.durationSec) || 0) : 0), 0)
     const mb = Math.round((dur * 24000 + selected.size * 2 * 1024 * 1024) / 1024 / 1024)
-    stat.textContent = `已选 ${selected.size} 集 · 预计 ≈ ${mb} MB`
+    const limit = current.maxPerEnqueue || 20
+    stat.textContent = `已选 ${selected.size} 集（单次上限 ${limit}）· 预计 ≈ ${mb} MB` +
+      (current.truncatedHint ? ` · ${current.truncatedHint}` : '')
   }
   function open(opts) {
     close()
     current = opts
     selected = new Set((opts.initialIndices || []).map(String))
+    const limit = opts.maxPerEnqueue || 20
+    const n = opts.chapters.length
     mask = document.createElement('div')
     mask.id = 'ab-offline-panel'
     mask.className = 'fixed inset-0 z-[80] flex items-center justify-center bg-black/50 p-4'
@@ -55,14 +73,17 @@
       <div class="p-4 border-b t-border-main flex items-center justify-between">
         <div>
           <h3 class="text-sm font-bold t-text-main">离线缓存 · ${esc(opts.book.title || '')}</h3>
-          <p class="text-[11px] t-text-muted mt-0.5">仅免费整集；保存到服务器独立有声书目录（按插件 / 书名 / 集序）</p>
+          <p class="text-[11px] t-text-muted mt-0.5">仅免费整集；保存到服务器独立有声书目录（按插件 / 书名 / 集序），单次最多 ${limit} 集</p>
         </div>
         <button id="ab-offline-close" class="p-1 t-text-muted hover:text-red-500"><i class="fas fa-times"></i></button>
       </div>
-      <div class="px-4 py-2 flex items-center gap-2 border-b t-border-main text-xs">
-        <button data-act="next20" class="px-2 py-1 rounded t-bg-main hover:t-bg-page">后续 20 集</button>
-        <button data-act="first20" class="px-2 py-1 rounded t-bg-main hover:t-bg-page">前 20 集</button>
-        <button data-act="all" class="px-2 py-1 rounded t-bg-main hover:t-bg-page">全选（最多 20 集）</button>
+      <div class="px-4 py-2 flex items-center gap-2 border-b t-border-main text-xs flex-wrap">
+        <input id="ab-offline-from" type="number" min="1" max="${n}" placeholder="起始集" class="w-16 px-1.5 py-1 rounded t-bg-main border t-border-main">
+        <span class="t-text-muted">—</span>
+        <input id="ab-offline-to" type="number" min="1" max="${n}" placeholder="结束集" class="w-16 px-1.5 py-1 rounded t-bg-main border t-border-main">
+        <button id="ab-offline-range" class="px-2 py-1 rounded t-bg-main hover:t-bg-page">选区间</button>
+        <button data-act="head" class="px-2 py-1 rounded t-bg-main hover:t-bg-page">第 1~${Math.min(limit, n)} 集</button>
+        <button data-act="tail" class="px-2 py-1 rounded t-bg-main hover:t-bg-page">最后 ${Math.min(limit, n)} 集</button>
         <button data-act="none" class="px-2 py-1 rounded t-bg-main hover:t-bg-page">清空</button>
       </div>
       <div id="ab-offline-panel-list" class="flex-1 overflow-y-auto custom-scrollbar px-4"></div>
@@ -82,13 +103,27 @@
       close()
       if (chosen.length) opts.onConfirm(chosen)
     }
+    mask.querySelector('#ab-offline-range').onclick = () => {
+      const from = Math.max(1, parseInt(mask.querySelector('#ab-offline-from').value, 10) || 1)
+      const to = Math.min(n, parseInt(mask.querySelector('#ab-offline-to').value, 10) || from)
+      selected = new Set()
+      for (let i = from - 1; i < to && selected.size < limit; i++) {
+        if (opts.cachedIds && opts.cachedIds.has(String(opts.chapters[i].id))) continue
+        selected.add(String(i))
+      }
+      current.truncatedHint = to - from + 1 > limit ? `区间超单次上限，已截取前 ${limit} 集` : ''
+      render()
+    }
     mask.querySelectorAll('[data-act]').forEach(btn => {
       btn.onclick = () => {
-        const n = opts.chapters.length
         selected = new Set()
-        if (btn.dataset.act === 'next20') for (let i = 0; i < Math.min(20, n); i++) selected.add(String(i))
-        else if (btn.dataset.act === 'first20') for (let i = Math.max(0, n - 20); i < n; i++) selected.add(String(i))
-        else if (btn.dataset.act === 'all') for (let i = 0; i < Math.min(20, n); i++) selected.add(String(i))
+        current.truncatedHint = ''
+        if (btn.dataset.act === 'head') for (let i = 0; i < Math.min(limit, n) && selected.size < limit; i++) {
+          if (!(opts.cachedIds && opts.cachedIds.has(String(opts.chapters[i].id)))) selected.add(String(i))
+        }
+        else if (btn.dataset.act === 'tail') for (let i = Math.max(0, n - limit); i < n && selected.size < limit; i++) {
+          if (!(opts.cachedIds && opts.cachedIds.has(String(opts.chapters[i].id)))) selected.add(String(i))
+        }
         render()
       }
     })

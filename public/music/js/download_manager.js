@@ -625,6 +625,10 @@ class DownloadManager {
                 window.updateSideDrawerBackdrop();
             }
             this.syncServerQueue(true);
+            // 有声书缓存分组同步刷新（失败/排队状态与音乐队列分开）
+            if (window.AudiobookOfflineManager && typeof window.AudiobookOfflineManager.refresh === 'function') {
+                window.AudiobookOfflineManager.refresh();
+            }
         } else {
             this.drawer.classList.add('translate-x-full');
             if (typeof window.updateSideDrawerBackdrop === 'function') {

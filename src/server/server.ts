@@ -10001,19 +10001,21 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               if (source.startsWith('gateway:') && !/^[A-Za-z0-9_-]{1,40}$/.test(source.slice(8))) throw new Error('网关插件名不合法')
               const rawChapters: any[] = Array.isArray(p.chapters) ? p.chapters : []
               if (!rawChapters.length) throw new Error('没有可缓存的章节')
-              // 单集手动模式（maxChaptersPerEnqueue=0）：只允许 1 集；批量模式按策略上限截断
-              const limit = policy.maxChaptersPerEnqueue > 0 ? policy.maxChaptersPerEnqueue : (policy.allowSingle ? 1 : 0)
-              const chapters = rawChapters.slice(0, limit)
-              if (!chapters.length) throw new Error('该源未开放离线缓存')
               const bookTitle = String(p.bookTitle || bookId).slice(0, 120)
               const author = String(p.author || '').slice(0, 120)
               const cover = String(p.cover || '').slice(0, 500)
-              const queued = []
+              // 先 eligibility + hasChapter 去重，再按策略上限截断，避免「前 20 集已缓存导致 21~40 集全被截掉」
+              const candidates: any[] = []
               const skipped = []
-              for (let i = 0; i < chapters.length; i++) {
-                const c = chapters[i]
+              let paidSkipped = 0
+              for (let i = 0; i < rawChapters.length; i++) {
+                const c = rawChapters[i]
                 const chapterId = String(c.id || c.chapterId || '')
-                if (!chapterId || !isOfflineEligible(c)) { skipped.push({ chapterId, reason: '付费或试听章节不可离线缓存' }); continue }
+                if (!chapterId || !isOfflineEligible(c)) {
+                  skipped.push({ chapterId, reason: '付费或试听章节不可离线缓存' })
+                  paidSkipped++
+                  continue
+                }
                 const meta = {
                   source, bookId, bookTitle, author, cover, chapterId,
                   chapterTitle: String(c.title || `第${i + 1}集`).slice(0, 200),
@@ -10021,10 +10023,24 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                   durationSec: Number(c.durationSec || 0) || 0,
                 }
                 if (audiobookOfflineIndex.hasChapter(username, meta)) { skipped.push({ chapterId, reason: '已缓存' }); continue }
+                candidates.push({ c, meta, chapterId })
+              }
+              const limit = policy.maxChaptersPerEnqueue > 0 ? policy.maxChaptersPerEnqueue : (policy.allowSingle ? 1 : 0)
+              const truncated = Math.max(0, candidates.length - limit)
+              const chapters = candidates.slice(0, limit)
+              if (!chapters.length) throw new Error('没有可新增的章节')
+              const estimateBytes = audiobookOfflineIndex.estimateSpaceBytes(chapters.map(({ c }) => Number(c.durationSec || 0)), chapters.length)
+              // 配额检查必须在 enqueue 之前：否则 507 时任务已入队并照常下载，会突破 20GB 上限
+              const usage = audiobookOfflineIndex.checkQuota(username, estimateBytes)
+              if (!usage.ok) {
+                sendJson(req, res, 507, { success: false, error: '有声书离线缓存空间不足', usedBytes: usage.usedBytes, limitBytes: usage.limitBytes, estimateBytes })
+                return
+              }
+              const queued = chapters.map(({ c, meta, chapterId }) => {
                 const songInfo = c.songInfo && typeof c.songInfo === 'object' ? c.songInfo : {
                   source, id: chapterId, name: meta.chapterTitle,
                 }
-                queued.push({
+                return {
                   songInfo: { ...songInfo, source, id: String(songInfo.id || songInfo.songmid || chapterId), _abOfflineChapter: true },
                   quality: '128k',
                   courseKind: 'audiobook' as const,
@@ -10032,16 +10048,10 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                   groupKey: `${source}:${bookId}`,
                   minGapMs: policy.minGapMs,
                   offlineMeta: meta,
-                })
-              }
-              const result = queued.length ? serverDownloadQueue.enqueue(username, queued) : []
-              const estimateBytes = audiobookOfflineIndex.estimateSpaceBytes(chapters.map(c => Number(c.durationSec || 0)), chapters.length)
-              const usage = audiobookOfflineIndex.checkQuota(username, estimateBytes)
-              if (!usage.ok) {
-                sendJson(req, res, 507, { success: false, error: '有声书离线缓存空间不足', usedBytes: usage.usedBytes, limitBytes: usage.limitBytes, estimateBytes })
-                return
-              }
-              sendJson(req, res, 200, { success: true, queued: result, skipped, estimateBytes, usage })
+                }
+              })
+              const result = serverDownloadQueue.enqueue(username, queued)
+              sendJson(req, res, 200, { success: true, queued: result, skipped, truncated, paidSkipped, estimateBytes, usage })
             } catch (err: any) {
               sendJson(req, res, 400, { success: false, error: err?.message || '离线缓存入队失败' })
             }
