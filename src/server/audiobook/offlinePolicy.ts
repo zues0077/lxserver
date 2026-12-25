@@ -5,7 +5,7 @@
 export interface AudiobookCachePolicy {
   enabled: boolean
   /** 取链方式：bili/kw/mg/wy/qq 直调专用取链器，避免 9 源换源探测与跨书污染 */
-  resolverKind: 'bili' | 'kw' | 'mg' | 'wy' | 'qq' | 'disabled'
+  resolverKind: 'bili' | 'kw' | 'mg' | 'wy' | 'qq' | 'gateway' | 'disabled'
   minGapMs: number
   /** 单用户同书单次入队上限 */
   maxChaptersPerEnqueue: number
@@ -66,8 +66,31 @@ export const AUDIOBOOK_CACHE_POLICY: Record<string, AudiobookCachePolicy> = {
   tingreader: { enabled: false, resolverKind: 'disabled', minGapMs: 0, maxChaptersPerEnqueue: 0, allowSingle: false, riskFailThreshold: 0, cooldownMs: 0 },
 }
 
+/** 网关插件白名单：仅通过权限/试听归一实测的插件才开放小批量；legado 等有试听冒充免费实证的禁止 */
+export const GATEWAY_OFFLINE_WHITELIST = new Set(['fanqie', 'qtfm'])
+export function gatewayPluginOf(source: string): string {
+  const s = String(source || '')
+  return s.startsWith('gateway:') ? s.slice(8) : ''
+}
+export function isGatewayOfflineAllowed(source: string): boolean {
+  return GATEWAY_OFFLINE_WHITELIST.has(gatewayPluginOf(source))
+}
+
 export function cachePolicyOf(source: string): AudiobookCachePolicy {
-  return AUDIOBOOK_CACHE_POLICY[String(source || '')] || { enabled: false, resolverKind: 'disabled', minGapMs: 0, maxChaptersPerEnqueue: 0, allowSingle: false, riskFailThreshold: 0, cooldownMs: 0 }
+  const found = AUDIOBOOK_CACHE_POLICY[String(source || '')]
+  if (found) return found
+  if (isGatewayOfflineAllowed(source)) {
+    return {
+      enabled: true,
+      resolverKind: 'gateway',
+      minGapMs: 400,
+      maxChaptersPerEnqueue: 10,
+      allowSingle: true,
+      riskFailThreshold: 2,
+      cooldownMs: 60 * 1000,
+    }
+  }
+  return { enabled: false, resolverKind: 'disabled', minGapMs: 0, maxChaptersPerEnqueue: 0, allowSingle: false, riskFailThreshold: 0, cooldownMs: 0 }
 }
 
 /** 章节是否允许离线缓存：只收免费整集，拒 VIP/单购/试听/不可用 */

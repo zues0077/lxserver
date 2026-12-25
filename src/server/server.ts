@@ -9945,6 +9945,8 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               if (source === 'mg' && !/^[A-Za-z0-9_-]{1,80}$/.test(bookId)) throw new Error('咪咕有声书 bookId 不合法')
               if (source === 'wy' && !/^\d{3,20}$/.test(bookId)) throw new Error('网易云有声书 bookId 不合法')
               if (source === 'qq' && !/^\d{3,20}$/.test(bookId)) throw new Error('QQ 有声书 bookId 不合法')
+              if (source.startsWith('gateway:') && !/^[A-Za-z0-9_-]{1,60}:[A-Za-z0-9:._-]{1,160}$/.test(bookId)) throw new Error('网关有声书 bookId 不合法')
+              if (source.startsWith('gateway:') && !/^[A-Za-z0-9_-]{1,40}$/.test(source.slice(8))) throw new Error('网关插件名不合法')
               const rawChapters: any[] = Array.isArray(p.chapters) ? p.chapters : []
               if (!rawChapters.length) throw new Error('没有可缓存的章节')
               // 单集手动模式（maxChaptersPerEnqueue=0）：只允许 1 集；批量模式按策略上限截断
@@ -17096,6 +17098,17 @@ export const startServer = async (port: number, ip: string) => {
           throw new Error('QQ 章节原源取链失败，禁止跨源换书缓存')
         }
         return { url: resolved.url, quality: resolved.quality, songInfo: resolved.songInfo, requestedSource: 'qq', downloadSource: resolved.downloadSource }
+      }
+      if (policy.resolverKind === 'gateway') {
+        // 网关白名单插件：全部经 /audio 现取现用（同源代理化），禁跨源换书；
+        // 试听/付费信号由 detailGateway 的 permission 与 /audio 二次判定双重把关。
+        const songInfo = task.songInfo || {}
+        if (songInfo._abNeedPay === true || songInfo._abIsPreview === true || songInfo._abSampleDuration) {
+          throw new Error('网关该章节需付费或仅试听，禁止离线缓存')
+        }
+        const audio = await gwAdapter.gatewayAudio(String(songInfo._gwChapterId || songInfo.id || ''))
+        if (!audio?.url) throw new Error('网关取链为空')
+        return { url: audio.url, quality: '128k', songInfo, requestedSource: 'gateway', downloadSource: 'gateway' }
       }
       throw new Error(`未实现的离线取链策略: ${policy.resolverKind}`)
     }
