@@ -9732,24 +9732,45 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         return
       }
       // Ting Reader 合集整组连播：一次拿齐合集内所有书的所有章节，组装成可播 songInfo + _abProgress
+      // G7-03：Ting Reader 合集整组连播 30min 内存缓存 + inflight 去重（7MB/7473 集，避免每次重拉）
+      const seriesCache = new Map<string, { at: number; data: any }>()
+      const seriesInflight = new Map<string, Promise<any>>()
       if (pathname === '/api/music/audiobook/tingreader/series/chapters' && req.method === 'GET') {
-        try {
-          const id = urlObj.searchParams.get('id') || '' // `${nasId}:${seriesId}`
+        const t0 = Date.now()
+        const id = urlObj.searchParams.get('id') || '' // `${nasId}:${seriesId}`
+        const hit = seriesCache.get(id)
+        if (hit && Date.now() - hit.at < 30 * 60 * 1000) {
+          audiobookStats.recordCache(true)
+          audiobookStats.recordRequest('/tingreader/series/chapters', Date.now() - t0, true, 'tingreader')
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify(hit.data))
+          return
+        }
+        audiobookStats.recordCache(false)
+        const running = seriesInflight.get(id)
+        if (running) {
+          const data = await running
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify(data))
+          return
+        }
+        const task = (async () => {
           const sep = id.indexOf(':')
-          if (sep <= 0) { res.writeHead(400, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: '需要合法的合集 id' })); return }
+          if (sep <= 0) throw Object.assign(new Error('需要合法的合集 id'), { httpStatus: 400 })
           const nasId = id.slice(0, sep)
           const seriesId = id.slice(sep + 1)
           const ctx = getTingContext(nasId, req)
           const nas = tingAccounts.getNasById(nasId)
-          if (!nas) throw new Error('Ting Reader NAS 不存在')
+          if (!nas) throw Object.assign(new Error('Ting Reader NAS 不存在'), { httpStatus: 404 })
           const series = await tingAdapter.getSeries(nas, ctx.baseUrl, seriesId)
-          if (!series) { res.writeHead(404, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: '合集不存在' })); return }
+          if (!series) throw Object.assign(new Error('合集不存在'), { httpStatus: 404 })
           const list: any[] = []
           const books: any[] = []
-          // 书按合集内顺序，逐本拉全章节（并发 4），保持书序+章序
+          // 书按合集内顺序，逐本拉全章节（并发 4，批次间 150ms 控频）
           const finals: any[] = []
           for (const b of series.books) finals.push({ b })
           for (let i = 0; i < finals.length; i += 4) {
+            if (i > 0) await new Promise(r => setTimeout(r, 150))
             const batch = finals.slice(i, i + 4)
             const results = await Promise.all(batch.map(async ({ b }) => {
               const chapters = await tingAdapter.getAllChapters(nas, ctx.baseUrl, b.id).catch(() => [])
@@ -9780,11 +9801,23 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               }
             }
           }
+          const data = { books, list, total: list.length }
+          if (data.list.length) {
+            if (seriesCache.size >= 30) seriesCache.delete(seriesCache.keys().next().value!)
+            seriesCache.set(id, { at: Date.now(), data })
+          }
+          return data
+        })().finally(() => { seriesInflight.delete(id) })
+        seriesInflight.set(id, task)
+        try {
+          const data = await task
+          audiobookStats.recordRequest('/tingreader/series/chapters', Date.now() - t0, true, 'tingreader', { empty: !data.list.length })
           res.writeHead(200, { 'Content-Type': 'application/json' })
-          res.end(JSON.stringify({ books, list, total: list.length }))
+          res.end(JSON.stringify(data))
         } catch (err: any) {
+          audiobookStats.recordRequest('/tingreader/series/chapters', Date.now() - t0, false, 'tingreader')
           console.error('[有声书] Ting Reader 合集章节加载失败:', err)
-          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.writeHead(err?.httpStatus || 500, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ error: err?.message || '合集章节加载失败', books: [], list: [], total: 0 }))
         }
         return

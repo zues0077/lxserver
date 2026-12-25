@@ -35,6 +35,7 @@ import * as gateway from './gateway'
 import { normalizeGwPermission } from './gatewayContract'
 import * as catalog from './catalog'
 import * as audiobookStats from './stats'
+import * as abThrottle from './throttle'
 import { readDetailDiskCache, writeDetailDiskCache } from './detailDiskCache'
 
 export type AudiobookSource = 'kw' | 'bili' | 'wy' | 'mg' | 'qq' | 'tingreader' | 'gateway' | `gateway:${string}`
@@ -673,6 +674,9 @@ export async function getCategoryRecommend(category: AudiobookCategory, req?: an
     const running = recommendInflight.get(key)
     if (running) return [s, (await running) as Audiobook[]]
     audiobookStats.recordCache(false)
+    const neg = abThrottle.checkNegative('cat', s, category)
+    if (neg.blocked) return [s, []]
+    await abThrottle.throttle(s.startsWith('gateway:') ? s : 'default')
     const wordOf = (src: string) => CATEGORY_SEARCH_WORDS[category][src] || category
     const task = (async () => {
       let list: Audiobook[] = []
@@ -687,8 +691,13 @@ export async function getCategoryRecommend(category: AudiobookCategory, req?: an
           list = r.list.slice(0, 12).map((b) => ({ ...b, sourceLabel: b.sourceLabel || label }))
         }
       } catch { list = [] }
-      // 只缓成功：全空时可能是上游抖动，不锁 30 分钟
-      if (list.length) recommendCache.set(key, { at: Date.now(), list })
+      // 只缓成功：全空时可能是上游抖动，不锁 30 分钟；短负缓存 45s 防同轮重试风暴
+      if (list.length) {
+        abThrottle.clearFailure('cat', s, category)
+        recommendCache.set(key, { at: Date.now(), list })
+      } else {
+        abThrottle.recordFailure('cat', s, category, '分类推荐为空')
+      }
       return list
     })().finally(() => { recommendInflight.delete(key) })
     recommendInflight.set(key, task)

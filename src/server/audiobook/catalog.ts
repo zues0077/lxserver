@@ -19,6 +19,7 @@
 import type { Audiobook } from './index'
 import { biliCatalog, biliShelf } from './index'
 import * as audiobookStats from './stats'
+import * as abThrottle from './throttle'
 // musicAccount 在 server 运行时由全局注入，动态 require 避免 ESM 初始化顺序问题
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const musicAccount = require('../musicAccount')
@@ -305,21 +306,35 @@ export async function getAudiobookCatalog(): Promise<CatalogPlatform[]> {
     return catalogCache.data
   }
   audiobookStats.recordCache(false)
-  const [kw, mg, wy, bili] = await Promise.all([
-    kwCatalog().catch(() => [] as CatalogNode[]),
-    mgCatalog().catch(() => [] as CatalogNode[]),
-    wyCatalog().catch(() => [] as CatalogNode[]),
-    biliCatalog().catch(() => [] as CatalogNode[]),
-  ])
-  const platforms: CatalogPlatform[] = [
-    { source: 'kw', name: '酷我', nodes: kw },
-    { source: 'bili', name: 'B站', nodes: bili },
-    { source: 'mg', name: '咪咕', nodes: mg },
-    { source: 'qq', name: 'QQ音乐', nodes: QQ_CLASS_NODES },
-  ]
-  if (wy.length) platforms.push({ source: 'wy', name: '网易云', nodes: wy })
-  if (kw.length || mg.length || wy.length || bili.length) catalogCache = { at: Date.now(), data: platforms }
-  return platforms
+  const neg = abThrottle.checkNegative('catalog', 'all')
+  if (neg.blocked) throw new Error(`分类树上游暂不可用（${Math.ceil(neg.retryAfterMs / 1000)}s 后重试）: ${neg.message}`)
+  try {
+    return await abThrottle.dedupe('catalog:all', async () => {
+      const [kw, mg, wy, bili] = await Promise.all([
+        kwCatalog().catch(() => [] as CatalogNode[]),
+        mgCatalog().catch(() => [] as CatalogNode[]),
+        wyCatalog().catch(() => [] as CatalogNode[]),
+        biliCatalog().catch(() => [] as CatalogNode[]),
+      ])
+      const platforms: CatalogPlatform[] = [
+        { source: 'kw', name: '酷我', nodes: kw },
+        { source: 'bili', name: 'B站', nodes: bili },
+        { source: 'mg', name: '咪咕', nodes: mg },
+        { source: 'qq', name: 'QQ音乐', nodes: QQ_CLASS_NODES },
+      ]
+      if (wy.length) platforms.push({ source: 'wy', name: '网易云', nodes: wy })
+      if (kw.length || mg.length || wy.length || bili.length) {
+        abThrottle.clearFailure('catalog', 'all')
+        catalogCache = { at: Date.now(), data: platforms }
+      } else {
+        abThrottle.recordFailure('catalog', 'all', '', '所有平台分类树为空')
+      }
+      return platforms
+    })
+  } catch (e) {
+    abThrottle.recordFailure('catalog', 'all', '', String((e as any)?.message || e))
+    throw e
+  }
 }
 
 const shelfCache = new Map<string, { at: number; shelves: CatalogShelf[] }>()
@@ -340,17 +355,29 @@ export async function getAudiobookShelf(source: string, nodeId: string): Promise
   audiobookStats.recordCache(false)
   const running = shelfInflight.get(key)
   if (running) return running
+  const neg = abThrottle.checkNegative('shelf', source, nodeId)
+  if (neg.blocked) throw new Error(`分类书单上游暂不可用（${Math.ceil(neg.retryAfterMs / 1000)}s 后重试）: ${neg.message}`)
+  await abThrottle.throttle(source)
   const task = (async () => {
     let shelves: CatalogShelf[]
-    if (source === 'kw') shelves = await kwShelf(nodeId.replace(/^kw:/, ''))
-    else if (source === 'bili') shelves = await biliShelf(nodeId)
-    else if (source === 'mg') shelves = await mgShelf(nodeId.replace(/^mg:/, ''))
-    else if (source === 'qq') shelves = await qqShelf(nodeId.replace(/^qq:/, ''))
-    else if (source === 'wy') shelves = await wyShelf(nodeId)
-    else throw new Error(`不支持的分类来源: ${source}`)
-    if (shelves.some((x) => x.books && x.books.length))
-      setBoundedCache(shelfCache, key, { at: Date.now(), shelves })
-    return shelves
+    try {
+      if (source === 'kw') shelves = await kwShelf(nodeId.replace(/^kw:/, ''))
+      else if (source === 'bili') shelves = await biliShelf(nodeId)
+      else if (source === 'mg') shelves = await mgShelf(nodeId.replace(/^mg:/, ''))
+      else if (source === 'qq') shelves = await qqShelf(nodeId.replace(/^qq:/, ''))
+      else if (source === 'wy') shelves = await wyShelf(nodeId)
+      else throw new Error(`不支持的分类来源: ${source}`)
+      if (shelves.some((x) => x.books && x.books.length)) {
+        abThrottle.clearFailure('shelf', source, nodeId)
+        setBoundedCache(shelfCache, key, { at: Date.now(), shelves })
+      } else {
+        abThrottle.recordFailure('shelf', source, nodeId, '分类书单为空')
+      }
+      return shelves
+    } catch (e) {
+      abThrottle.recordFailure('shelf', source, nodeId, String((e as any)?.message || e))
+      throw e
+    }
   })().finally(() => { shelfInflight.delete(key) })
   shelfInflight.set(key, task)
   return task
