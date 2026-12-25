@@ -23,7 +23,7 @@ test('qq 已注册为有声书基础源', () => {
   assert.ok(AUDIOBOOK_SOURCES.includes('qq'))
   assert.equal(isAudiobookSource('qq'), true)
   assert.ok(indexSrc.includes("case 'qq': return qq.searchQQ"), '搜索未接 qq')
-  assert.ok(indexSrc.includes("case 'qq': return qq.detailQQ"), '详情未接 qq')
+  assert.ok(indexSrc.includes("case 'qq': data = await qq.detailQQ(bookId, page); break"), '详情未接 qq')
 })
 
 test('QQ 有声书链路关键参数（albumID 整数 / guid 字符串 / 长音频标记）', () => {

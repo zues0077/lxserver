@@ -965,6 +965,11 @@ const GATEWAY_DETAIL_TTL = 30 * 60 * 1000
 const gatewayDetailCache = new Map<string, { at: number; data: AudiobookDetail }>()
 const gatewayDetailInflight = new Map<string, Promise<AudiobookDetail>>()
 const GATEWAY_DETAIL_CACHE_MAX = 40
+// G2-09：非网关详情也加 30min 内存 TTL + inflight 去重（避免重复点击/预热打爆上游）
+const detailCache = new Map<string, { at: number; data: AudiobookDetail }>()
+const detailInflight = new Map<string, Promise<AudiobookDetail>>()
+const DETAIL_CACHE_TTL = 30 * 60 * 1000
+const DETAIL_CACHE_MAX = 120
 
 /** 仅测试用：清空内存与磁盘缓存（重置 inflight 不影响进行中请求） */
 export function __clearGatewayDetailCacheForTest(): void {
@@ -1033,15 +1038,41 @@ export async function searchAudiobooks(source: string, keyword: string, page = 1
 }
 
 export async function getAudiobookDetail(source: string, bookId: string, page = 1, cookie = '', ctx?: TingContext): Promise<AudiobookDetail> {
-  if (isGatewaySource(source)) return detailGatewayCached(source, bookId, page)
-  switch (source) {
-    case 'kw': return detailKw(bookId, page)
-    case 'bili': return detailBili(bookId, page)
-    case 'wy': return detailWy(bookId, page, cookie)
-    case 'mg': return migu.detailMigu(bookId, page)
-    case 'qq': return qq.detailQQ(bookId, page)
-    case 'tingreader': return detailTing(bookId, page, ctx || getTingContext(''))
-    case 'gateway': return detailGatewayCached(source, bookId, page)
-    default: throw new Error(`不支持的有声书来源: ${source}`)
+  if (isGatewaySource(source)) {
+    audiobookStats.recordCache(true)
+    return detailGatewayCached(source, bookId, page)
   }
+  // G2-09：只缓存第 1 页且不含账号 cookie 的公共详情；wy 带账号 Cookie 的结果不入共享缓存，避免跨用户串号
+  const cacheable = page === 1 && !cookie && source !== 'wy' && source !== 'tingreader'
+  const key = `${source}|${bookId}|${page}`
+  if (cacheable) {
+    const hit = detailCache.get(key)
+    if (hit && Date.now() - hit.at < DETAIL_CACHE_TTL) {
+      audiobookStats.recordCache(true)
+      return hit.data
+    }
+    const running = detailInflight.get(key)
+    if (running) return running
+    audiobookStats.recordCache(false)
+  }
+  const task = (async () => {
+    let data: AudiobookDetail
+    switch (source) {
+      case 'kw': data = await detailKw(bookId, page); break
+      case 'bili': data = await detailBili(bookId, page); break
+      case 'wy': data = await detailWy(bookId, page, cookie); break
+      case 'mg': data = await migu.detailMigu(bookId, page); break
+      case 'qq': data = await qq.detailQQ(bookId, page); break
+      case 'tingreader': data = await detailTing(bookId, page, ctx || getTingContext('')); break
+      case 'gateway': data = await detailGatewayCached(source, bookId, page); break
+      default: throw new Error(`不支持的有声书来源: ${source}`)
+    }
+    if (cacheable && data.chapters.length) {
+      if (detailCache.size >= DETAIL_CACHE_MAX) detailCache.delete(detailCache.keys().next().value!)
+      detailCache.set(key, { at: Date.now(), data })
+    }
+    return data
+  })().finally(() => { detailInflight.delete(key) })
+  if (cacheable) detailInflight.set(key, task)
+  return task
 }

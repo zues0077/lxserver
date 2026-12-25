@@ -173,7 +173,7 @@ export const PLATFORMS: MusicAccountPlatform[] = [
       '手动填也行：登录后保存的 Cookie 只需 token / userid / mid / dfid 四个字段',
       '⚠️ 必须用概念版 App 登录：酷狗音乐的网页 Cookie 打概念版接口会返回 35005 token invalid',
     ],
-    benefit: '可看广告免费领 VIP（每天 8 次、每次 3 小时）；VIP 生效后能取 320k OGG 与 16bit / 24bit 无损',
+    benefit: '可看广告免费领 VIP（每天 8 次、每次 3 小时，仅限音乐单曲；有声书不支持代领或看广告解锁专辑）；VIP 生效后能取 320k OGG 与 16bit / 24bit 无损',
     color: '#00C3FF',
     qrLogins: [{ driver: 'kglite', label: '扫码登录' }],
     // 概念版不需要图形码，一步发码一步登录

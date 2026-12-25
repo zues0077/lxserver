@@ -1146,6 +1146,8 @@ export interface SourceCapability {
    * 换源顺序自然退化成固定平台序，不会泄露账号状态。
    */
   member?: boolean
+  /** G5-3/4：只读布尔——该平台账号是否失效（expired），供有声书付费弹窗区分「需重登」与「权益不足」 */
+  expired?: boolean
 }
 
 /** 任一账号的最后一次校验里标了会员就算会员（多账号时取「至少一个会员」） */
@@ -1175,6 +1177,7 @@ export function getSourceCapabilities(username?: string): Record<string, SourceC
       anonymous: ANONYMOUS_CAPABLE[p.id] === true,
       // 没账号/没权限一律 false：换源端拿不到会员信号，就按固定平台顺序走
       member: account && platformIsMember(p.id),
+      expired: account && platformHealthExpired(p.id),
     }
   }
   // 有声书栏目有独立源 id（kw/wy/mg/qq/tingreader/gateway）：只回布尔能力位，
@@ -1188,9 +1191,18 @@ export function getSourceCapabilities(username?: string): Record<string, SourceC
     } catch {
       account = false
     }
-    out[id] = { account, anonymous, member: account && platformIsMember(platformId) }
+    out[id] = { account, anonymous, member: account && platformIsMember(platformId), expired: account && platformHealthExpired(platformId) }
   }
   return out
+}
+
+/** 只读布尔：平台主账号 health 是否 expired（不做低频刷新/不触发任何上游请求） */
+function platformHealthExpired(platformId: string): boolean {
+  try {
+    return store.listAccounts().find(a => a.id === platformId)?.health === 'expired'
+  } catch {
+    return false
+  }
 }
 
 export interface AccountHint {

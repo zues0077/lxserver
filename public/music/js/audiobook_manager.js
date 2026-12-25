@@ -861,18 +861,21 @@
         return payLabelOf(src, c && c.payLabel)
     }
 
-    /** 会员受限提示：明确告知平台会员名并给账号页入口；不承诺会员覆盖单购专辑 */
+    /** 会员受限提示：先判账号失效（需重登），再判会员/权益不足；不承诺会员覆盖单购专辑 */
     function payNotice(c) {
         const cap = state.sourceCaps && (state.sourceCaps[c.source] || state.sourceCaps[state.detail?.source] || state.sourceCaps[state.source])
+        const expired = cap && cap.expired
         const bound = cap && cap.account && cap.member
-        const msg = bound
-            ? `该章节需「${payLabelOfChapter(c)}」或单独购买，当前账号权益可能不含本专辑`
-            : `该章节需「${payLabelOfChapter(c)}」，可在平台账号页绑定会员账号后播放`
+        const msg = expired
+            ? `平台账号登录态已失效，请重新导入/扫码后再试「${payLabelOfChapter(c)}」权益`
+            : bound
+                ? `该章节需「${payLabelOfChapter(c)}」或单独购买，当前账号权益可能不含本专辑`
+                : `该章节需「${payLabelOfChapter(c)}」，可在平台账号页绑定会员账号后播放`
         toast('warning', msg)
         const btn = $('ab-account-locked')
         if (btn) {
             btn.classList.remove('hidden')
-            btn.textContent = '去平台账号页绑定'
+            btn.textContent = expired ? '去平台账号页重登' : '去平台账号页绑定'
         }
     }
 
