@@ -873,7 +873,7 @@
             const label = perm === 'vip' ? `需${payLabelOfChapter(c)}` : perm === 'preview' ? '试听片段' : '暂不可用'
             const offlineBadge = state.offlineChapters && state.offlineChapters.has(String(c.id))
                 ? '<span class="text-[10px] text-emerald-500 ml-1" title="已离线缓存到服务器">已缓存</span>' : ''
-            const offlineBtn = (!pay && state.detail && OFFLINE_SUPPORTED.has(state.detail.source))
+            const offlineBtn = (!pay && state.detail && (OFFLINE_SUPPORTED.has(state.detail.source) || OFFLINE_SINGLE_ONLY.has(state.detail.source)))
                 ? `<button type="button" onclick="event.preventDefault();event.stopPropagation();window.AudiobookManager.cacheOfflineChapter(${idx})" title="离线缓存本集" class="px-1.5 text-xs text-sky-500 hover:text-sky-400"><i class="fas fa-download"></i></button>` : ''
             return `
             <div class="flex items-center gap-3 px-2 py-2.5 border-b t-border-main ${pay ? 'opacity-60' : 'cursor-pointer hover:t-bg-main'}"
@@ -1084,6 +1084,7 @@
 
     // ---------------- 服务端离线缓存（仅 B站小批量，独立 audiobook/ 目录）----------------
     const OFFLINE_SUPPORTED = new Set(['bili', 'kw', 'mg'])
+    const OFFLINE_SINGLE_ONLY = new Set(['wy'])
     function durationToSec(raw) {
         if (typeof raw === 'number') return raw
         const parts = String(raw || '').split(':').map(Number)
@@ -1097,8 +1098,12 @@
         } catch (_) { state.offlineChapters = new Set() }
     }
     async function enqueueOffline(chapters, label) {
-        if (!state.detail || !OFFLINE_SUPPORTED.has(state.detail.source)) {
-            toast('info', '当前来源暂未开放批量离线缓存（目前支持 B站 / 酷我 / 咪咕）')
+        if (!state.detail || (!OFFLINE_SUPPORTED.has(state.detail.source) && !OFFLINE_SINGLE_ONLY.has(state.detail.source))) {
+            toast('info', '当前来源暂未开放批量离线缓存（目前支持 B站 / 酷我 / 咪咕；网易云仅单集手动）')
+            return
+        }
+        if (OFFLINE_SINGLE_ONLY.has(state.detail.source) && chapters.length > 1) {
+            toast('warning', '网易云仅支持单集手动离线缓存')
             return
         }
         const eligible = chapters.filter(c => chapterPermission(c) === 'free')
@@ -1128,8 +1133,12 @@
         } catch (e) { toast('warning', '离线缓存入队失败：' + (e.message || e)) }
     }
     function openOfflineCache() {
-        if (!state.detail || !OFFLINE_SUPPORTED.has(state.detail.source)) {
-            toast('info', '当前来源暂未开放批量离线缓存（目前支持 B站 / 酷我 / 咪咕）')
+        if (!state.detail || (!OFFLINE_SUPPORTED.has(state.detail.source) && !OFFLINE_SINGLE_ONLY.has(state.detail.source))) {
+            toast('info', '当前来源暂未开放批量离线缓存（目前支持 B站 / 酷我 / 咪咕；网易云仅单集手动）')
+            return
+        }
+        if (OFFLINE_SINGLE_ONLY.has(state.detail.source)) {
+            toast('info', '网易云仅支持单集手动离线缓存：请点章节行右侧下载图标逐集缓存，避免账号限流')
             return
         }
         const free = state.chapters.filter(c => chapterPermission(c) === 'free')

@@ -9943,8 +9943,13 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               if (source === 'bili' && !/^bili-mp\|BV[0-9A-Za-z]{8,}$/.test(bookId)) throw new Error('B站有声书 bookId 不合法')
               if (source === 'kw' && !/^[A-Za-z0-9_-]{1,80}$/.test(bookId)) throw new Error('酷我有声书 bookId 不合法')
               if (source === 'mg' && !/^[A-Za-z0-9_-]{1,80}$/.test(bookId)) throw new Error('咪咕有声书 bookId 不合法')
-              const chapters: any[] = Array.isArray(p.chapters) ? p.chapters.slice(0, policy.maxChaptersPerEnqueue) : []
-              if (!chapters.length) throw new Error('没有可缓存的章节')
+              if (source === 'wy' && !/^\d{3,20}$/.test(bookId)) throw new Error('网易云有声书 bookId 不合法')
+              const rawChapters: any[] = Array.isArray(p.chapters) ? p.chapters : []
+              if (!rawChapters.length) throw new Error('没有可缓存的章节')
+              // 单集手动模式（maxChaptersPerEnqueue=0）：只允许 1 集；批量模式按策略上限截断
+              const limit = policy.maxChaptersPerEnqueue > 0 ? policy.maxChaptersPerEnqueue : (policy.allowSingle ? 1 : 0)
+              const chapters = rawChapters.slice(0, limit)
+              if (!chapters.length) throw new Error('该源未开放离线缓存')
               const bookTitle = String(p.bookTitle || bookId).slice(0, 120)
               const author = String(p.author || '').slice(0, 120)
               const cover = String(p.cover || '').slice(0, 500)
@@ -17062,6 +17067,19 @@ export const startServer = async (port: number, ip: string) => {
         if (!songId) throw new Error('咪咕有声书章节缺少 songId')
         const url = await miguAudiobook.miguAudiobookUrl(songId)
         return { url, quality: '128k', songInfo, requestedSource: 'mg', downloadSource: 'mg' }
+      }
+      if (policy.resolverKind === 'wy') {
+        // 网易云电台节目：只走原曲 wy 通道，禁跨源换书；取链前查一次节目付费标记
+        const songInfo = task.songInfo || {}
+        const wy = require('../modules/utils/musicSdk/wy').default || require('../modules/utils/musicSdk/wy')
+        const radio = await wy.djRadio.getPrograms(String(task.offlineMeta?.bookId || ''), 1, 100, musicAccount.getCookie('wy') || '').catch(() => null)
+        const program = (radio?.list || []).find((p: any) => String(p.id) === String(songInfo.id || songInfo.songmid))
+        if (program?.needPay) throw new Error('网易云该节目需黑胶 VIP，禁止离线缓存')
+        const resolved = await resolveServerSong(songInfo, '128k', task.username === '_open' ? 'open' : task.username, false)
+        if (resolved.requestedSource !== 'wy' || resolved.songInfo?.source !== 'wy') {
+          throw new Error('网易云章节原源取链失败，禁止跨源换书缓存')
+        }
+        return { url: resolved.url, quality: resolved.quality, songInfo: resolved.songInfo, requestedSource: 'wy', downloadSource: resolved.downloadSource }
       }
       throw new Error(`未实现的离线取链策略: ${policy.resolverKind}`)
     }
