@@ -318,7 +318,40 @@
         state.source = currentSource()
         renderCategories()
         loadCatalog()
+        initAbCatalogScroll()
         await loadRecommend()
+    }
+
+    let abCatalogScrollRaf = 0
+    function initAbCatalogScroll() {
+        const list = $('ab-book-list')
+        if (!list || list.dataset.abScrollBound === '1') return
+        list.dataset.abScrollBound = '1'
+        list.addEventListener('scroll', () => {
+            if (abCatalogScrollRaf) return
+            abCatalogScrollRaf = requestAnimationFrame(() => {
+                abCatalogScrollRaf = 0
+                const cat = $('ab-catalog')
+                const mini = $('ab-catalog-mini')
+                const label = $('ab-catalog-mini-label')
+                if (!cat || !mini) return
+                const collapsed = list.scrollTop > 35
+                cat.classList.toggle('hidden', collapsed)
+                cat.classList.toggle('flex', !collapsed)
+                mini.classList.toggle('hidden', !collapsed)
+                mini.classList.toggle('flex', collapsed)
+                if (label && collapsed) label.textContent = state.catalogNode ? `当前分类：${state.catalogNode.name}` : '分类浏览'
+            })
+        }, { passive: true })
+    }
+
+    function expandAbCatalog() {
+        const list = $('ab-book-list')
+        const cat = $('ab-catalog')
+        const mini = $('ab-catalog-mini')
+        if (cat) { cat.classList.remove('hidden'); cat.classList.add('flex') }
+        if (mini) { mini.classList.add('hidden'); mini.classList.remove('flex') }
+        if (list) list.scrollTo({ top: 0, behavior: 'smooth' })
     }
 
     // 分类条：全部=通用四分类 + 真实分类入口；B站=10 个常用推荐分类 + 下方 5 组分类卡片（分组矩阵与酷我/QQ 一致）；
@@ -1085,8 +1118,8 @@
                     ${versionHtml}
                     ${badge ? `<span data-ab-badge-for="${esc(book.id || '')}" class="absolute bottom-1 right-1 bg-black/60 text-white text-[10px] px-1.5 py-0.5 rounded">${esc(badge)}</span>` : ''}
                 </div>
-                <p class="mt-1.5 text-xs md:text-sm font-medium line-clamp-2 group-hover:text-emerald-500">${esc(book.title)}</p>
-                <p class="text-[11px] t-text-muted truncate">${esc(book.author || sourceLabelOf(book.source))}</p>
+                                <p class="mt-1.5 text-xs md:text-sm font-medium line-clamp-2 min-h-[2.5rem] leading-snug group-hover:text-emerald-500" title="${esc(book.title)}">${esc(book.title)}</p>
+                <p class="text-[11px] t-text-muted truncate min-w-0" title="${esc(book.author || sourceLabelOf(book.source))}">${esc(book.author || sourceLabelOf(book.source))}</p>
             </div>`
     }
 
@@ -1097,6 +1130,7 @@
         if (panel) panel.classList.remove('hidden')
         $('ab-detail-title').textContent = book.title || ''
         $('ab-detail-author').textContent = book.author || sourceLabelOf(book.source)
+        $('ab-detail-author').title = book.author || sourceLabelOf(book.source)
         const initCount = Number(book.chaptersCount || 0) > 1 ? `共 ${book.chaptersCount} 集` : (formatTotalDurationShort(book) || '')
         $('ab-detail-count').textContent = initCount
         const offlineBtn = $('ab-offline-cache')
@@ -1291,11 +1325,12 @@
             return `
             <div class="flex items-center gap-3 px-2 py-2.5 border-b t-border-main ${pay ? 'opacity-60' : 'cursor-pointer hover:t-bg-main'}"
                  ${pay ? '' : `onclick="window.AudiobookManager.playChapter(${idx})"`}>
-                <span class="w-6 text-center t-text-muted text-xs">${pay ? '<i class="fas fa-lock"></i>' : i + 1}</span>
-                <span class="flex-1 text-sm truncate">${esc(c.title)}${badge}${offlineBadge}</span>
-                ${c.duration ? `<span class="text-xs t-text-muted">${esc(c.duration)}</span>` : ''}
+                <span class="w-6 flex-shrink-0 text-center t-text-muted text-xs">${pay ? '<i class="fas fa-lock"></i>' : i + 1}</span>
+                <span class="flex-1 min-w-0 text-sm truncate" title="${esc(c.title)}">${esc(c.title)}</span>
+                <span class="inline-flex flex-shrink-0 items-center whitespace-nowrap">${badge}${offlineBadge}</span>
+                ${c.duration ? `<span class="text-xs t-text-muted flex-shrink-0 whitespace-nowrap">${esc(c.duration)}</span>` : ''}
                 ${offlineBtn}
-                ${pay ? `<span class="text-[11px] text-amber-500 ml-1" title="${esc(label)}">${esc(perm === 'vip' ? '需会员' : perm === 'preview' ? '试听' : '暂不可用')}</span>` : '<i class="fas fa-play text-xs t-text-muted ml-1"></i>'}
+                ${pay ? `<span class="text-[11px] text-amber-500 flex-shrink-0 whitespace-nowrap" title="${esc(label)}">${esc(perm === 'vip' ? '需会员' : perm === 'preview' ? '试听' : '暂不可用')}</span>` : '<i class="fas fa-play text-xs t-text-muted ml-1 flex-shrink-0"></i>'}
             </div>`
         }).join('')
         // 网易云大部头默认只取第一页，底部提供「加载更多」逐页追加（天然低频、不触发上游限流）
@@ -1631,7 +1666,7 @@
     }
 
     window.AudiobookManager = {
-        init, changeSource, changeNas, search, selectCategory, renderCategories, selectCatalogPlatform, selectCatalogNode, setWyBranch, setKwBranch, toggleCatalogExpanded, selectCatalogGroup, catalogNodesOf, openDetail, closeDetail, playChapter, playAll, playSeries, toggleOrder, loadMore, loadMoreBooks,
+        init, changeSource, changeNas, search, selectCategory, renderCategories, selectCatalogPlatform, selectCatalogNode, setWyBranch, setKwBranch, toggleCatalogExpanded, selectCatalogGroup, expandAbCatalog, catalogNodesOf, openDetail, closeDetail, playChapter, playAll, playSeries, toggleOrder, loadMore, loadMoreBooks,
         continuePlay, reportProgress, markChapterFailed, openDetailById, getState: () => state, ensureProgress, onCoverError,
         openOfflineCache, cacheOfflineChapter,
     }

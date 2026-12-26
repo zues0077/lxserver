@@ -620,12 +620,16 @@ export async function wyShelf(nodeId: string): Promise<CatalogShelf[]> {
   const secQueryId = firstQueryType === 'category' ? '&secQueryId=000&secQueryType=tag' : '&secQueryId=&secQueryType='
   const url = `${WY_API}/api/dj/radio/category/indep/radio/list?limit=20&sortType=rcmd&firstQueryId=${encodeURIComponent(firstQueryId)}&firstQueryType=${encodeURIComponent(firstQueryType)}${secQueryId}&fromRN=1`
   const data = await getJson(url, { headers })
-  const cleanEntity = (s: string): string => String(s || '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/\s{2,}/g, ' ').trim()
+  const cleanEntity = (s: string): string => String(s ?? '')
+    .replace(/\\{1,2}u0026/gi, '&')
+    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&')
+    .replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ').trim()
   const books: Audiobook[] = uniqBooks((data?.data?.radioList || [])
     .map((it: any): Audiobook => ({
       id: String(it.id || ''),
       title: cleanEntity(it.name),
-      author: String(it.desc || ''),
+      // 上游 radioList 的 desc 是宣传语，不是演播者；creatorName 才是主播/机构（如「奇想剧场」「云音乐有声书」）
+      author: cleanEntity(it.creatorName || ''),
       cover: String(it.picUrl || ''),
       chaptersCount: Number(it.programCount || 0) || 0,
       source: 'wy' as const,
