@@ -5872,19 +5872,20 @@ class App {
                        <div class="music-acc-auto-grid" style="margin-top:6px;">
                            <label class="music-acc-auto-field music-acc-auto-field--switch"
                                title="概念版 App token 约 60 天过期，过期后取链与领会员全部失效，只能重新扫码或收短信。开启后每个账号在自己的时间点静默续一次，不需要你在场。">
-                               <input type="checkbox" id="kglite-token-refresh" onchange="app.refreshKugouLiteAutoSummary()"> 自动续期登录态
+                               <input type="checkbox" id="kglite-token-refresh" onchange="app.onKugouLiteTokenRefreshChange()"> 自动续期登录态
                            </label>
                            <label class="music-acc-auto-field"
                                title="续期间隔下限（天）。实际间隔在 [下限, 上限] 之间随机抽取，所以不是固定星期几；账号之间会自动错开，至少隔 4 小时">
                                续期间隔最短（天）
-                               <input type="number" id="kglite-refresh-min" min="1" max="30" step="1" oninput="app.refreshKugouLiteAutoSummary()">
+                               <input type="number" id="kglite-refresh-min" min="1" max="30" step="1" oninput="app.refreshKugouLiteAutoSummary()" onchange="app.onKugouLiteTokenRefreshChange()">
                            </label>
                            <label class="music-acc-auto-field" title="续期间隔上限（天）">
                                续期间隔最长（天）
-                               <input type="number" id="kglite-refresh-max" min="1" max="60" step="1" oninput="app.refreshKugouLiteAutoSummary()">
+                               <input type="number" id="kglite-refresh-max" min="1" max="60" step="1" oninput="app.refreshKugouLiteAutoSummary()" onchange="app.onKugouLiteTokenRefreshChange()">
                            </label>
                        </div>
                        <div class="music-acc-auto-actions">
+                           <button type="button" class="btn-primary" onclick="app.saveKugouLiteAutoClaim(this)">保存设置</button>
                            <button type="button" class="btn-secondary" onclick="app.refreshKugouLiteTokenNow(this)">立即续期登录态</button>
                        </div>
                        <div class="music-acc-auto-tip" id="kglite-refresh-state"></div>
@@ -7626,6 +7627,66 @@ class App {
             showError(`续期失败：${e.message}`);
         } finally {
             if (btn) { btn.disabled = false; btn.textContent = text || '立即续期登录态'; }
+        }
+    }
+
+    /**
+     * 登录态续期勾选 / 续期天数改动后立即自动保存（无需再去点上方「保存设置」）。
+     * 失败时重新拉取服务端配置回滚勾选状态，避免界面显示已勾但服务端未生效。
+     */
+    async onKugouLiteTokenRefreshChange() {
+        this.refreshKugouLiteAutoSummary();
+        if (this._kgliteTokenRefreshSaving) {
+            // 上一次还没存完，标记一次结束后按最新表单再存
+            this._kgliteTokenRefreshDirty = true;
+            return;
+        }
+        this._kgliteTokenRefreshSaving = true;
+        try {
+            do {
+                this._kgliteTokenRefreshDirty = false;
+                const trEl = document.getElementById('kglite-token-refresh');
+                const trMinEl = document.getElementById('kglite-refresh-min');
+                const trMaxEl = document.getElementById('kglite-refresh-max');
+                const prev = this._kgliteTokenRefresh || {};
+                const numInRange = (el, fallback, lo, hi) => {
+                    if (!el || String(el.value).trim() === '') return fallback;
+                    const n = Number(el.value);
+                    return Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.floor(n))) : fallback;
+                };
+                let minDays = numInRange(trMinEl, prev.minDays ?? 6, 1, 30);
+                let maxDays = numInRange(trMaxEl, prev.maxDays ?? 8, 1, 60);
+                if (minDays > maxDays) {
+                    [minDays, maxDays] = [maxDays, minDays];
+                    if (trMinEl) trMinEl.value = minDays;
+                    if (trMaxEl) trMaxEl.value = maxDays;
+                }
+                const res = await this.request('/api/music/accounts/config', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        kgliteTokenRefresh: trEl ? trEl.checked : undefined,
+                        kgliteTokenRefreshMinDays: minDays,
+                        kgliteTokenRefreshMaxDays: maxDays,
+                    })
+                });
+                const d = res?.data || {};
+                this._kgliteTokenRefresh = {
+                    enabled: d.kgliteTokenRefresh !== false,
+                    minDays: typeof d.kgliteTokenRefreshMinDays === 'number' ? d.kgliteTokenRefreshMinDays : minDays,
+                    maxDays: typeof d.kgliteTokenRefreshMaxDays === 'number' ? d.kgliteTokenRefreshMaxDays : maxDays,
+                };
+                if (trEl) trEl.checked = this._kgliteTokenRefresh.enabled;
+                if (trMinEl) trMinEl.value = this._kgliteTokenRefresh.minDays;
+                if (trMaxEl) trMaxEl.value = this._kgliteTokenRefresh.maxDays;
+                // 重排状态文字（下次各账号续期时间），不整页刷新以免打断输入
+                await this.loadKugouLiteVip();
+                showSuccess('已自动保存');
+            } while (this._kgliteTokenRefreshDirty);
+        } catch (e) {
+            showError(`自动保存失败：${e.message}`);
+            try { await this.loadKugouLiteVip(); } catch (_) {}
+        } finally {
+            this._kgliteTokenRefreshSaving = false;
         }
     }
 
