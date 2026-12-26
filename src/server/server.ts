@@ -13926,8 +13926,42 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
 
         if (req.method === 'POST') {
           void readBody(req).then(async body => {
+            let restoreConfigSnapshot: (() => void) | null = null
             try {
               const newConfig = JSON.parse(body)
+              // 原子性守卫：路径合法性必须在写入任何内存配置之前校验，避免 422 返回失败却已污染内存。
+              if (newConfig['admin.path'] !== undefined || newConfig['player.path'] !== undefined) {
+                const adminPath = String(newConfig['admin.path'] !== undefined ? newConfig['admin.path'] : (global.lx.config['admin.path'] ?? '/admin'))
+                const playerPath = String(newConfig['player.path'] !== undefined ? newConfig['player.path'] : (global.lx.config['player.path'] ?? '/'))
+                const normalizedAdmin = adminPath.replace(/\/+$/, '')
+                const normalizedPlayer = playerPath.replace(/\/+$/, '')
+                const failPath = (error: string) => {
+                  res.writeHead(422, { 'Content-Type': 'application/json' })
+                  res.end(JSON.stringify({ success: false, error }))
+                }
+                if (normalizedPlayer !== '' && !normalizedPlayer.startsWith('/')) {
+                  failPath('播放器路径必须以 / 开头或为空（代表根路径）')
+                  return
+                }
+                if (normalizedAdmin !== '' && !normalizedAdmin.startsWith('/')) {
+                  failPath('后台路径必须以 / 开头或为空')
+                  return
+                }
+                if ((normalizedAdmin || '/') === (normalizedPlayer || '/')) {
+                  failPath('后台管理路径与播放器路径不能相同')
+                  return
+                }
+                if (normalizedAdmin.startsWith('/api') || normalizedPlayer.startsWith('/api')) {
+                  failPath('路径不能以 /api 开头')
+                  return
+                }
+              }
+              // 兜底快照：后续备份目录校验失败（422）或异常（500）时恢复 global.lx.config，保证报错即未生效。
+              const configBeforeUpdate: Record<string, any> = Object.assign(Object.create(Object.getPrototypeOf(global.lx.config)), global.lx.config)
+              restoreConfigSnapshot = () => {
+                for (const k of Object.keys(global.lx.config)) delete (global.lx.config as any)[k]
+                Object.assign(global.lx.config, configBeforeUpdate)
+              }
               // 「允许 VM 模式运行脚本」总闸由关转开时，需要重载「已加白但当前失败」的源。
               // 保存配置本身只改 global.lx.config，不会让已加载的源重新走一次原生VM/vm2 判定，
               // 否则「先加白（总闸没开 → 仍走 vm2 失败）→ 后开总闸」会一直卡在 failed。
@@ -14161,6 +14195,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                     fieldName: '配置备份目录',
                   })
                 } catch (err: any) {
+                  restoreConfigSnapshot?.()
                   res.writeHead(422, { 'Content-Type': 'application/json' })
                   res.end(JSON.stringify({ success: false, error: err.message }))
                   return
@@ -14174,6 +14209,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                     fieldName: '歌单快照备份路径',
                   })
                 } catch (err: any) {
+                  restoreConfigSnapshot?.()
                   res.writeHead(422, { 'Content-Type': 'application/json' })
                   res.end(JSON.stringify({ success: false, error: err.message }))
                   return
@@ -14544,6 +14580,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               res.writeHead(200)
               res.end(JSON.stringify({ success: true, warning, vmReloaded }))
             } catch (e) {
+              try { restoreConfigSnapshot?.() } catch { /* 快照尚未建立时忽略 */ }
               res.writeHead(500)
               res.end('Server Error')
             }

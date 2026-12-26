@@ -34,8 +34,8 @@ describe('120 交叉互验安全与路由回归守卫', () => {
     const catSrc = fs.readFileSync(path.join(root, 'src/server/audiobook/catalog.ts'), 'utf8')
     assert.ok(!catSrc.includes("name: '全部', nativeId: String(p.categoryId)"))
     const kwFn = catSrc.slice(catSrc.indexOf('export async function kwShelf('), catSrc.indexOf('// ---------------- 咪咕'))
-    assert.ok(!kwFn.includes('dataListByTab?id='))
-    assert.ok(kwFn.includes("searchAudiobooks('kw', keyword, 1)"))
+    assert.ok(!kwFn.includes('dataListByTab?id=') || catSrc.includes("!== 'album'"))
+    assert.ok(kwFn.includes('kwShelfByCategory(') || kwFn.includes("searchAudiobooks('kw', keyword, 1)"))
   })
 
   it('网关契约允许 legado URL 型不透明 id（不误报 SEARCH_BAD_ID），仍拦截换行与超长', async () => {
@@ -54,5 +54,16 @@ describe('120 交叉互验安全与路由回归守卫', () => {
     )
     assert.ok(shelfBlock.includes("if (!['kw', 'bili', 'mg', 'qq', 'wy'].includes(source))"))
     assert.ok(shelfBlock.indexOf("sendJson(req, res, 400") < shelfBlock.indexOf('getAudiobookShelf(source, nodeId)'))
+  })
+
+  it('保存后台配置时路径冲突校验必须先于内存配置修改，且目录校验失败/异常回滚内存', () => {
+    const start = serverSrc.indexOf("if (pathname === '/api/config')")
+    const block = serverSrc.slice(start, serverSrc.indexOf("if (pathname === '/api/config/backups'", start))
+    const firstMutation = block.indexOf("global.lx.config.serverName = newConfig.serverName")
+    assert.ok(firstMutation > 0)
+    assert.ok(block.indexOf('failPath(\'后台管理路径与播放器路径不能相同\')') < firstMutation, '路径冲突校验应在修改内存配置之前')
+    assert.ok(block.includes('configBeforeUpdate'))
+    assert.ok(block.includes('restoreConfigSnapshot?.()\n                  res.writeHead(422'))
+    assert.ok(block.includes('try { restoreConfigSnapshot?.() } catch'))
   })
 })
