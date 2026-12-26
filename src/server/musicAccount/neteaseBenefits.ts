@@ -12,6 +12,7 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
+import crypto from 'node:crypto'
 import { weapi } from '@/modules/utils/musicSdk/wy/utils/crypto.js'
 import { request, withTimeout } from './http'
 import * as store from './store'
@@ -390,9 +391,9 @@ async function taskYunbeiListen(cookie: string): Promise<string> {
 async function taskVipHeart(cookie: string): Promise<string> {
   const cfg = getNeteaseBenefitsConfig()
   if (!cfg.vipHeartEnabled) return '已关闭'
-  const acct = await weapiPost('/weapi/w/nuser/account/get', { csrf_token: '' }, cookie)
-  const uid = acct?.account?.id
-  if (!uid) return `账号信息查询失败 code=${acct?.code ?? '?'}`
+  const qual = await probeVipMissionList(cookie)
+  if (!qual.hasMissions || !qual.uid) return '当前账号无 VIP 成长任务资格（跳过红心任务）'
+  const uid = qual.uid
   const readMission = async (): Promise<{ status: number; done: number; target: number } | null> => {
     const r = await weapiPost('/weapi/middle/vip/mission/user/progress/list', { taskType: 'app_vip_task_center', userId: uid, csrf_token: '' }, cookie)
     const hit = Array.isArray(r?.data) ? r.data.find((m: any) => String(m?.basicMissionDTO?.missionId) === '5045011') : null
@@ -428,25 +429,54 @@ async function taskVipHeart(cookie: string): Promise<string> {
   return `红心 ${liked} 首，任务进度 ${st1.done}/${st1.target}${st1.status === 100 ? '（已完成，成长值随一键领发放）' : ''}`
 }
 
-/** 9. VIP 成长任务：把接口允许的页面类任务提交一遍，并回读 9 条任务进度（只做能做的，不能做的如实报） */
-async function taskVipMissions(cookie: string): Promise<string> {
-  // handle：实测只有 vip_growth_page_view 有实效（成长值明细直接多一条「浏览活动页面 会员任务 +2」）；
-  // 其它 actionType 要么返回 400 不支持，要么返回 true 但不推进任务状态，不重复试。
-  const handle = await weapiPost('/weapi/vipnewcenter/app/level/task/handle', { actionType: 'vip_growth_page_view', csrf_token: '' }, cookie)
-  await sleep(1500)
-  const ext = await weapiPost('/weapi/vipnewcenter/app/level/task/external', { type: 1, csrf_token: '' }, cookie)
-  await sleep(1200)
+/**
+ * VIP 成长任务资格探测（只读、按账号 cookie hash + 日期缓存当天结果）：
+ * 若接口连任务列表都不下发（progress/list 为空或报错），说明该账号未开通成长任务页，
+ * 不发 handle 假提交、不做红心取消操作，避免无意义的协议特征。
+ * 实测部分「App 找不到入口」的新开通会员账号服务端其实下发了 9 条任务且红心 3/3 有效，不能仅凭 App 观感跳过。
+ */
+const vipQualCache = new Map<string, { day: string; hasMissions: boolean; list?: any[]; uid?: number }>()
+function vipQualKey(cookie: string): string {
+  return crypto.createHash('sha256').update(String(cookie || '')).digest('hex').slice(0, 16)
+}
+async function probeVipMissionList(cookie: string): Promise<{ hasMissions: boolean; list: any[]; uid?: number }> {
+  const k = vipQualKey(cookie)
+  const today = dayKey()
+  const hit = vipQualCache.get(k)
+  if (hit && hit.day === today && hit.hasMissions && Array.isArray(hit.list)) {
+    return { hasMissions: true, list: hit.list, uid: hit.uid }
+  }
   const acct = await weapiPost('/weapi/w/nuser/account/get', { csrf_token: '' }, cookie)
-  const uid = acct?.account?.id
-  if (!uid) return `页面任务已提交（handle=${ok(handle)} external=${ok(ext)}），任务进度查询失败`
+  const uid = Number(acct?.account?.id || acct?.profile?.userId || 0) || undefined
+  if (!uid) return { hasMissions: false, list: [] }
   const prog = await weapiPost('/weapi/middle/vip/mission/user/progress/list', { taskType: 'app_vip_task_center', userId: uid, csrf_token: '' }, cookie)
   const list = Array.isArray(prog?.data) ? prog.data : []
-  if (!list.length) return `页面任务已提交（handle=${ok(handle)} external=${ok(ext)}），任务进度为空 code=${prog?.code ?? '?'}`
+  const hasMissions = prog?.code === 200 && list.length > 0
+  vipQualCache.set(k, { day: today, hasMissions, list: hasMissions ? list : undefined, uid })
+  if (vipQualCache.size > 50) vipQualCache.clear()
+  return { hasMissions, list, uid }
+}
+
+/** 9. VIP 成长任务：回读 9 条任务进度，仅对真实存在的「页面浏览类」任务提交 handle（不再发无效的 external 导流假上报） */
+async function taskVipMissions(cookie: string): Promise<string> {
+  const qual = await probeVipMissionList(cookie)
+  if (!qual.hasMissions) return '当前账号无 VIP 成长任务列表（已跳过任务提交，仅做签到与云贝）'
+  // 进度列表每次实时拉取：handle 只在列表里真有 vip_growth_page_view 任务时才发；external 已彻底停用。
+  const prog = await weapiPost('/weapi/middle/vip/mission/user/progress/list', { taskType: 'app_vip_task_center', userId: qual.uid, csrf_token: '' }, cookie)
+  const list = Array.isArray(prog?.data) ? prog.data : []
+  const hasPageViewTask = list.some((m: any) => String(m?.basicMissionDTO?.actionType || '') === 'vip_growth_page_view')
+  let handleNote = '无需 handle（列表无页面浏览任务）'
+  if (hasPageViewTask) {
+    const handle = await weapiPost('/weapi/vipnewcenter/app/level/task/handle', { actionType: 'vip_growth_page_view', csrf_token: '' }, cookie)
+    handleNote = `handle=${ok(handle)}`
+    await sleep(1200)
+  }
+  if (!list.length) return `任务进度查询失败 code=${prog?.code ?? '?'}`
   const done = list.filter((m: any) => Number(m?.missionStatus) === 100).length
   const pending = list
     .filter((m: any) => Number(m?.missionStatus) !== 100)
     .map((m: any) => `${m?.basicMissionDTO?.name || '?'}(${Number(m?.progressRate) || 0}/${Number(m?.totalCompleteNum) || 1})`)
-  return `页面任务已提交（handle=${ok(handle)} external=${ok(ext)}）；VIP 任务 ${done}/${list.length} 完成`
+  return `成长任务进度已回读（${handleNote}，external 已停用）；VIP 任务 ${done}/${list.length} 完成`
     + (pending.length ? `；未完成：${pending.join('、')}` : '')
 }
 
@@ -469,14 +499,15 @@ async function runAccountBenefits(acct: { id: string; label: string; cookie: str
   // 顺序：红心会员单曲（快，推 VIP 成长任务）→ 听歌得云贝（每首等 30s，最长约 6 分钟）→ 签到领奖 → 成长值一键领
   // 顺序：VIP 成长任务（页面类提交）→ 红心会员单曲（推 VIP 成长任务）→ 听歌得云贝（每首等 30s）
   // → 签到领奖 → 成长值一键领（放最后，前面完成的成长任务一起领掉）
+  // 顺序注意：红心会员单曲先做，VIP 成长任务汇总回读放后面，否则摘要永远显示「红心 0/3」落后于实际进度。
   const tasks: Array<[string, (cookie: string) => Promise<string>]> = [
-    ['VIP成长任务', taskVipMissions],
     ['红心会员单曲', taskVipHeart],
     ['听歌得云贝', taskYunbeiListen],
     ['云贝签到', taskYunbeiSign],
     ['签到日历', taskSignCalendar],
     ['连签奖励', taskContinuousSignReward],
     ['黑胶乐签', taskVipSign],
+    ['VIP成长任务', taskVipMissions],
     ['成长值', taskVipGrowth],
     ['任务领奖', taskYunbeiTodo],
   ]

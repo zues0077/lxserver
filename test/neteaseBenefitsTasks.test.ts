@@ -141,7 +141,7 @@ test('红心会员单曲：like 吃 -460 立刻停手，不重试也不再取消
   assert.equal(likes.length, 1, '吃风控后必须立刻停手，只发过一次 like')
 })
 
-test('VIP 成长任务：只提交实测有效的页面接口并回读进度', async () => {
+test('VIP 成长任务：有页面浏览任务才提交 handle，永不发 external 导流假上报', async () => {
   reset()
   setConfig()
   mockByPath = {
@@ -151,8 +151,8 @@ test('VIP 成长任务：只提交实测有效的页面接口并回读进度', a
     '/weapi/middle/vip/mission/user/progress/list': () => ({
       code: 200,
       data: [
-        { missionStatus: 100, progressRate: 3, totalCompleteNum: 3, basicMissionDTO: { missionId: 5045011, name: '红心3首会员单曲' } },
-        { missionStatus: 50, progressRate: 0, totalCompleteNum: 1, basicMissionDTO: { missionId: 9155501, name: '设置开机启动图' } },
+        { missionStatus: 100, progressRate: 3, totalCompleteNum: 3, basicMissionDTO: { missionId: 5045011, name: '红心3首会员单曲', actionType: 'vip_growth_redot_song_add' } },
+        { missionStatus: 50, progressRate: 0, totalCompleteNum: 1, basicMissionDTO: { missionId: 9155501, name: '设置开机启动图', actionType: 'vip_growth_page_view' } },
       ],
     }),
   }
@@ -161,7 +161,28 @@ test('VIP 成长任务：只提交实测有效的页面接口并回读进度', a
   assert.match(msg, /VIP 任务 1\/2 完成/)
   assert.match(msg, /未完成：设置开机启动图\(0\/1\)/)
   const handles = calls.filter(c => c.url.includes('/level/task/handle'))
-  assert.equal(handles.length, 1, 'handle 只发一次（只认 vip_growth_page_view）')
+  const externals = calls.filter(c => c.url.includes('/level/task/external'))
+  assert.equal(handles.length, 1, '有 vip_growth_page_view 任务时 handle 发一次')
+  assert.equal(externals.length, 0, 'external 导流假上报必须彻底停用')
+})
+
+test('VIP 成长任务资格过滤：接口无任务列表时跳过红心与 handle，但保留签到云贝', async () => {
+  reset()
+  setConfig({ 'musicAccount.netease.vipHeartEnabled': true })
+  wyAccounts[0] = { id: 'noqual', label: '无资格号', cookie: 'MUSIC_U=noqual999; __csrf=3333333333333333', primary: false }
+  mockByPath = {
+    '/weapi/w/nuser/account/get': () => ({ code: 200, account: { id: 999999 } }),
+    '/weapi/middle/vip/mission/user/progress/list': () => ({ code: 200, data: [] }),
+    '/weapi/v1/discovery/recommend/songs': () => ({ code: 200, data: { dailySongs: [{ id: 12345, fee: 1 }] } }),
+  }
+  const r = await benefits.runNeteaseBenefits({ force: true })
+  const res = r.accounts[0].results
+  assert.match(res['红心会员单曲'], /无 VIP 成长任务资格/)
+  assert.match(res['VIP成长任务'], /无 VIP 成长任务列表/)
+  assert.equal(calls.filter(c => c.url.includes('/song/like')).length, 0, '无资格不得发红心/取消红心')
+  assert.equal(calls.filter(c => c.url.includes('/level/task/handle')).length, 0, '无资格不得发 handle')
+  assert.equal(calls.filter(c => c.url.includes('/level/task/external')).length, 0)
+  assert.ok(typeof res['云贝签到'] === 'string' && res['云贝签到'].length > 0, '签到照常执行')
 })
 
 test('源码契约：红心走 /weapi/song/like 且红心后立刻取消；等待默认 ≥30 秒', () => {

@@ -6632,6 +6632,30 @@ class App {
         const benEnabled = benEnabledEl ? benEnabledEl.checked : (this._wyBenefits?.enabled !== false);
         const overrides = (this._wyListening && this._wyListening.accountOverrides) || {};
         const manual = (data && data.neteaseBenefitsState) || this._wyBenefitsManual || {};
+        const lstManual = (data && data.neteaseListeningState) || this._wyListeningManual || {};
+        this._wyListeningManual = lstManual;
+        // 后台异步听歌进行中：每 15 秒自动拉一次状态刷新卡片（跑完自动停轮询）
+        if (lstManual.running && !this._wyListeningPollTimer) {
+            this._wyListeningPollTimer = setTimeout(async () => {
+                this._wyListeningPollTimer = null;
+                try {
+                    const r = await this.request('/api/music/accounts/netease/listening/state');
+                    const st = (r && r.data) || {};
+                    this._wyListeningManual = st;
+                    const stEl = document.getElementById('wy-listening-state');
+                    if (stEl && st.running) stEl.textContent = st.current || '后台正在播放…';
+                    if (this._lastAccountData) {
+                        const mergedReport = st.report || this._lastAccountData.neteaseListeningReport;
+                        this.renderNeteaseAccountGains({ ...this._lastAccountData, neteaseListeningReport: mergedReport, neteaseListeningState: st });
+                    }
+                } catch (_) {}
+                if (this._wyListeningManual && this._wyListeningManual.running) {
+                    this._wyListeningPollTimer = setTimeout(() => { this._wyListeningPollTimer = null; this.renderNeteaseAccountGains(this._lastAccountData || {}); }, 15000);
+                } else {
+                    this.refreshAccounts && this.refreshAccounts().catch(() => {});
+                }
+            }, 15000);
+        }
 
         document.querySelectorAll('.music-acc-item[data-platform="wy"] .music-acc-acct').forEach(row => {
             if (!row.dataset || !row.dataset.itemId) return;
@@ -6653,12 +6677,16 @@ class App {
             if (manual.running) {
                 // 听歌任务与福利任务相互独立，手动福利期间不影响听歌文案
             }
+            const accTarget = Number((lToday[id] || lYesterday[id] || {}).target || ov.dailyTarget || target) || target;
             if (!lstEnabled) {
                 parts.push(this._taskChipHtml('本号不参与', 'skip'));
+            } else if (lstManual.running) {
+                const p = (lToday[id] && Number(lToday[id].played)) || 0;
+                parts.push(this._taskChipHtml(`今日 ${p}/${accTarget} 首（后台播放中）`, 'warn'));
             } else if (lHit) {
                 const p = Number(lHit.played) || 0;
-                const st = p >= target && target > 0 ? 'ok' : (p > 0 ? 'warn' : 'info');
-                parts.push(this._taskChipHtml(`今日 ${p}/${target} 首`, st));
+                const st = p >= accTarget && accTarget > 0 ? 'ok' : (p > 0 ? 'warn' : 'info');
+                parts.push(this._taskChipHtml(`今日 ${p}/${accTarget} 首`, st));
             } else {
                 parts.push(this._taskChipHtml(this._wyListening?.enabled === true ? '今日未跑' : '自动听歌未开启', 'skip'));
             }
@@ -6717,7 +6745,7 @@ class App {
             }
 
             const lSummary = lHit
-                ? `${lToday[id] ? '今日' : '昨日'}已计入 ${Number(lHit.played) || 0} 首（目标 ${target} 首）`
+                ? `${lToday[id] ? '今日' : '昨日'}已计入 ${Number(lHit.played) || 0} 首（目标 ${accTarget} 首）`
                 : (this._wyListening?.enabled === true ? '今天还没有听歌记录（可能尚未到开始时间，或账号未满级跳过逻辑判定中）' : '自动听歌未开启；开启后每天按设定首数模拟真实播放并上报');
             const lHtml = `<div class="music-acc-task-detail-row"><span class="k">自动听歌</span><span class="v">${this.escapeHtml(lSummary)}</span></div>`;
             lineEl.innerHTML = parts.join('') + `<span class="music-acc-task-more">明细 ›</span>`;
@@ -7370,7 +7398,7 @@ class App {
             const cfg = (res && res.data && res.data.neteaseListening) || {};
             this._wyListening = cfg;
             this.applyBenefitsOverrideState();
-            if (this._lastAccountData) this.renderNeteaseAccountGains({ ...this._lastAccountData, neteaseBenefitsState: this._wyBenefitsManual });
+            if (this._lastAccountData) this.renderNeteaseAccountGains({ ...this._lastAccountData, neteaseListeningReport: cfg && cfg.dailyTarget ? { ...(this._lastAccountData.neteaseListeningReport || {}), dailyTarget: cfg.dailyTarget, accountTargets: Object.fromEntries(Object.entries(cfg.accountOverrides || {}).map(([k, v]) => [k, (v && v.dailyTarget) || cfg.dailyTarget])) } : this._lastAccountData.neteaseListeningReport, neteaseBenefitsState: this._wyBenefitsManual });
             const summaryEl = document.getElementById('wy-listening-summary');
             if (summaryEl) {
                 summaryEl.textContent = this._wyListeningSummaryText(cfg);
@@ -7384,24 +7412,42 @@ class App {
         }
     }
 
-    /** 立即跑一轮（force 无视开关与账本；测试/手动兜底用） */
+    /** 立即跑一轮：后端后台异步执行，本方法只负责触发并轮询进度到结束（关闭页面不影响后端播放） */
     async runNeteaseListeningNow(btn) {
         if (btn && btn.disabled) return;
         const old = btn ? btn.textContent : '';
-        if (btn) { btn.disabled = true; btn.textContent = '运行中…'; }
         const stateEl = document.getElementById('wy-listening-state');
-        if (stateEl) stateEl.textContent = '已开始，跑一轮需要一段时间（每首真实等待+上报）…';
         try {
             const res = await this.request('/api/music/accounts/netease/listening/run', { method: 'POST' });
             const d = (res && res.data) || {};
-            const lines = (d.accounts || []).map(a => {
-                if (a.skipped) return `${a.label}：跳过（${a.reason || '—'}）`;
-                return `${a.label}：${a.played} 首（${(a.songs || []).filter(s => s.ok).length} 成功）`;
-            });
-            if (stateEl) stateEl.textContent = lines.length ? lines.join('；') : (d.halted || '本轮结束');
-            // 持久化：刷新页面后仍能看到上次结果（之前一刷新就丢）
-            try { localStorage.setItem('wy-listening-last-run', JSON.stringify({ at: Date.now(), text: stateEl ? stateEl.textContent : '' })); } catch (e) { /* localStorage 不可用时静默 */ }
-            showSuccess('本轮自动听歌已结束');
+            if (!d.started && d.message) {
+                showSuccess(d.message);
+            } else {
+                showSuccess('已在后台开始执行自动听歌，关闭本页也会继续跑完');
+            }
+            if (btn) { btn.disabled = true; btn.textContent = '后台运行中…'; }
+            if (stateEl) stateEl.textContent = d.message || '后台准备中…';
+            this._wyListeningManual = { running: true };
+            // 每 15 秒查一次状态，跑完为止（最多轮询 3 小时防页面常驻空转）
+            const deadline = Date.now() + 3 * 3600 * 1000;
+            while (Date.now() < deadline) {
+                await new Promise(r => setTimeout(r, 15000));
+                let st = {};
+                try {
+                    const r = await this.request('/api/music/accounts/netease/listening/state');
+                    st = (r && r.data) || {};
+                } catch (e) { continue; }
+                this._wyListeningManual = st;
+                if (stateEl) stateEl.textContent = st.running ? (st.current || '后台正在播放…') : (st.lastSummary || '本轮结束');
+                if (this._lastAccountData && st.report) {
+                    this.renderNeteaseAccountGains({ ...this._lastAccountData, neteaseListeningReport: st.report, neteaseListeningState: st });
+                }
+                if (!st.running) {
+                    try { localStorage.setItem('wy-listening-last-run', JSON.stringify({ at: Date.now(), text: stateEl ? stateEl.textContent : '' })); } catch (e) { }
+                    showSuccess('本轮自动听歌已结束');
+                    break;
+                }
+            }
         } catch (e) {
             if (stateEl) stateEl.textContent = `运行失败：${e.message}`;
             showError(`运行失败：${e.message}`);

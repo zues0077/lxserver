@@ -2253,6 +2253,6 @@ export { buildExtensionZip } from './extensionZip'
 
 // ---- 网易云每日签到领奖（低风险权益维护） ----
 export { startNeteaseBenefits, rescheduleNeteaseBenefits, runNeteaseBenefits, getNeteaseBenefitsConfig, getNeteaseBenefitsReport, startNeteaseBenefitsManual, getNeteaseBenefitsManualState } from './neteaseBenefits'
-export { startNeteaseListening, rescheduleNeteaseListening, runNeteaseListening, getNeteaseListeningConfig, getNeteaseListeningReport } from './neteaseListening'
+export { startNeteaseListening, rescheduleNeteaseListening, runNeteaseListening, startNeteaseListeningManual, getNeteaseListeningManualState, getNeteaseListeningConfig, getNeteaseListeningReport } from './neteaseListening'
 // ---- 播放层听歌时长上报（一期 wy）：用户正常播放时由前端回调上报 ----
 export { reportPlayback, getPlaybackReportConfig, getPlaybackReportSummary, mergePlaybackReportSources, PLAYBACK_REPORT_SOURCES } from './playbackReport'

@@ -155,23 +155,31 @@ function accountState(id: string): { songIds: string[]; played: number } {
 /** 账号悬停提示用的账本视图（只读，不产生任何请求/写入；口径同概念版 getKugouLiteClaimReport） */
 export interface NeteaseListeningReport {
   dailyTarget: number
-  today: { date: string; accounts: Array<{ id: string; label: string; played: number }> } | null
-  yesterday: { date: string; accounts: Array<{ id: string; label: string; played: number }> } | null
+  accountTargets: Record<string, number>
+  today: { date: string; accounts: Array<{ id: string; label: string; played: number; target?: number }> } | null
+  yesterday: { date: string; accounts: Array<{ id: string; label: string; played: number; target?: number }> } | null
 }
 export function getNeteaseListeningReport(): NeteaseListeningReport {
   const data = readLedger()
   const now = new Date()
   const todayK = dayKey(now)
   const yesterdayK = dayKey(new Date(now.getTime() - 24 * 60 * 60 * 1000))
+  const cfg = getNeteaseListeningConfig()
+  const targetFor = (id: string) => getNeteaseAccountOverride(id).dailyTarget ?? cfg.dailyTarget
   const view = (key: string) => {
     const d = data.days[key]
     if (!d) return null
     return {
       date: d.date,
-      accounts: (d.accounts || []).map(a => ({ id: a.id, label: a.label, played: a.played || 0 })),
+      accounts: (d.accounts || []).map(a => ({ id: a.id, label: a.label, played: a.played || 0, target: targetFor(a.id) })),
     }
   }
-  return { dailyTarget: getNeteaseListeningConfig().dailyTarget, today: view(todayK), yesterday: view(yesterdayK) }
+  return {
+    dailyTarget: cfg.dailyTarget,
+    accountTargets: Object.fromEntries(store.getCookies('wy').map(a => [a.id, targetFor(a.id)])),
+    today: view(todayK),
+    yesterday: view(yesterdayK),
+  }
 }
 function markPlayed(id: string, label: string, songId: string): void {
   const data = readLedger()
@@ -465,18 +473,20 @@ async function playOne(songId: string, sourceId: string, cookie: string, playSec
   }
 }
 
-/** 跑一个 wy 账号的自动听歌 */
+/** 跑一个 wy 账号的自动听歌（可选 maxSongs 限制本轮最多播几首，供定时分批续跑） */
 async function runAccountListening(
   acct: { id: string; label: string; cookie: string },
   cfg: NeteaseListeningConfig,
+  opts: { maxSongs?: number; onProgress?: (msg: string) => void } = {},
 ): Promise<NeteaseListeningAccountResult> {
   const state = accountState(acct.id)
   const override = getNeteaseAccountOverride(acct.id)
   const dailyTarget = override.dailyTarget ?? cfg.dailyTarget
-  const want = Math.max(0, dailyTarget - state.played)
+  let want = Math.max(0, dailyTarget - state.played)
   if (want <= 0) {
-    return { id: acct.id, label: acct.label, skipped: true, reason: '今日已达目标首数', played: state.played, songs: [] }
+    return { id: acct.id, label: acct.label, skipped: true, reason: `今日已达目标首数（${state.played}/${dailyTarget}）`, played: state.played, songs: [] }
   }
+  if (typeof opts.maxSongs === 'number' && opts.maxSongs > 0) want = Math.min(want, opts.maxSongs)
   // 满级自动停：按账号各自 level 判定，主号满级不影响小号；查询失败放行
   const level = await fetchUserLevel(acct.cookie, accountKey(acct.cookie))
   if (level !== null && level >= 10) {
@@ -496,8 +506,10 @@ async function runAccountListening(
   }
   const songs: ListeningSongResult[] = []
   let played = state.played
+  const totalWanted = Math.min(dailyTarget, state.played + want)
   for (const songId of candidates.slice(0, want * 3)) {
-    if (played >= dailyTarget) break
+    if (played >= totalWanted) break
+    opts.onProgress?.(`${acct.label}：正在播放第 ${played + 1} 首（目标 ${totalWanted} 首，每首约 ${cfg.playSeconds}s）`)
     const r = await playOne(songId, cfg.playlistId, cookie, cfg.playSeconds)
     songs.push(r)
     // 逐首结果落日志：之前只在内存返回值里，跑完即丢，用户翻日志看不到到底哪首成功。
@@ -513,8 +525,8 @@ async function runAccountListening(
   return { id: acct.id, label: acct.label, played, songs }
 }
 
-/** 跑一轮所有 wy 账号的自动听歌 */
-export async function runNeteaseListening(opts: { force?: boolean } = {}): Promise<{
+/** 跑一轮所有 wy 账号的自动听歌（供单测与后台驱动复用） */
+export async function runNeteaseListening(opts: { force?: boolean; maxSongsPerAccount?: number; onProgress?: (msg: string) => void } = {}): Promise<{
   startedAt: number
   halted?: string
   accounts: NeteaseListeningAccountResult[]
@@ -536,7 +548,7 @@ export async function runNeteaseListening(opts: { force?: boolean } = {}): Promi
     }
     try {
       console.log(`[平台账号] 网易听歌｜${acct.label}：开始（目标 ${override.dailyTarget ?? cfg.dailyTarget} 首，每首 ${cfg.playSeconds}s）`)
-      const r = await runAccountListening(acct, cfg)
+      const r = await runAccountListening(acct, cfg, { maxSongs: opts.maxSongsPerAccount, onProgress: opts.onProgress })
       accounts.push(r)
     } catch (e: any) {
       console.log(`[平台账号] 网易听歌｜${acct.label}：异常 ${e?.message || e}`)
@@ -547,7 +559,109 @@ export async function runNeteaseListening(opts: { force?: boolean } = {}): Promi
   return { startedAt, accounts }
 }
 
-// ---------------- 调度（与签到/概念版同一套 setTimeout 自调度） ----------------
+// ---------------- 后台异步执行（手动/定时共用互斥运行器 + 前端轮询进度） ----------------
+// 背景：手动接口旧实现同步等整轮跑完才回 HTTP（20+30 首 ≈ 3 小时），必被浏览器/反代掐断或遇重启丢进度；
+// 账本按首落盘（markPlayed），任何中断后重新启动都只补当日剩余首数，天然断点续跑、不重复。
+let listeningRunning = false
+let listeningStartedAt = 0
+let listeningFinishedAt = 0
+let listeningCurrent = ''
+let listeningHalted = ''
+let listeningLastSummary = ''
+let listeningRunKind: '' | 'manual' | 'scheduled' = ''
+let listeningBatchTimer: NodeJS.Timeout | null = null
+const BATCH_SIZE = 8 // 定时首批/每批每号最多首数：8 首 × (129s+间隔60s) ≈ 25 分钟，避免一批连跑数小时
+
+export function getNeteaseListeningManualState() {
+  return {
+    running: listeningRunning,
+    kind: listeningRunKind || undefined,
+    startedAt: listeningStartedAt,
+    finishedAt: listeningFinishedAt,
+    current: listeningCurrent,
+    halted: listeningHalted || undefined,
+    lastSummary: listeningLastSummary || undefined,
+    report: getNeteaseListeningReport(),
+  }
+}
+
+function remainingForToday(acctId: string): number {
+  const st = accountState(acctId)
+  const target = getNeteaseAccountOverride(acctId).dailyTarget ?? getNeteaseListeningConfig().dailyTarget
+  return Math.max(0, target - st.played)
+}
+
+function hasRemainingToday(): boolean {
+  return store.getCookies('wy').some(a => {
+    if (getNeteaseAccountOverride(a.id).listeningEnabled === false) return false
+    return remainingForToday(a.id) > 0
+  })
+}
+
+function startBackgroundListening(kind: 'manual' | 'scheduled', maxSongsPerAccount?: number, force = false) {
+  listeningRunning = true
+  listeningRunKind = kind
+  listeningStartedAt = Date.now()
+  listeningFinishedAt = 0
+  listeningHalted = ''
+  listeningLastSummary = ''
+  listeningCurrent = '准备执行…'
+  void runNeteaseListening({
+    force,
+    maxSongsPerAccount,
+    onProgress: msg => { listeningCurrent = msg },
+  })
+    .then(r => {
+      if (r.halted) {
+        listeningHalted = r.halted
+        listeningLastSummary = r.halted
+        return
+      }
+      listeningLastSummary = r.accounts.map(a => {
+        if (a.skipped) return `${a.label}：跳过（${a.reason || '—'}，今日 ${a.played} 首）`
+        const target = getNeteaseAccountOverride(a.id).dailyTarget ?? getNeteaseListeningConfig().dailyTarget
+        return `${a.label}：今日 ${a.played}/${target} 首（本轮 +${(a.songs || []).filter(s => s.ok).length} 首）`
+      }).join('；')
+    })
+    .catch((e: any) => {
+      listeningHalted = `出错：${e?.message || e}`
+      listeningLastSummary = listeningHalted
+    })
+    .finally(() => {
+      listeningCurrent = ''
+      listeningRunning = false
+      listeningFinishedAt = Date.now()
+      listeningRunKind = ''
+      // 定时批次还有剩余首数时安排下一批续跑（手动整轮已一次跑完，无需再排）
+      if (kind === 'scheduled') {
+        if (listeningBatchTimer) { clearTimeout(listeningBatchTimer); listeningBatchTimer = null }
+        if (getNeteaseListeningConfig().enabled && hasRemainingToday()) {
+          const delayMs = (45 + Math.floor(Math.random() * 31)) * 60 * 1000 // 45~75 分钟后错峰续跑下一批
+          listeningBatchTimer = setTimeout(() => {
+            listeningBatchTimer = null
+            if (!listeningRunning && getNeteaseListeningConfig().enabled && hasRemainingToday()) {
+              startBackgroundListening('scheduled', BATCH_SIZE, false)
+            }
+          }, delayMs)
+          if (typeof listeningBatchTimer.unref === 'function') listeningBatchTimer.unref()
+          console.log(`[平台账号] 网易自动听歌：本批结束仍有剩余首数，将在 ${Math.round(delayMs / 60000)} 分钟后自动续跑下一批（断点按账本续算）`)
+        }
+      }
+    })
+}
+
+/** 手动「立即跑一轮」：后台跑完今日各账号剩余目标（断点续算），立即返回不阻塞 HTTP */
+export function startNeteaseListeningManual(): { started: boolean; running: boolean; message: string } {
+  if (listeningRunning) {
+    return { started: false, running: true, message: listeningCurrent || '上一轮自动听歌还在进行中，完成后再点' }
+  }
+  // 若定时批次已排了续跑定时器，手动直接接棒跑完剩余，清掉续跑定时器避免重复
+  if (listeningBatchTimer) { clearTimeout(listeningBatchTimer); listeningBatchTimer = null }
+  startBackgroundListening('manual', undefined, true)
+  return { started: true, running: true, message: '已在后台执行自动听歌（按各账号目标补足今日剩余首数，不受页面关闭影响），进度会实时更新在卡片上' }
+}
+
+// ---------------- 调度（每天到点先跑首批，之后分批错峰续跑直至达到各账号目标） ----------------
 let listeningTimer: NodeJS.Timeout | null = null
 let listeningNextRunAt = 0
 function nextDailyAt(startHour: number, now = Date.now()): number {
@@ -569,15 +683,15 @@ function scheduleNeteaseListening(): void {
   const timer = setTimeout(() => {
     listeningTimer = null
     listeningNextRunAt = 0
-    void runNeteaseListening()
-      .catch(e => console.log(`[平台账号] 网易自动听歌出错（忽略）：${e?.message || e}`))
-      .finally(() => scheduleNeteaseListening())
+    // 到点后台分批跑：首批最多每号 BATCH_SIZE 首，剩余首数自动错峰续批直至达标
+    if (!listeningRunning) startBackgroundListening('scheduled', BATCH_SIZE, false)
+    scheduleNeteaseListening()
   }, delay)
   if (typeof timer.unref === 'function') timer.unref()
   listeningTimer = timer
   const when = new Date(at)
   const pad = (n: number) => String(n).padStart(2, '0')
-  console.log(`[平台账号] 网易自动听歌已排程：每天 ${pad(cfg.startHour)}:00 跑一次（每号 ${cfg.dailyTarget} 首 × ${cfg.playSeconds}s），下次 ${when.getMonth() + 1}/${when.getDate()} ${pad(when.getHours())}:${pad(when.getMinutes())}`)
+  console.log(`[平台账号] 网易自动听歌已排程：每天 ${pad(cfg.startHour)}:00 开始分批跑（默认每批每号最多 ${BATCH_SIZE} 首，未完成自动错峰续批），下次 ${when.getMonth() + 1}/${when.getDate()} ${pad(when.getHours())}:${pad(when.getMinutes())}`)
 }
 /** 启动 */
 export function startNeteaseListening(): void { scheduleNeteaseListening() }

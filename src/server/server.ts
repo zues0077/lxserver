@@ -14877,6 +14877,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             // 网易云账号悬停提示：听歌刷等级 / 每日签到的账本视图（只读，供账号行气泡用）。
             // 数据来自各自账本文件，不发任何外部请求；无记录时对应字段为 null。
             neteaseListeningReport: musicAccount.getNeteaseListeningReport(),
+            neteaseListeningState: musicAccount.getNeteaseListeningManualState(),
             neteaseBenefitsReport: musicAccount.getNeteaseBenefitsReport(),
             neteaseBenefitsState: musicAccount.getNeteaseBenefitsManualState(),
             // 播放层听歌时长上报（一期 wy）：面板回填 + 当天计数
@@ -15571,7 +15572,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         return
       }
 
-      // 网易云自动听歌刷等级：立即跑一轮（force 无视开关与账本；测试/手动兜底用）
+      // 网易云自动听歌刷等级：后台异步跑一轮 + 查询进度（避免 20~30 首 × 数分钟挂在 HTTP 上被反代掐断）
       if (pathname === '/api/music/accounts/netease/listening/run' && req.method === 'POST') {
         const auth = req.headers['x-frontend-auth']
         if (auth !== global.lx.config['admin.password']) {
@@ -15579,13 +15580,25 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
           return
         }
-        void musicAccount.runNeteaseListening({ force: true }).then(data => {
-          res.writeHead(200, { 'Content-Type': 'application/json' })
-          res.end(JSON.stringify({ success: true, data }))
-        }).catch((e: any) => {
+        try {
+          const r = musicAccount.startNeteaseListeningManual()
+          res.writeHead(r.started ? 202 : 200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: true, data: r }))
+        } catch (e: any) {
           res.writeHead(500, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ success: false, error: e?.message || String(e) }))
-        })
+        }
+        return
+      }
+      if (pathname === '/api/music/accounts/netease/listening/state' && req.method === 'GET') {
+        const auth = req.headers['x-frontend-auth']
+        if (auth !== global.lx.config['admin.password']) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ success: true, data: musicAccount.getNeteaseListeningManualState() }))
         return
       }
 
