@@ -3615,6 +3615,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         res.end()
         return
       }
+      const isLegacyPlayerRoot = (activePrefix === '/' || activePrefix === '') && (pathname === '/music' || pathname === '/music/')
 
       // [PWA 适配] 动态生成播放器的 manifest.json，自动匹配当前 playerPath
       if (pathname === `${normalizedPrefix}/manifest.json` || (isLegacyPlayerAsset && pathname === '/music/manifest.json')) {
@@ -3642,7 +3643,13 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         } catch { }
       }
 
-      const subPath = pathname.slice(normalizedPrefix.length)
+      // 播放器在根路径时，/music 301 到 /music/，/music/ 直接返回播放器首页
+      if (isLegacyPlayerRoot && pathname === '/music') {
+        res.writeHead(301, { 'Location': '/music/' })
+        res.end()
+        return
+      }
+      const subPath = isLegacyPlayerRoot ? '/' : pathname.slice(normalizedPrefix.length)
       if (subPath === '/' || subPath === '') {
         targetPath = 'music/index.html'
       } else if (isLoginPage) {
@@ -9887,6 +9894,10 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           sendJson(req, res, 400, { error: '需要合法的 source 和 node' })
           return
         }
+        if (!['kw', 'bili', 'mg', 'qq', 'wy'].includes(source)) {
+          sendJson(req, res, 400, { error: `不支持的分类来源: ${source}`, shelves: [] })
+          return
+        }
         try {
           sendJson(req, res, 200, { shelves: await getAudiobookShelf(source, nodeId), source, node: nodeId })
         } catch (err: any) {
@@ -10023,16 +10034,24 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           sendJson(req, res, 200, data)
           audiobookStats.recordRequest('/detail', Date.now() - t0, true, source, { empty: !(data.chapters || []).length })
         } catch (err: any) {
-          audiobookStats.recordRequest('/detail', Date.now() - t0, false, source)
-          console.error(`[有声书] 详情失败 (${source} ${id}):`, err)
-          sendJson(req, res, 500, { error: err?.message || '有声书详情失败' })
+          const msg = String(err?.message || '有声书详情失败')
+          // 客户端传入的书 ID 格式/实体类型不符（如把普通 BV 当合集），属于 400 参数错误而非服务端故障
+          const isClientInputError = source === 'bili' && msg.includes('B站没有专辑实体')
+          if (isClientInputError) {
+            sendJson(req, res, 400, { error: msg })
+          } else {
+            audiobookStats.recordRequest('/detail', Date.now() - t0, false, source)
+            console.error(`[有声书] 详情失败 (${source} ${id}):`, err)
+            sendJson(req, res, 500, { error: msg })
+          }
         }
         return
       }
 
       // ---------- 有声书服务端离线缓存（独立 audiobook/ 目录，不写歌曲缓存索引）----------
       if (pathname.startsWith('/api/music/audiobook/offline/')) {
-        const username = verifyUserAuth(req) || getCacheRequestUsername(req)
+        // 有声书离线缓存属于个人数据（含配额与删除操作），必须登录；不能走公共缓存的 _open 匿名兜底
+        const username = verifyUserAuth(req)
         if (!username) {
           res.writeHead(401, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))

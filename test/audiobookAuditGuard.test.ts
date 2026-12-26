@@ -1,0 +1,41 @@
+import { describe, it } from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+
+const root = path.resolve(__dirname, '..')
+const serverSrc = fs.readFileSync(path.join(root, 'src/server/server.ts'), 'utf8')
+const musicHtml = fs.readFileSync(path.join(root, 'public/music/index.html'), 'utf8')
+
+describe('120 交叉互验安全与路由回归守卫', () => {
+  it('有声书离线缓存接口未登录必须 401，不能回退到公共 _open 用户', () => {
+    const block = serverSrc.slice(
+      serverSrc.indexOf("if (pathname.startsWith('/api/music/audiobook/offline/'))"),
+      serverSrc.indexOf("if (pathname === '/api/music/audiobook/stats'")
+    )
+    assert.ok(block.includes('const username = verifyUserAuth(req)'))
+    assert.ok(!block.includes('getCacheRequestUsername(req)'))
+  })
+
+  it('播放器导航 switchTab 链接阻止 href="#" 默认跳转（防 base 拼出 /music/# 404）', () => {
+    const navMatches = musicHtml.match(/onclick="switchTab\('[^']+'\)"/g) || []
+    assert.equal(navMatches.length, 0)
+    for (const tab of ['search', 'songlist', 'leaderboard', 'audiobook', 'radio', 'localmusic', 'settings', 'about']) {
+      assert.ok(musicHtml.includes(`onclick="event.preventDefault(); switchTab('${tab}')"`))
+    }
+  })
+
+  it('播放器根路径模式下 /music 与 /music/ 兼容映射到播放器首页', () => {
+    assert.ok(serverSrc.includes("const isLegacyPlayerRoot = (activePrefix === '/' || activePrefix === '') && (pathname === '/music' || pathname === '/music/')"))
+    assert.ok(serverSrc.includes("res.writeHead(301, { 'Location': '/music/' })"))
+  })
+
+  it('非法分类 source 直接 400，不计入上游失败统计', () => {
+    const shelfBlock = serverSrc.slice(
+      serverSrc.indexOf("if (pathname === '/api/music/audiobook/catalog/shelf'"),
+      serverSrc.indexOf("if (pathname === '/api/music/audiobook/categories'")
+    )
+    assert.ok(shelfBlock.includes("if (!['kw', 'bili', 'mg', 'qq', 'wy'].includes(source))"))
+    assert.ok(shelfBlock.indexOf("sendJson(req, res, 400") < shelfBlock.indexOf('getAudiobookShelf(source, nodeId)'))
+  })
+})

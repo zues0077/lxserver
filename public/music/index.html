@@ -81,35 +81,35 @@
             <nav class="flex-1 py-4 overflow-y-auto">
                 <ul>
                     <li>
-                        <a href="#" onclick="switchTab('search')" id="tab-search"
+                        <a href="#" onclick="event.preventDefault(); switchTab('search')" id="tab-search"
                             class="active-tab flex items-center px-6 py-3 hover:t-bg-main transition-colors duration-200">
                             <i class="fas fa-search w-6 text-center"></i>
                             <span class="ml-3 font-medium">搜索</span>
                         </a>
                     </li>
                     <li>
-                        <a href="#" onclick="switchTab('songlist')" id="tab-songlist"
+                        <a href="#" onclick="event.preventDefault(); switchTab('songlist')" id="tab-songlist"
                             class="flex items-center px-6 py-3 t-text-muted hover:t-bg-main transition-colors duration-200">
                             <i class="fas fa-list-ul w-6 text-center"></i>
                             <span class="ml-3 font-medium">歌单</span>
                         </a>
                     </li>
                     <li>
-                        <a href="#" onclick="switchTab('leaderboard')" id="tab-leaderboard"
+                        <a href="#" onclick="event.preventDefault(); switchTab('leaderboard')" id="tab-leaderboard"
                             class="flex items-center px-6 py-3 t-text-muted hover:t-bg-main transition-colors duration-200">
                             <i class="fas fa-chart-bar w-6 text-center"></i>
                             <span class="ml-3 font-medium">排行榜</span>
                         </a>
                     </li>
                     <li>
-                        <a href="#" onclick="switchTab('audiobook')" id="tab-audiobook"
+                        <a href="#" onclick="event.preventDefault(); switchTab('audiobook')" id="tab-audiobook"
                             class="flex items-center px-6 py-3 t-text-muted hover:t-bg-main transition-colors duration-200">
                             <i class="fas fa-headphones-alt w-6 text-center"></i>
                             <span class="ml-3 font-medium">有声书</span>
                         </a>
                     </li>
                     <li>
-                        <a href="#" onclick="switchTab('radio')" id="tab-radio"
+                        <a href="#" onclick="event.preventDefault(); switchTab('radio')" id="tab-radio"
                             class="flex items-center px-6 py-3 t-text-muted hover:t-bg-main transition-colors duration-200">
                             <i class="fas fa-broadcast-tower w-6 text-center"></i>
                             <span class="ml-3 font-medium">电台</span>
@@ -214,7 +214,7 @@
                         </ul>
                     </li>
                     <li>
-                        <a href="#" onclick="switchTab('localmusic')" id="tab-localmusic"
+                        <a href="#" onclick="event.preventDefault(); switchTab('localmusic')" id="tab-localmusic"
                             class="flex items-center justify-between px-6 py-3 t-text-muted hover:t-bg-main transition-colors duration-200">
                             <div class="flex items-center">
                                 <i class="fas fa-compact-disc w-6 text-center"></i>
@@ -233,7 +233,7 @@
                         </a>
                     </li>
                     <li>
-                        <a href="#" onclick="switchTab('settings')" id="tab-settings"
+                        <a href="#" onclick="event.preventDefault(); switchTab('settings')" id="tab-settings"
                             class="flex items-center px-6 py-3 t-text-muted hover:t-bg-main transition-colors duration-200">
                             <i class="fas fa-cog w-6 text-center"></i>
                             <span class="ml-3 font-medium">设置</span>
@@ -247,7 +247,7 @@
                         </a>
                     </li>
                     <li>
-                        <a href="#" onclick="switchTab('about')" id="tab-about"
+                        <a href="#" onclick="event.preventDefault(); switchTab('about')" id="tab-about"
                             class="flex items-center px-6 py-3 t-text-muted hover:t-bg-main transition-colors duration-200">
                             <i class="fas fa-info-circle w-6 text-center"></i>
                             <span class="ml-3 font-medium">关于</span>
