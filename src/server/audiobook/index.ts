@@ -282,7 +282,8 @@ export const BILI_CATEGORY_NODES: CatalogNode[] = [
   { id: 'bili:评书 单田芳', name: '评书' },
   { id: 'bili:相声 德云社', name: '相声' },
   { id: 'bili:悬疑有声小说', name: '悬疑' },
-  { id: 'bili:玄幻小说听书', name: '玄幻仙侠' },
+  // 空格分词（与「广播剧 全集」「相声 德云社」一致）：无空格长串「玄幻小说听书」B站搜索实测返回 0 条，分词后返回 28 本
+  { id: 'bili:玄幻 小说 听书', name: '玄幻仙侠' },
   { id: 'bili:世界名著朗读', name: '名著悦读' },
   { id: 'bili:儿童睡前故事', name: '儿童故事' },
 ]
