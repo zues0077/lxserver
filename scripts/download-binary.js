@@ -141,9 +141,19 @@ async function main() {
                 console.log(`检测到 ${genericName} 已存在，跳过自动下载。`);
                 return;
             }
+            // 离线构建兜底：apk 已装 chromaprint 或目录已有任意平台 fpcalc 二进制时直接跳过联网查询，
+            // 避免构建期访问 GitHub releases 超时导致整镜像失败（socket hang up）。
             const checkGlobal = spawnSync(platform === 'win32' ? 'where' : 'which', ['fpcalc'], { encoding: 'utf8' });
             if (checkGlobal.status === 0) {
                 console.log('检测到系统中已安装 fpcalc，跳过自动下载。');
+                return;
+            }
+            if (fs.existsSync(TARGET_DIR) && fs.readdirSync(TARGET_DIR).some(f => /^fpcalc/i.test(f))) {
+                console.log('检测到已有平台 fpcalc 二进制，跳过自动下载。');
+                return;
+            }
+            if (process.env.LX_BUILD_OFFLINE_FPCALC === '1') {
+                console.log('离线构建模式：跳过 fpcalc 自动下载。');
                 return;
             }
         }
