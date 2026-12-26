@@ -30,6 +30,14 @@ describe('120 交叉互验安全与路由回归守卫', () => {
     assert.ok(serverSrc.includes("res.writeHead(301, { 'Location': '/music/' })"))
   })
 
+  it('酷我分类不伪造父 categoryId 的「全部」按钮，书单不走单专辑分集接口 dataListByTab', () => {
+    const catSrc = fs.readFileSync(path.join(root, 'src/server/audiobook/catalog.ts'), 'utf8')
+    assert.ok(!catSrc.includes("name: '全部', nativeId: String(p.categoryId)"))
+    const kwFn = catSrc.slice(catSrc.indexOf('export async function kwShelf('), catSrc.indexOf('// ---------------- 咪咕'))
+    assert.ok(!kwFn.includes('dataListByTab?id='))
+    assert.ok(kwFn.includes('searchKw(keyword, 1)'))
+  })
+
   it('非法分类 source 直接 400，不计入上游失败统计', () => {
     const shelfBlock = serverSrc.slice(
       serverSrc.indexOf("if (pathname === '/api/music/audiobook/catalog/shelf'"),

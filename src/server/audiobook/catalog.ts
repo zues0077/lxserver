@@ -119,17 +119,17 @@ export async function kwCatalog(): Promise<CatalogNode[]> {
   const url = `${KW_API}/openapi/v1/radio/classify/getRadioInfo?kweexVersion=1.3.4&feiyan=1&apiv=3&type=tiaopinE&f=web`
   const data = await getJson(url, { headers: KW_HEADERS })
   const roots = (data?.data?.child || []).find((x: any) => x.type === 'all_radio_classify')?.child || []
-  // 内容错配（评书/相声下是名著且详情 0 章）与播客/音乐榜单解读节点已下线
+  // 内容边界黑名单（维持 D5/D6 策略节点过滤）
   const BLOCKED_KW = ['1219', '1217', '1548', '42']
   const blocked = (n: CatalogNode): boolean => BLOCKED_KW.includes(n.nativeId || '') || !!NODE_POLICY[n.id]?.blockReason
-  return roots.map((g: any) => {
+  const list = roots.map((g: any) => {
     const p = g?.route?.params?.url?.params || {}
     return applyNodePolicy({
       id: `kw:${p.categoryId || ''}`,
       name: String(g.name || g.lable || ''),
       nativeId: p.categoryId ? String(p.categoryId) : undefined,
       children: [
-        ...(p.categoryId ? [{ id: `kw:${p.categoryId}`, name: '全部', nativeId: String(p.categoryId) }] : []),
+        // 注意：父分组 categoryId（如 2）不是书单分类 classifyId，塞「全部」会导致点进去 0 本；只展示真实子分类
         ...(g.child || []).map((c: any) => {
           const cp = c?.route?.params?.url?.params || {}
           return {
@@ -141,26 +141,39 @@ export async function kwCatalog(): Promise<CatalogNode[]> {
       ],
     })
   }).filter((n: CatalogNode) => n.name && n.children?.length && !blocked(n))
+  rememberKwNodeNames(list)
+  return list
 }
 
-export async function kwShelf(classifyId: string): Promise<CatalogShelf[]> {
-  const url = `${KW_API}/openapi/v1/tingshu/feedData/dataListByTab?id=${encodeURIComponent(classifyId)}&tabId=all&pn=1&rn=20`
-  const data = await getJson(url, { headers: KW_HEADERS })
-  const list: any[] = data?.data?.data || []
-  const books: Audiobook[] = list
-    .filter((it) => Number(it.urlType) === 2 || it.songNum > 0)
-    .map((it) => ({
-      // urlType=2 的 url 是酷我专辑 ID（已核对 /r.s?stype=albuminfo&albumid=<url> 返回同名专辑）
-      id: String(it.url || it.id || ''),
-      title: String(it.name || ''),
-      author: String(it.singer || it.artist || it.author || ''),
-      cover: String(it.imgUrl || ''),
-      chaptersCount: Number(it.songNum) || 0,
-      source: 'kw' as const,
-      description: it.desc ? String(it.desc) : undefined,
-    }))
-    .filter((b) => b.id)
-  return [{ title: '分类书单', books }]
+function rememberKwNodeNames(nodes: CatalogNode[]): void {
+  for (const n of nodes) {
+    if (n.children?.length) {
+      for (const c of n.children) kwNodeNames.set(c.id, c.name)
+    }
+    kwNodeNames.set(n.id, n.name)
+  }
+}
+
+export async function kwShelf(nodeId: string): Promise<CatalogShelf[]> {
+  // 旧实现把分类 classifyId 传给 dataListByTab——该接口实为「单专辑分集列表」，
+  // 结果把碰巧同 ID 的专辑分集当成分类书单返回（张冠李戴）。改为按分类名走已验证的有声书专辑搜索。
+  const raw = String(nodeId || '').replace(/^kw:/, '')
+  const label = kwNodeNames.get(`kw:${raw}`) || KW_CLASSIFY_NAMES[raw] || ''
+  if (!label) return []
+  const list = await kwShelfByKeyword(label)
+  return list.length ? [{ title: label, books: list }] : []
+}
+
+const kwNodeNames = new Map<string, string>()
+const KW_CLASSIFY_NAMES: Record<string, string> = {
+  '1546': '都市传说', '1547': '文学名著', '1549': '武侠仙侠',
+  '4': '儿童故事', '12': '英语启蒙', '20': '儿歌童谣',
+  '1223': '小品', '1224': '戏曲综艺',
+}
+async function kwShelfByKeyword(keyword: string): Promise<Audiobook[]> {
+  const { searchKw } = require('./index')
+  const r = await searchKw(keyword, 1)
+  return (r.list || []).slice(0, 40)
 }
 
 // ---------------- 咪咕 ----------------
