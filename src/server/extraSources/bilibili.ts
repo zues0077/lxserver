@@ -393,18 +393,33 @@ async function searchTypeRequest(params: Record<string, string | number>): Promi
   return resp
 }
 
+export interface BiliVideoSearchOptions {
+  /** B站时长筛选：1=10分钟以下 2=10~30分钟 3=30~60分钟 4=60分钟以上；0=全部 */
+  duration?: number
+  /** B站分区 tid（如 195 广播剧 / 267 轻小说 / 228 有声读物相关） */
+  tids?: number
+}
+
+/** B站官方视频搜索只认 page_size=20（传 50 会被静默降级），这里固定 20 并向上限裁剪 */
+export const BILI_SEARCH_PAGE_SIZE = 20
+
 /** 搜索歌曲（视频）。WBI 签名 + 限速，匿名即可。 */
-export async function searchSongs(keyword: string, page = 1, pageSize = 20): Promise<{
+export async function searchSongs(keyword: string, page = 1, _pageSize = BILI_SEARCH_PAGE_SIZE, opts?: BiliVideoSearchOptions): Promise<{
   list: any[]
   total: number
   allPage: number
 }> {
-  const resp = await searchTypeRequest({
+  const params: Record<string, string | number> = {
     search_type: 'video',
     keyword,
-    page,
-    page_size: pageSize,
-  })
+    page: Math.max(1, page),
+    page_size: BILI_SEARCH_PAGE_SIZE,
+  }
+  const duration = Number(opts?.duration || 0)
+  if ([1, 2, 3, 4].includes(duration)) params.duration = duration
+  const tids = Number(opts?.tids || 0)
+  if (tids > 0) params.tids = tids
+  const resp = await searchTypeRequest(params)
   const body: any = resp.body || {}
   if (Number(body.code) !== 0) {
     throw new Error(`B站搜索失败（code=${body.code ?? '-'}，${body.message || '无返回'}）`)
@@ -431,7 +446,7 @@ export async function searchSongs(keyword: string, page = 1, pageSize = 20): Pro
         singer: upName,
         albumName: '',
         albumId: '',
-        duration: rawDur,
+        duration: sec || rawDur,
         interval: secToInterval(sec),
         img: normalizeCover(item.pic),
         description: decodeEntities(item.description || ''),
@@ -449,14 +464,58 @@ export async function searchSongs(keyword: string, page = 1, pageSize = 20): Pro
         artistId: upMid || undefined,
         artistName: upName || undefined,
         singerId: upMid || undefined,
-        // 多P 视频标记：前端据此显示「多P」角标（当前播放第 1P，也可进歌单查看全部分P）
-        meta: { bvid, mid: upMid, videos, typeid, hasMultiP: videos > 1, originalTitle: decodeEntities(item.title) },
+        // 多P 标记：视频搜索接口本身不返回分P数（item.videos 恒缺省），先置 null 交给前端批量探测回填
+        meta: { bvid, mid: upMid, videos: 0, typeid, hasMultiP: false, multiPKnown: false, originalTitle: decodeEntities(item.title) },
       }
     })
 
   const total = Number(body.data?.numResults || list.length)
-  const allPage = Number(body.data?.numPages || Math.max(1, Math.ceil(total / pageSize)))
+  const allPage = Number(body.data?.numPages || Math.max(1, Math.ceil(total / BILI_SEARCH_PAGE_SIZE)))
   return { list, total, allPage }
+}
+
+// 多P 页数缓存（30 分钟）+ 批量探测：避免每次渲染搜索列表都为 20 个视频各打一次 pagelist
+const MULTIPART_COUNT_TTL = 30 * 60 * 1000
+const multipageCountCache = new Map<string, { at: number; videos: number; totalDurationSec: number }>()
+
+export async function getVideoPagesInfo(bvidRaw: string): Promise<{ videos: number; totalDurationSec: number }> {
+  const bvid = String(bvidRaw || '').trim()
+  if (!isBilibiliId(bvid)) return { videos: 0, totalDurationSec: 0 }
+  const hit = multipageCountCache.get(bvid)
+  if (hit && Date.now() - hit.at < MULTIPART_COUNT_TTL) return { videos: hit.videos, totalDurationSec: hit.totalDurationSec }
+  const r = await request<any>(`${PAGELIST_API}?bvid=${encodeURIComponent(bvid)}`, {
+    headers: await headersWithCookie(''),
+    timeout: 8000,
+  }).catch(() => null)
+  const pages: any[] = Array.isArray(r?.body?.data) ? r.body.data : []
+  const totalDurationSec = pages.reduce((s: number, p: any) => s + (Number(p?.duration) || 0), 0)
+  const info = { videos: pages.length || 1, totalDurationSec }
+  if (pages.length) {
+    if (multipageCountCache.size >= 2000) multipageCountCache.delete(multipageCountCache.keys().next().value!)
+    multipageCountCache.set(bvid, { at: Date.now(), ...info })
+  }
+  return info
+}
+
+/** 批量探测一组 BV 的真实分P页数（小并发池限流；已缓存的直接命中，不再重复打 pagelist） */
+export async function fetchMultipartCounts(bvidsRaw: string[], concurrency = 4): Promise<Record<string, number>> {
+  const bvids = Array.from(new Set((bvidsRaw || []).map(v => String(v || '').trim()).filter(isBilibiliId))).slice(0, 50)
+  const out: Record<string, number> = {}
+  const pending: string[] = []
+  for (const bvid of bvids) {
+    const hit = multipageCountCache.get(bvid)
+    if (hit && Date.now() - hit.at < MULTIPART_COUNT_TTL) out[bvid] = hit.videos
+    else pending.push(bvid)
+  }
+  const workers = Array.from({ length: Math.max(1, Math.min(concurrency, 4)) }, async () => {
+    while (pending.length) {
+      const bvid = pending.shift()
+      if (!bvid) break
+      out[bvid] = (await getVideoPagesInfo(bvid)).videos
+    }
+  })
+  await Promise.all(workers)
+  return out
 }
 
 /** 查大会员状态（失败按非会员处理，不影响取链） */
@@ -498,6 +557,10 @@ async function isVipAccount(cookie: string): Promise<boolean> {
     return !!info.isVip
   }
   return false
+}
+
+function biliSongDurationSec(song: any): number {
+  return durationToSec(song?.interval || song?.duration)
 }
 
 /** bvid → 第一个分P的 cid */
@@ -1347,6 +1410,8 @@ async function getMultipartPlaylistDetail(bvid: string): Promise<any> {
       cid: String(p?.cid || ''),
     })
   }).filter(Boolean)
+  const totalDurationSec = list.reduce((s: number, it: any) => s + (biliSongDurationSec(it) || 0), 0)
+  multipageCountCache.set(bvid, { at: Date.now(), videos: pages.length, totalDurationSec })
   return {
     info: {
       id: `${MP_ID_PREFIX}${bvid}`,
@@ -1360,6 +1425,7 @@ async function getMultipartPlaylistDetail(bvid: string): Promise<any> {
     },
     list,
     total: list.length,
+    totalDurationSec,
   }
 }
 
@@ -2023,7 +2089,7 @@ export async function getUserVideos(mid: string, uname: string, page = 1, pageSi
     for (let p = 1; p <= 5; p++) {
       let data: { list: any[] }
       try {
-        data = await searchSongs(name, p, 50)
+        data = await searchSongs(name, p, BILI_SEARCH_PAGE_SIZE)
       } catch {
         break
       }
@@ -2032,7 +2098,7 @@ export async function getUserVideos(mid: string, uname: string, page = 1, pageSi
         const sameAuthor = itemMid ? itemMid === id : String(item.singer || '').trim() === name
         if (sameAuthor) push([item])
       }
-      if (data.list.length < 50) break
+      if (data.list.length < BILI_SEARCH_PAGE_SIZE) break
     }
   }
 
@@ -2181,7 +2247,7 @@ export async function getAlbumSongs(id: string): Promise<{
   }
   const keyword = decodeKeywordId(id)
   if (!keyword) throw new Error('B站没有专辑实体；这里只支持「UP 主合集/系列」或「关键词视频合集」')
-  const data = await searchSongs(keyword, 1, 50)
+  const data = await searchSongs(keyword, 1, BILI_SEARCH_PAGE_SIZE)
   const { item: hit } = pickClosestVideo(data.list, keyword)
   const represent = hit || data.list[0]
   // 用户是冲着这个标题来的，把命中的那条排到首位（其余保持 B站综合排序）
@@ -2280,7 +2346,7 @@ export async function searchAlbums(keyword: string, page = 1, _pageSize = 20): P
   if (cachedAlbum && Date.now() - cachedAlbum.at < (cachedAlbum.ttl ?? ALBUM_SEARCH_TTL)) return cachedAlbum.data
 
   const deadline = Date.now() + ALBUM_SEARCH_BUDGET_MS
-  const data = await searchSongs(kw, 1, 50).catch(() => ({ list: [] as any[], total: 0, allPage: 1 }))
+  const data = await searchSongs(kw, 1, BILI_SEARCH_PAGE_SIZE).catch(() => ({ list: [] as any[], total: 0, allPage: 1 }))
   const hits = data.list || []
   if (!hits.length) return empty
 
@@ -2447,7 +2513,7 @@ export async function searchAlbums(keyword: string, page = 1, _pageSize = 20): P
   if (!attempt.found.length && shouldRetryAlbumResolve(attempt.found.length, deadline - Date.now())) {
     retried = true
     await new Promise<void>(resolve => { setTimeout(resolve, 400) })
-    const again = await searchSongs(kw, 1, 50).catch(() => null)
+    const again = await searchSongs(kw, 1, BILI_SEARCH_PAGE_SIZE).catch(() => null)
     const againHits = again?.list || []
     if (againHits.length) {
       const second = await runChannels(againHits, Math.max(deadline, Date.now() + 3000))

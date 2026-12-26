@@ -72,10 +72,10 @@ test('searchAlbums 必须有「多P 通道」：wbi/view 判 pages>1 → bili-mp
 
 test('搜索必须走 WBI 签名 + 串行限速 + 失败熔断（412/-799/-352）', () => {
   const src = readSrc('../src/server/extraSources/bilibili.ts')
-  const block = src.match(/async function searchTypeRequest[\s\S]*?\n\}/)![0]
+  const block = src.slice(src.indexOf('async function searchTypeRequest'), src.indexOf('export interface BiliVideoSearchOptions'))
   assert.match(src, /const WBI_SEARCH_API = 'https:\/\/api\.bilibili\.com\/x\/web-interface\/wbi\/search\/type'/)
   assert.match(block, /wbiMixinKey\(''\)/, '搜索必须复用 wbiMixinKey 的 mixin key')
-  assert.match(block, /wbiSign\(params, mixin\)/, '搜索参数必须 WBI 签名')
+  assert.match(block, /wbiSign\(params, mix\)/, '搜索参数必须 WBI 签名（支持刷新 mixin 后补签重试）')
   assert.match(block, /takeSearchSlot\(\)/, '必须串行排队（同出口最小间隔）')
   assert.match(block, /searchBlockedUntil = Date\.now\(\) \+ SEARCH_COOLDOWN_MS/, '连续失败必须熔断')
   assert.match(block, /code === -799 \|\| code === -352 \|\| code === -412/, '-799/-352/-412 都要计入风控失败')
@@ -103,22 +103,24 @@ test('系列接口改 sort=asc（最早在前），与多P/合集方向一致', 
   assert.doesNotMatch(src, /only_normal=true&sort=desc/, '不能再写死 sort=desc（实测 desc 是最新在前）')
 })
 
-test('有声书聚合层：集数读 songCount，且只保留真合集（meta.collection=true）', () => {
+test('有声书聚合层：B站搜索按 abts 有声判据过滤 + bili-mp 真章节，不显示假集数', () => {
   const src = readSrc('../src/server/audiobook/index.ts')
   const fn = src.match(/function normalizeAudiobook[\s\S]*?\n\}/)![0]
   assert.match(fn, /raw\.songCount/, '必须读 songCount（B站合集/多P 卡片的集数字段）')
-  const block = src.match(/async function searchBili[\s\S]*?\n\}/)![0]
-  assert.match(block, /meta\?\.collection === true/, '必须过滤 bili-kw| 假专辑')
-  assert.match(block, /list: real\.map\(/, '只返回真合集（拿不到就空列表，不能拿视频列表冒充书）')
-  assert.match(block, /total: real\.length/, 'total 必须与过滤后的条数一致')
+  const block = src.slice(src.indexOf('async function searchBili('), src.indexOf('async function detailBili('))
+  assert.match(block, /isBiliAudiobookResult\(m, key, strategy\)/, '必须按有声判据过滤短视频/解说')
+  assert.match(block, /bili\.BILI_SEARCH_PAGE_SIZE/, 'searchBili 必须传 20（BILI_SEARCH_PAGE_SIZE），不能传 50 触发静默降级')
+  assert.match(block, /real\.map\(biliSearchResultToBook\)/, '只返回过滤后的有声条目并挂 bili-mp|<bvid>')
+  assert.doesNotMatch(block, /\|\| 1\)/, '不得用 ||1 伪造 1 集')
 })
 
-test('有声书推荐：bili 关键词降到 ≤2 个（避免一次打多关键词触发 412）', () => {
+test('有声书推荐：bili 关键词保持少量且用宽词（不绑死名家触发 412 / 内容单一）', () => {
   const src = readSrc('../src/server/audiobook/index.ts')
   const block = src.match(/const RECOMMEND_KEYWORDS[\s\S]*?\n\}/)![0]
   const m = block.match(/bili:\s*\[([^\]]*)\]/)!
-  const words = m[1].split(',').map(s => s.trim()).filter(Boolean)
-  assert.ok(words.length >= 1 && words.length <= 2, `bili 推荐关键词必须 1~2 个，实际 ${words.length}`)
+  const words = m[1].split(',').map(s => s.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean)
+  assert.ok(words.length >= 1 && words.length <= 3, `bili 推荐关键词必须 1~3 个，实际 ${words.length}`)
+  assert.ok(words.every(w => !w.includes('单田芳')), '推荐词不再绑死单田芳')
 })
 
 test('前端章节顺序：bili 视为「原生升序」，asc 不再 reverse', () => {

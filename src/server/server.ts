@@ -9930,7 +9930,8 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           return
         }
         try {
-          const groups = await getCategoryRecommend(category, req)
+          const onlySource = urlObj.searchParams.get('source') === 'bili' ? 'bili' : undefined
+          const groups = await getCategoryRecommend(category, req, onlySource)
           sendJson(req, res, 200, { groups, category })
           audiobookStats.recordRequest('/category-recommend', Date.now() - t0, true, undefined, { empty: !Object.values(groups).some((v: any) => v?.length) })
         } catch (err: any) {
@@ -12575,6 +12576,25 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           res.writeHead(500, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ error: err.message || '获取歌单列表失败' }))
         }
+        return
+      }
+      // B站多P真实页数批量查询：视频搜索返回字段不含分P数，前端拿到列表后批量回填「多P」角标
+      if (pathname === '/api/music/bili/multipart-counts' && req.method === 'POST') {
+        void readBody(req).then(async (body) => {
+          let bvids: string[] = []
+          try {
+            const parsed = JSON.parse(body || '{}')
+            if (Array.isArray(parsed?.bvids)) bvids = parsed.bvids.map((v: any) => String(v || '')).slice(0, 50)
+          } catch { /* 非法 JSON 按空列表处理 */ }
+          try {
+            const counts = bvids.length ? await biliExtra.fetchMultipartCounts(bvids) : {}
+            sendJson(req, res, 200, { counts })
+          } catch (err: any) {
+            sendJson(req, res, 200, { counts: {}, error: err?.message || '探测失败' })
+          }
+        }).catch(() => {
+          if (!res.writableEnded) sendJson(req, res, 200, { counts: {} })
+        })
         return
       }
       // [新增] 歌单详情 API

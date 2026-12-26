@@ -56,7 +56,8 @@ export function readCookie(source: string): string {
 }
 
 const SEARCHERS: Record<string, (keyword: string, page: number, pageSize: number, cookie: string) => Promise<{ list: any[]; total: number; allPage: number }>> = {
-  bili: (keyword, page, pageSize) => bilibili.searchSongs(keyword, page, pageSize),
+  // B站官方只认 page_size=20（传其它值会被静默降级），这里固定传 20
+  bili: (keyword, page) => bilibili.searchSongs(keyword, page, 20),
   // 汽水 2026-11-22 起 Android 搜索被判空；2026-11-23 起改走 PC Web（匿名可用）。
   // 搜索不再依赖账号 Cookie，匿名兜底这一档传空也没有行为差异。
   soda: (keyword, page, pageSize, cookie) => soda.searchSongs(keyword, page, pageSize, cookie),

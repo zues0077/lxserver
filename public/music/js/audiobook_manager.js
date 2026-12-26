@@ -320,11 +320,11 @@
         await loadRecommend()
     }
 
-    // 分类条：全部=通用四分类 + 真实分类入口；B站=借鉴题材标签（7 组，无原生真实分类）；
+    // 分类条：全部=通用四分类 + 真实分类入口；B站=10 个常用推荐分类 + 下方 5 组分类卡片（分组矩阵与酷我/QQ 一致）；
     // 其余单源=平台 App 原生分类树（平板抓包；网易云含听书与播客双树）
     const CATEGORY_TABS = ['', '有声小说', '评书', '儿童', '相声']
-    const BILI_CATEGORY_TABS = ['', '广播剧', '评书', '相声', '悬疑', '玄幻仙侠', '名著悦读', '儿童故事']
-    const CATALOG_TREE_KEY = 'ab_catalog_tree'
+    const BILI_CATEGORY_TABS = ['', '广播剧', '评书', '相声', '悬疑', '玄幻仙侠', '科幻', '名著悦读', '儿童故事', '民间故事', '鬼故事']
+    const CATALOG_TREE_KEY = 'ab_catalog_tree_v2'
     const CATALOG_SHELF_PREFIX = 'ab_catalog_shelf_'
     const CATALOG_CACHE_TTL = 30 * 60 * 1000
     function readAbCache(key) {
@@ -357,12 +357,23 @@
             catBox.classList.toggle('flex', !hide && showCatalog)
         }
         if (showCatalog && !hide) {
-            box.innerHTML = ''
+            // B站同时保留一行精简推荐分类胶囊（10 个常用分类 + 热门），完整 5 组题材走下方分类卡片分组矩阵
+            if (isBili) {
+                const tabs = BILI_CATEGORY_TABS
+                box.innerHTML = tabs.map((c) => {
+                    const label = c === '' ? '热门' : c
+                    const active = state.viewMode === 'keyword' && state.category === c
+                    return `<button type="button" onclick="window.AudiobookManager.selectCategory('${esc(c)}')"
+                        class="flex-shrink-0 px-3 py-1.5 rounded-lg text-xs md:text-sm whitespace-nowrap transition-colors ${active ? 'bg-emerald-500 text-white' : 't-bg-main t-text-muted hover:t-bg-page'}">${esc(label)}</button>`
+                }).join('')
+            } else {
+                box.innerHTML = ''
+            }
             renderCatalogTree()
             return
         }
         if (hide) return
-        const tabs = isBili ? BILI_CATEGORY_TABS : CATEGORY_TABS
+        const tabs = CATEGORY_TABS
         box.innerHTML = tabs.map((c) => {
             const label = c === '' ? '热门' : c
             const active = state.viewMode === 'keyword' && state.category === c
@@ -370,17 +381,13 @@
                 class="flex-shrink-0 px-3 py-1.5 rounded-lg text-xs md:text-sm whitespace-nowrap transition-colors ${active ? 'bg-emerald-500 text-white' : 't-bg-main t-text-muted hover:t-bg-page'}">${esc(label)}</button>`
         }).join('') + (isAll ? `<button onclick="window.AudiobookManager.selectCategory('@catalog')"
             class="flex-shrink-0 px-3 py-1.5 rounded-lg text-xs md:text-sm whitespace-nowrap transition-colors ${state.viewMode === 'catalog' ? 'bg-blue-500 text-white' : 't-bg-page t-text-muted hover:t-bg-main'}">真实分类</button>` : '')
-        // B站 题材标签提示（无原生真实分类，借鉴 abts 7 组题材）
-        if (isBili && state.viewMode === 'keyword' && state.category) {
-            box.insertAdjacentHTML('beforeend', `<span class="text-xs t-text-muted ml-2">B站无原生真实分类，「${esc(state.category)}」为借鉴题材标签（7 组）</span>`)
-        }
     }
 
     // 分类展平（纯函数便于契约测试）：
     // 1) 只按「分类 id」去重，绝不按名称删不同 id 的真实分类；
     // 2) 按钮名与组名相同也保留（组名只是文字导航，按钮才是真实分类入口）；
     // 3) 有 children 的父节点作分组名；无 children 的叶子若带 group 字段按 group 归组（QQ），
-    //    完全无 group 的平级标签归入 '' 组（B站平铺展示，不生成空组名列）；
+    //    完全无 group 的平级标签归入 '' 组（B站已由后端下发 group 字段归入 5 组，不再走 '' 平铺）；
     // 4) 同一 id 跨组重复挂载时优先放在非「热门推荐」的具体业务组（如「广播剧」）。
     function catalogNodesOf(platform) {
         const nodes = (platform && platform.nodes) || []
@@ -519,7 +526,7 @@
             let left = ''
             if (isBili) {
                 left = `<span class="text-sm font-semibold t-text-main">题材分类</span>
-                    <span class="text-xs t-text-muted">B站无官方分类树，以下为题材关键词标签</span>`
+                    <span class="text-xs t-text-muted">（B站按关键词与时长/分区筛选）</span>`
             } else if (isMg) {
                 left = `<span class="text-sm font-semibold t-text-main">榜单精选</span>
                     <span class="text-xs t-text-muted">咪咕提供的是榜单/专题，非题材分类</span>`
@@ -537,10 +544,10 @@
                 }
                 left = `<span class="text-sm font-semibold t-text-main">分类浏览</span>${seg}`
             }
-            const right = isBili ? ''
-                : (isMg
-                    ? `<button type="button" onclick="window.AudiobookManager.selectCatalogNode('')" class="px-2.5 py-1 rounded-md text-xs border t-border-main t-text-main">重置为推荐</button>`
-                    : `<button type="button" onclick="window.AudiobookManager.toggleCatalogExpanded()" class="px-2.5 py-1 rounded-md text-xs border t-border-main t-text-main">${state.catalogExpanded ? '收起 ▴' : '展开全部 ▾'}</button>`)
+            // 方案 A：B站与酷我/QQ/网易云共用「展开全部 ▾ / 收起 ▴」入口
+            const right = isMg
+                ? `<button type="button" onclick="window.AudiobookManager.selectCatalogNode('')" class="px-2.5 py-1 rounded-md text-xs border t-border-main t-text-main">重置为推荐</button>`
+                : `<button type="button" onclick="window.AudiobookManager.toggleCatalogExpanded()" class="px-2.5 py-1 rounded-md text-xs border t-border-main t-text-main">${state.catalogExpanded ? '收起 ▴' : '展开全部 ▾'}</button>`
             hBox.innerHTML = `<div class="flex items-center gap-3 flex-wrap">${left}</div>${right}`
         }
 
@@ -558,21 +565,12 @@
 
         const { groupObjs } = catalogNodesOf({ nodes })
 
-        // B站：平级题材关键词标签直接平铺，不走父子分组、无左侧组名列
-        if (isBili) {
-            const items = groupObjs.length ? groupObjs[0].items : []
-            nBox.innerHTML = `<div class="flex flex-wrap items-center gap-2 pt-1">
-                ${catalogTagHtml('', '热门', activeId === '', '', true)}
-                ${items.map((n) => catalogTagHtml(n.id, n.name, activeId === n.id, n.name, false)).join('')}
-            </div>`
-            return
-        }
-
-        // 网易云 / 酷我 / QQ音乐：一级胶囊行 + 左侧组名 & 右侧按钮矩阵
+        // 方案 A：B站 / 网易云 / 酷我 / QQ音乐统一走「组名胶囊行 + 左侧组名 & 右侧按钮矩阵」
         const namedGroups = groupObjs.filter((g) => g.name)
+        const showAllLabel = isBili ? '展开全部' : '全部'
         let html = `<div class="flex flex-wrap items-center gap-2 py-1.5">
             <button type="button" onclick="window.AudiobookManager.selectCatalogGroup('')"
-                class="px-3.5 py-1 rounded-full text-[13px] border transition-colors ${state.catalogGroup === '' && state.catalogExpanded ? 'bg-emerald-500 text-white border-emerald-500 font-medium' : 't-bg-main t-text-main t-border-main'}" style="${state.catalogGroup === '' && state.catalogExpanded ? CATALOG_TAG_ACTIVE : ''}">全部</button>
+                class="px-3.5 py-1 rounded-full text-[13px] border transition-colors ${state.catalogGroup === '' && state.catalogExpanded ? 'bg-emerald-500 text-white border-emerald-500 font-medium' : 't-bg-main t-text-main t-border-main'}" style="${state.catalogGroup === '' && state.catalogExpanded ? CATALOG_TAG_ACTIVE : ''}">${showAllLabel}</button>
             ${namedGroups.map((g) => {
                 const on = state.catalogGroup === g.name && !state.catalogExpanded
                 return `<button type="button" onclick="window.AudiobookManager.selectCatalogGroup('${esc(g.name)}')"
@@ -584,6 +582,7 @@
         if (state.catalogExpanded) visibleGroups = state.catalogGroup ? namedGroups.filter((g) => g.name === state.catalogGroup) : namedGroups
         else if (state.catalogGroup) visibleGroups = namedGroups.filter((g) => g.name === state.catalogGroup)
         else if (state.catalogNode) visibleGroups = namedGroups.filter((g) => g.items.some((n) => n.id === activeId)).slice(0, 2)
+        else if (isBili) visibleGroups = namedGroups
 
         if (visibleGroups.length) {
             html += `<div class="pt-2 border-t t-border-main" style="display:flex;flex-direction:column;gap:10px">
@@ -816,7 +815,7 @@
             const cached = readRecCache(state.category)
             if (grid) grid.innerHTML = '<div class="col-span-full p-8 text-center t-text-muted">加载中…</div>'
             try {
-                const url = `/category-recommend?category=${encodeURIComponent(state.category)}`
+                const url = `/category-recommend?category=${encodeURIComponent(state.category)}${state.source === 'bili' ? '&source=bili' : ''}`
                 const groups = (await api(url)).groups || {}
                 writeRecCache(groups, state.category)
                 const r = renderAllGroups(shownOf(groups))
@@ -1014,6 +1013,29 @@
         }
     }
 
+    function formatTotalDurationShort(book) {
+        if (book.durationText) return book.durationText
+        let sec = Number(book.totalDurationSec || 0)
+        if (!sec && book.source === 'bili') sec = chapterSecText(book.duration)
+        if (!sec || sec < 60) return ''
+        if (sec < 3600) return `${Math.max(1, Math.round(sec / 60))}分钟`
+        const h = sec / 3600
+        return `${(Number.isInteger(h) || h >= 10) ? Math.round(h) : h.toFixed(1).replace(/\.0$/, '')}小时`
+    }
+
+    function chapterSecText(raw) {
+        const parts = String(raw || '').split(':').map(Number)
+        if (!parts.length || parts.some((n) => !Number.isFinite(n))) return 0
+        return parts.reduce((acc, n) => acc * 60 + n, 0)
+    }
+
+    function bookBadgeText(book) {
+        // 只有核实的真实集数才显示「N集」，不再把搜索阶段假 1 集显示出来；未知集数改显总时长（如「78小时」）
+        const n = Number(book.chaptersCount || 0)
+        if (n > 1 || (n === 1 && book.chaptersKnown !== false && book.source !== 'bili')) return `${n}集`
+        return formatTotalDurationShort(book)
+    }
+
     function bookCard(book, index) {
         const isTing = book.source === 'tingreader'
         const coverHtml = isTing
@@ -1031,12 +1053,13 @@
         const versionHtml = book.versions && book.versions > 1
             ? `<span class="absolute top-1 right-1 bg-sky-600/85 text-white text-[10px] px-1.5 py-0.5 rounded" title="存在多个版本/同源书">多版本</span>`
             : ''
+        const badge = bookBadgeText(book)
         return `
-            <div class="cursor-pointer group" onclick="window.AudiobookManager.openDetail(${index})">
+            <div class="cursor-pointer group" data-ab-book-id="${esc(book.id || '')}" onclick="window.AudiobookManager.openDetail(${index})">
                 <div class="relative">${cover}
                     ${labelHtml}
                     ${versionHtml}
-                    ${book.chaptersCount ? `<span class="absolute bottom-1 right-1 bg-black/60 text-white text-[10px] px-1.5 py-0.5 rounded">${book.chaptersCount}集</span>` : ''}
+                    ${badge ? `<span data-ab-badge-for="${esc(book.id || '')}" class="absolute bottom-1 right-1 bg-black/60 text-white text-[10px] px-1.5 py-0.5 rounded">${esc(badge)}</span>` : ''}
                 </div>
                 <p class="mt-1.5 text-xs md:text-sm font-medium line-clamp-2 group-hover:text-emerald-500">${esc(book.title)}</p>
                 <p class="text-[11px] t-text-muted truncate">${esc(book.author || sourceLabelOf(book.source))}</p>
@@ -1050,7 +1073,8 @@
         if (panel) panel.classList.remove('hidden')
         $('ab-detail-title').textContent = book.title || ''
         $('ab-detail-author').textContent = book.author || sourceLabelOf(book.source)
-        $('ab-detail-count').textContent = book.chaptersCount ? `共 ${book.chaptersCount} 集` : ''
+        const initCount = Number(book.chaptersCount || 0) > 1 ? `共 ${book.chaptersCount} 集` : (formatTotalDurationShort(book) || '')
+        $('ab-detail-count').textContent = initCount
         const offlineBtn = $('ab-offline-cache')
         if (offlineBtn) offlineBtn.classList.toggle('hidden', !offlineAllowed(book.source) || OFFLINE_SINGLE_ONLY.has(book.source))
         const cover = $('ab-detail-cover')
@@ -1082,7 +1106,19 @@
                 payNote.classList.toggle('hidden', !hasPay)
                 if (hasPay) payNote.textContent = `本源部分章节需 ${payLabelOf(state.chapters[0]?.source || book.source)}，点击锁定章节可前往账号页绑定；平台看广告权益需在各平台 App 内领取，不支持代领有声书会员`
             }
-            $('ab-detail-count').textContent = `共 ${data.total || state.chapters.length} 集`
+            const realTotal = Number(data.book?.chaptersCount || data.total || state.chapters.length || 0)
+            if (realTotal > 1 || book.source !== 'bili') {
+                $('ab-detail-count').textContent = realTotal ? `共 ${realTotal} 集` : ''
+            } else {
+                $('ab-detail-count').textContent = data.book?.durationText || formatTotalDurationShort(book) || ''
+            }
+            // 把详情核实到的真实集数回填到已展示卡片角标（替换原时长占位）
+            const detailCount = Number(data.book?.chaptersCount || data.total || 0)
+            if (detailCount > 1) {
+                book.chaptersCount = detailCount
+                book.chaptersKnown = true
+                document.querySelectorAll(`[data-ab-badge-for="${String(book.id || '').replace(/["\\]/g, '')}"]`).forEach((el) => { el.textContent = `${detailCount}集` })
+            }
             await loadProgress()
             await refreshOfflineChapters()
             renderChapters()

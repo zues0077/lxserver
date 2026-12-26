@@ -48,9 +48,16 @@ export interface Audiobook {
   title: string
   author: string
   cover: string
+  /** 真实集数；未知时写 0（绝不用假 1 占位），此时前端展示 durationText */
   chaptersCount: number
   source: AudiobookSource
   description?: string
+  /** 真实总时长秒数（B站搜索阶段用单视频时长，多P卡片用总时长） */
+  totalDurationSec?: number
+  /** 预格式化的总时长文案（如「78小时」「45分钟」），chaptersCount 未知时展示 */
+  durationText?: string
+  /** 集数是否已核实（区分真 1P 与「不知道几P」） */
+  chaptersKnown?: boolean
   /** 来源标签：Ting Reader 为 NAS 名，在线源为平台名；用于融合展示时区分 */
   sourceLabel?: string
   /** 网关插件名（纯诊断字段，不影响进度键） */
@@ -188,12 +195,31 @@ const BILI_AUDIO_HINTS = [
   '多人剧', '小说剧',
 ]
 const BILI_NOISE_HINTS = [
-  '一口气看完', '漫推', '漫画', '解说', '讲解', '解读', '动画', '鬼畜', '混剪',
+  '一口气看完', '漫推', '漫画解说', '解说', '讲解', '解读', '动画', '鬼畜', '混剪',
   '沙雕', '速看', 'reaction', '预告', '游戏实况', '配音秀',
 ]
 const BILI_PODCAST_HINTS = ['播客', '电台', '对谈', '访谈', '脱口秀', '圆桌', '茶话会']
 const BILI_GENRE_HINTS = ['评书', '相声', '广播剧', '听书', '演播', '朗读', '诵读', '长书', '连播', '说书', '单口', '播讲']
 const BILI_CHILD_HINTS = ['儿童', '睡前故事', '童话', '绘本', '幼儿', '少儿']
+/** 戏曲品类词（配合「品类判据」：标题/tag/简介命中戏曲词 + 中长时长放行） */
+const BILI_OPERA_HINTS = [
+  '京剧', '黄梅戏', '越剧', '豫剧', '评剧', '昆曲', '秦腔', '粤剧', '川剧', '吕剧', '沪剧',
+  '锡剧', '晋剧', '蒲剧', '梆子', '坠子', '鼓曲', '曲剧', '潮剧', '闽剧', '淮剧', '扬剧',
+  '婺剧', '绍剧', '庐剧', '戏曲', '唱段', '选段', '折子戏', '本戏', '全本戏',
+]
+const BILI_OPERA_NOISE = ['教程', '教学', '身段', '把子功', '唱腔教学', '化妆', '扮戏']
+
+export interface BiliSearchStrategy {
+  keyword: string
+  /** B站搜索时长档：1=<10分钟 2=10~30分钟 3=30~60分钟 4=>60分钟 */
+  duration?: number
+  /** B站分区 tid */
+  tids?: number
+  /** 判据模式：opera 走戏曲品类判据，story 放宽民间/怪谈/国学故事词 */
+  kind?: 'default' | 'opera' | 'story' | 'classic'
+  /** 额外标题特征词（命中且时长>=300s 即放行） */
+  extraHints?: string[]
+}
 
 /** 解析 B站搜索时长：可能是秒数，也可能是 "5152:33"（分:秒）或 "1:02:03" */
 function biliDurationSec(raw: any): number {
@@ -203,32 +229,57 @@ function biliDurationSec(raw: any): number {
   return parts.reduce((acc, n) => acc * 60 + n, 0)
 }
 
-/** abts 有声判据（按我们的业务取舍：剔除漫推/解说/短视频，保留长音频播客） */
-export function isBiliAudiobookResult(m: any, keyword: string): boolean {
+/** 卡片总时长文案：>=1小时显示「XX小时」（如 78小时），不足 1 小时显示「XX分钟」 */
+export function formatBiliTotalDuration(secRaw: number): string {
+  const sec = Math.max(0, Math.round(Number(secRaw) || 0))
+  if (sec < 60) return ''
+  if (sec < 3600) return `${Math.max(1, Math.round(sec / 60))}分钟`
+  const hours = sec / 3600
+  const text = Number.isInteger(hours) || hours >= 10
+    ? String(Math.round(hours))
+    : hours.toFixed(1).replace(/\.0$/, '')
+  return `${text}小时`
+}
+
+/** abts 有声判据 + 品类策略（按我们的业务取舍：剔除漫推/解说/短视频，支持戏曲/民俗/国学判据） */
+export function isBiliAudiobookResult(m: any, keyword: string, strategy?: Partial<BiliSearchStrategy>): boolean {
   const title = cleanText(m?.name ?? m?.title ?? '')
   const meta = cleanText(m?.description ?? '') + ' ' + cleanText(m?.tag ?? '')
+  const kind = strategy?.kind || 'default'
   if (BILI_NOISE_HINTS.some(n => (title + ' ' + meta).toLowerCase().includes(n))) return false
   const sec = biliDurationSec(m?.interval || m?.duration)
-  const typeid = Number(m?.typeid || m?.meta?.typeid || 0) || 0
+  const typeid = Number(m?.meta?.typeid || m?.typeid || 0) || 0
+  if (kind === 'opera') {
+    if (BILI_OPERA_NOISE.some(n => title.includes(n))) return false
+    return sec >= 300 && (BILI_OPERA_HINTS.some(h => title.includes(h)) || BILI_OPERA_HINTS.some(h => meta.includes(h) && sec >= 1200))
+  }
+  if (Array.isArray(strategy?.extraHints) && strategy.extraHints.some(h => title.includes(h)) && sec >= 300) return true
   if (BILI_AUDIO_HINTS.some(h => title.includes(h)) && sec >= 300) return true
-  if (typeid === 195 && sec >= 600) return true // 动态漫·广播剧主分区
+  if (typeid === 195 && sec >= 600) return true // 广播剧/音频剧分区
   if (BILI_AUDIO_HINTS.some(h => meta.includes(h)) && sec >= 1800) return true
-  if (BILI_GENRE_HINTS.some(h => keyword.includes(h)) && sec >= 1800) return true
+  if (BILI_GENRE_HINTS.some(h => keyword.includes(h)) && sec >= 1200) return true
   if (BILI_PODCAST_HINTS.some(h => title.includes(h)) && sec >= 600) return true
-  if (keyword.includes('儿童') && BILI_CHILD_HINTS.some(h => title.includes(h)) && sec >= 300) return true
+  if ((keyword.includes('儿童') || kind === 'story') && BILI_CHILD_HINTS.some(h => title.includes(h)) && sec >= 300) return true
   return false
 }
 
-/** 从搜索结果构造 B站书卡片：单视频多P 用 bili-mp|<bvid>，点进去就是分P章节 */
+/** 从搜索结果构造 B站书卡片：单视频多P 用 bili-mp|<bvid>，点进去就是分P章节。
+ *  页数未核实时 chaptersCount 写 0 并给 durationText，绝不展示假「1 集」。 */
 function biliSearchResultToBook(m: any): Audiobook | null {
   const bvid = String(m?.id || m?.songmid || m?.meta?.bvid || '')
   if (!bili.isBilibiliId(bvid) || bvid !== String(m?.id || m?.songmid || '')) return null
+  const sec = biliDurationSec(m?.interval || m?.duration)
+  const knownPages = Number(m?.meta?.videos || m?.videos || 0)
+  const hasPages = m?.meta?.multiPKnown !== false && knownPages > 1
   return {
     id: `bili-mp|${bvid}`,
     title: cleanText(m.name || m.title || bvid),
     author: cleanText(m.singer || m.artistName || m.meta?.author || ''),
     cover: String(m.img || m.picUrl || ''),
-    chaptersCount: Number(m.meta?.videos || m.videos || 1) || 1,
+    chaptersCount: hasPages ? knownPages : 0,
+    chaptersKnown: hasPages,
+    totalDurationSec: sec || undefined,
+    durationText: formatBiliTotalDuration(sec),
     source: 'bili',
     description: m.description ? cleanText(m.description) : undefined,
   }
@@ -238,21 +289,46 @@ const biliSearchCache = new Map<string, { at: number; list: Audiobook[] }>()
 const BILI_SEARCH_CACHE_TTL = 10 * 60 * 1000
 const BILI_SEARCH_CACHE_MAX = 120
 
-async function searchBili(keyword: string, page: number): Promise<{ list: Audiobook[]; total: number; allPage: number }> {
+async function searchBili(
+  keyword: string,
+  page: number,
+  strategy?: Partial<BiliSearchStrategy>,
+): Promise<{ list: Audiobook[]; total: number; allPage: number }> {
   if (Math.max(1, page) > 1) return { list: [], total: 0, allPage: 1 }
-  const key = String(keyword || '').trim()
+  const key = String(strategy?.keyword || keyword || '').trim()
   if (!key) return { list: [], total: 0, allPage: 1 }
-  const hit = biliSearchCache.get(key)
+  const dur = Number(strategy?.duration || 0)
+  const tids = Number(strategy?.tids || 0)
+  const kind = strategy?.kind || 'default'
+  const cacheKey = `${key}|d${dur}|t${tids}|${kind}`
+  const hit = biliSearchCache.get(cacheKey)
   if (hit && Date.now() - hit.at < BILI_SEARCH_CACHE_TTL) return { list: hit.list, total: hit.list.length, allPage: 1 }
-  const data = await bili.searchSongs(key, 1, 50)
+  const data = await bili.searchSongs(key, 1, bili.BILI_SEARCH_PAGE_SIZE, {
+    ...(dur ? { duration: dur } : {}),
+    ...(tids ? { tids } : {}),
+  })
   const rawList: any[] = data.list || []
-  const real = rawList.filter(m => isBiliAudiobookResult(m, key))
+  const real = rawList.filter(m => isBiliAudiobookResult(m, key, strategy))
   const list = real.map(biliSearchResultToBook).filter((b): b is Audiobook => !!b)
+  // 有界页数探测：最多补前 8 条、2.5s 内完成（并发受 bili.fetchMultipartCounts 内部小池限制）。
+  // 拿到真实多P页数就显示真实「N集」，超预算/未查到的保留 chaptersCount=0 → 前端显示总时长。
+  if (list.length) {
+    const probeTargets = list.slice(0, 8)
+    const probe = bili.fetchMultipartCounts(probeTargets.map((b) => b.id.slice(8)), 3)
+    const timeout = new Promise<null>((resolve) => { const t = setTimeout(() => resolve(null), 2500); if (typeof t.unref === 'function') t.unref() })
+    const counts = await Promise.race([probe, timeout]).catch(() => null) as Record<string, number> | null
+    if (counts) {
+      for (const b of probeTargets) {
+        const n = Number(counts[b.id.slice(8)] || 0)
+        if (n > 1) { b.chaptersCount = n; b.chaptersKnown = true }
+      }
+    }
+  }
   if (biliSearchCache.size >= BILI_SEARCH_CACHE_MAX) {
     const oldest = biliSearchCache.keys().next().value
     if (oldest !== undefined) biliSearchCache.delete(oldest)
   }
-  biliSearchCache.set(key, { at: Date.now(), list })
+  biliSearchCache.set(cacheKey, { at: Date.now(), list })
   return { list, total: list.length, allPage: 1 }
 }
 
@@ -265,35 +341,95 @@ async function detailBili(bookId: string, page: number): Promise<AudiobookDetail
     source: 'bili' as const,
     songInfo: it,
   }))
+  const totalSec = chapters.reduce((s, c) => s + biliDurationSec(c.duration), 0)
+  const total = Number(data.total) || chapters.length
   const book: Audiobook = {
     id: bookId,
     title: cleanText(data.name || ''),
     author: cleanText(data.singer || ''),
     cover: String(data.picUrl || chapters[0]?.songInfo?.img || ''),
-    chaptersCount: Number(data.total) || chapters.length,
+    chaptersCount: total,
+    chaptersKnown: total > 0,
+    totalDurationSec: totalSec || undefined,
+    durationText: formatBiliTotalDuration(totalSec),
     source: 'bili',
   }
-  return { book, chapters, total: Number(data.total) || chapters.length, allPage: 1 }
+  return { book, chapters, total, allPage: 1 }
 }
 
-/** B站借鉴题材标签（对照 abts 7 组题材；「热门」由默认 tab 承担，不重复设「热门推荐」） */
-export const BILI_CATEGORY_NODES: CatalogNode[] = [
-  { id: 'bili:广播剧 全集', name: '广播剧' },
-  { id: 'bili:评书 单田芳', name: '评书' },
-  { id: 'bili:相声 德云社', name: '相声' },
-  { id: 'bili:悬疑有声小说', name: '悬疑' },
-  // 空格分词（与「广播剧 全集」「相声 德云社」一致）：无空格长串「玄幻小说听书」B站搜索实测返回 0 条，分词后返回 28 本
-  { id: 'bili:玄幻 小说 听书', name: '玄幻仙侠' },
-  { id: 'bili:世界名著朗读', name: '名著悦读' },
-  { id: 'bili:儿童睡前故事', name: '儿童故事' },
+interface BiliCategorySpec extends BiliSearchStrategy {
+  key: string
+  name: string
+  group: string
+}
+
+/** B站题材分类：5 大组（表格实际列出的 27 个题材），与酷我/QQ 一致走分组矩阵展示。
+ *  节点 id 用稳定的 `bili:cat:<key>`，不再把搜索词绑死在 id 上；宽词 + duration/tids + 专属判据，避免绑死单一名家/IP。 */
+export const BILI_CATEGORY_SPECS: BiliCategorySpec[] = [
+  // 热门题材（7）
+  { key: 'radio-drama', name: '广播剧全集', group: '热门题材', keyword: '广播剧 全集', tids: 195 },
+  { key: 'suspense', name: '悬疑推理', group: '热门题材', keyword: '悬疑 有声小说', extraHints: ['悬疑', '推理', '刑侦', '探案'] },
+  { key: 'xuanhuan', name: '玄幻仙侠', group: '热门题材', keyword: '玄幻 仙侠 听书' },
+  { key: 'wuxia', name: '武侠仙侠', group: '热门题材', keyword: '武侠 仙侠 有声小说' },
+  { key: 'scifi', name: '科幻末世', group: '热门题材', keyword: '科幻 末世 有声小说', extraHints: ['科幻', '末世'] },
+  { key: 'light-novel', name: '轻小说', group: '热门题材', keyword: '轻小说 有声', tids: 267 },
+  { key: 'history-time', name: '历史穿越', group: '热门题材', keyword: '历史 穿越 有声小说' },
+  // 相声曲艺（6）
+  { key: 'xiangsheng-all', name: '相声全集', group: '相声曲艺', keyword: '相声 全集', duration: 4 },
+  { key: 'deyunshe', name: '德云社', group: '相声曲艺', keyword: '德云社 相声' },
+  { key: 'xiaopin', name: '小品', group: '相声曲艺', keyword: '小品 合集', duration: 4 },
+  { key: 'pingshu-all', name: '评书总汇', group: '相声曲艺', keyword: '评书 全集' },
+  { key: 'yuan-kuocheng', name: '袁阔成', group: '相声曲艺', keyword: '评书 袁阔成', extraHints: ['袁阔成'] },
+  { key: 'tian-lianyuan', name: '田连元', group: '相声曲艺', keyword: '评书 田连元', extraHints: ['田连元'] },
+  // 戏曲文艺（4）：duration=2/3 + 戏曲品类判据
+  { key: 'jingju', name: '京剧', group: '戏曲文艺', keyword: '京剧 全本', duration: 3, kind: 'opera' },
+  { key: 'huangmeixi', name: '黄梅戏', group: '戏曲文艺', keyword: '黄梅戏 全集', duration: 2, kind: 'opera' },
+  { key: 'yueju', name: '越剧', group: '戏曲文艺', keyword: '越剧 全本', duration: 3, kind: 'opera' },
+  { key: 'opera-mix', name: '戏曲综合', group: '戏曲文艺', keyword: '戏曲 名段 合集', duration: 3, kind: 'opera' },
+  // 故事·民俗·助眠（4）
+  { key: 'folk-story', name: '民间故事', group: '故事·民俗·助眠', keyword: '民间故事 全集', kind: 'story', extraHints: ['民间故事', '民俗', '奇闻'] },
+  { key: 'ghost-story', name: '鬼故事怪谈', group: '故事·民俗·助眠', keyword: '鬼故事 怪谈', kind: 'story', extraHints: ['鬼故事', '怪谈', '灵异', '恐怖故事'] },
+  { key: 'romance-drama', name: '纯爱言情广播剧', group: '故事·民俗·助眠', keyword: '言情 广播剧', tids: 195 },
+  { key: 'multi-voice', name: '多人有声剧', group: '故事·民俗·助眠', keyword: '多人有声剧', tids: 195 },
+  // 儿童·国学·名著（6）
+  { key: 'sleep-story', name: '儿童睡前故事', group: '儿童·国学·名著', keyword: '儿童睡前故事' },
+  { key: 'fairy-tale', name: '童话故事', group: '儿童·国学·名著', keyword: '童话故事 睡前', kind: 'story' },
+  { key: 'guoxue-child', name: '国学启蒙', group: '儿童·国学·名著', keyword: '三字经 诵读', kind: 'classic', extraHints: ['三字经', '千字文', '弟子规', '百家姓', '国学启蒙', '笠翁对韵', '声律启蒙'] },
+  { key: 'guoxue-classic', name: '国学经典诵读', group: '儿童·国学·名著', keyword: '国学经典 诵读', kind: 'classic', extraHints: ['国学', '论语', '道德经', '诗经', '孟子', '庄子', '周易', '经典诵读'] },
+  { key: 'classic-audio', name: '名著有声', group: '儿童·国学·名著', keyword: '名著 有声小说', tids: 228, kind: 'classic', extraHints: ['名著', '四大名著', '红楼梦', '水浒传', '三国演义', '西游记'] },
+  { key: 'world-classic', name: '世界名著朗读', group: '儿童·国学·名著', keyword: '世界名著 朗读', kind: 'classic', extraHints: ['名著', '世界文学', '经典文学'] },
 ]
+
+/** 拍平成目录节点（带 group 字段，前端 catalogNodesOf 走与 QQ 相同的分组逻辑） */
+export const BILI_CATEGORY_NODES: CatalogNode[] = BILI_CATEGORY_SPECS.map((s) => ({
+  id: `bili:cat:${s.key}`,
+  name: s.name,
+  group: s.group,
+  nativeId: s.key,
+}))
+
+const BILI_SPEC_BY_KEY = new Map(BILI_CATEGORY_SPECS.map((s) => [s.key, s]))
+
+function findBiliSpecByNodeId(nodeId: string): BiliCategorySpec | undefined {
+  const raw = String(nodeId || '').trim()
+  if (raw.startsWith('bili:cat:')) return BILI_SPEC_BY_KEY.get(raw.slice('bili:cat:'.length))
+  const legacyKw = raw.startsWith('bili:') ? raw.slice(5) : ''
+  if (legacyKw) return BILI_CATEGORY_SPECS.find((s) => s.keyword === legacyKw || s.name === legacyKw)
+  return undefined
+}
 
 export async function biliCatalog(): Promise<CatalogNode[]> {
   return BILI_CATEGORY_NODES
 }
 
 export async function biliShelf(nodeId: string): Promise<CatalogShelf[]> {
-  const kw = nodeId.startsWith('bili:') ? nodeId.slice(5) : nodeId
+  const spec = findBiliSpecByNodeId(nodeId)
+  if (spec) {
+    const r = await searchBili(spec.keyword, 1, spec)
+    return r.list.length ? [{ title: spec.name, books: r.list.slice(0, 40) }] : []
+  }
+  // 兼容本地缓存里旧版 `bili:<搜索词>` 节点 id
+  const kw = nodeId.startsWith('bili:') ? nodeId.slice(5).trim() : ''
   if (!kw) return []
   const r = await searchBili(kw, 1)
   return r.list.length ? [{ title: '分类书单', books: r.list.slice(0, 40) }] : []
@@ -636,7 +772,7 @@ async function detailGateway(source: string, bookId: string, page: number): Prom
 // 每个源用少量高热词各取前几本，拼成「进页即有」的推荐位；带内存缓存避免频繁打上游。
 const RECOMMEND_KEYWORDS: Record<string, string[]> = {
   kw: ['有声小说', '评书', '盗墓笔记', '三体'],
-  bili: ['有声小说', '广播剧 全集', '评书 单田芳'],
+  bili: ['有声小说', '广播剧 全集', '评书 全集'],
   wy: ['有声书', '评书', '小说'],
   mg: ['小说', '盗墓笔记', '三体'],
   // QQ 有声书搜索直达卡片命中率低，仅用高热词，避免推荐页空结果
@@ -668,45 +804,68 @@ export type AudiobookCategory = typeof AUDIOBOOK_CATEGORIES[number]
  *  B 方案：Ting Reader 是个人 NAS 书库不参与公共分类条，故不配置 tingreader 词 */
 const CATEGORY_SEARCH_WORDS: Record<string, Partial<Record<string, string>>> = {
   有声小说: { kw: '有声小说', bili: '有声小说', wy: '有声小说', mg: '小说', qq: '小说', gateway: '有声小说' },
-  评书: { kw: '评书', bili: '评书 单田芳', wy: '评书', mg: '评书', qq: '评书', gateway: '评书' },
+  // 评书/相声用宽词（不带名家/IP），不再「评书 单田芳」「相声 德云社」一搜全是同一个人
+  评书: { kw: '评书', bili: '评书 全集', wy: '评书', mg: '评书', qq: '评书', gateway: '评书' },
   儿童: { kw: '儿童', bili: '儿童睡前故事', wy: '儿童', mg: '儿童', qq: '儿童', gateway: '儿童' },
-  相声: { kw: '相声', bili: '相声 德云社', wy: '相声', mg: '相声', qq: '相声', gateway: '相声' },
-  // B站 abts 8 组题材分类词（仅 bili 使用，不污染公共 4 分类与其他源）
-  热门推荐: { bili: '有声小说' },
-  广播剧: { bili: '广播剧' },
-  悬疑: { bili: '悬疑有声小说' },
-  玄幻仙侠: { bili: '玄幻小说听书' },
-  名著悦读: { bili: '世界名著朗读' },
+  相声: { kw: '相声', bili: '相声 全集', wy: '相声', mg: '相声', qq: '相声', gateway: '相声' },
+  // B站顶部推荐 tab（10 个分类标签，仅 bili 使用，不污染公共 4 分类与其他源）
+  广播剧: { bili: '广播剧 全集' },
+  悬疑: { bili: '悬疑 有声小说' },
+  玄幻仙侠: { bili: '玄幻 仙侠 听书' },
+  科幻: { bili: '科幻 末世 有声小说' },
+  名著悦读: { bili: '世界名著 朗读' },
   儿童故事: { bili: '儿童睡前故事' },
+  民间故事: { bili: '民间故事 全集' },
+  鬼故事: { bili: '鬼故事 怪谈' },
 }
-/** B站专属分类（对照 abts/Timbre 分类体系，经 120 实测每类 26~49 本；「热门」由默认 tab 承担） */
-  // D6 内容边界后续微调：播客归 #view-radio、广播剧/戏曲/相声归属、contentKind 黑白名单与
-  // qq:192 是否拆 9 节点见 catalog.ts NODE_POLICY / QQ_CLASS_NODES；当前按推荐拍板冻结 35 节点 + 单节点去重。
-export const BILI_CATEGORIES = ['广播剧', '评书', '相声', '悬疑', '玄幻仙侠', '名著悦读', '儿童故事'] as const
+/** B站顶部推荐 tab 对应的后端分类（「热门」由前端 '' 承担，不重复设「热门推荐」） */
+export const BILI_CATEGORIES = ['广播剧', '评书', '相声', '悬疑', '玄幻仙侠', '科幻', '名著悦读', '儿童故事', '民间故事', '鬼故事'] as const
+export type AudiobookCategoryAny = AudiobookCategory | typeof BILI_CATEGORIES[number]
 
-/** 分类是否合法（公共 4 分类 + B站专属 7 组） */
+/** B站分类推荐可透传的分区/时长策略（轻量 tids/duration 复用 searchBili） */
+const BILI_CATEGORY_STRATEGY: Record<string, Partial<BiliSearchStrategy>> = {
+  广播剧: { keyword: '广播剧 全集', tids: 195 },
+  评书: { keyword: '评书 全集' },
+  相声: { keyword: '相声 全集', duration: 4 },
+  悬疑: { keyword: '悬疑 有声小说', extraHints: ['悬疑', '推理', '刑侦', '探案'] },
+  玄幻仙侠: { keyword: '玄幻 仙侠 听书' },
+  科幻: { keyword: '科幻 末世 有声小说', extraHints: ['科幻', '末世'] },
+  名著悦读: { keyword: '世界名著 朗读' },
+  儿童故事: { keyword: '儿童睡前故事' },
+  民间故事: { keyword: '民间故事 全集', kind: 'story', extraHints: ['民间故事', '民俗', '奇闻'] },
+  鬼故事: { keyword: '鬼故事 怪谈', kind: 'story', extraHints: ['鬼故事', '怪谈', '灵异', '恐怖故事'] },
+}
+
+/** 分类是否合法（公共 4 分类 + B站专属 10 组） */
 export function isAudiobookCategory(c: string): c is AudiobookCategory {
   return (AUDIOBOOK_CATEGORIES as readonly string[]).includes(c) || (BILI_CATEGORIES as readonly string[]).includes(c)
 }
 
 /** 分类 → 列表接口数据：供前端下拉选分类后展示。结构同 getRecommendAll 的 Record<source, Audiobook[]> */
-export async function getCategoryRecommend(category: AudiobookCategory | typeof BILI_CATEGORIES[number], req?: any): Promise<Record<string, Audiobook[]>> {
+export async function getCategoryRecommend(
+  category: AudiobookCategoryAny,
+  req?: any,
+  onlySource?: string,
+): Promise<Record<string, Audiobook[]>> {
   if (!isAudiobookCategory(category)) return {}
-  // 批次0：B站专属 6 类（排除与公共 4 分类交集的「评书/相声」）只扫 bili，
-  // 不把分类名回退给 kw/wy/mg/qq 与网关子源，避免白打上游与冷延迟。
-  const biliOnly = (BILI_CATEGORIES as readonly string[]).includes(category) &&
-    !(AUDIOBOOK_CATEGORIES as readonly string[]).includes(category)
+  const forcedSource = String(onlySource || '').trim()
+  // 批次0：B站专属类（排除与公共 4 分类交集的「评书/相声」）只扫 bili，
+  // 或调用方显式指定 onlySource（如 B站单源页面点「评书/相声」）时也只扫指定源，避免白打上游与冷延迟。
+  const biliOnly = forcedSource === 'bili' || ((BILI_CATEGORIES as readonly string[]).includes(category) &&
+    !(AUDIOBOOK_CATEGORIES as readonly string[]).includes(category) && !forcedSource)
   let gwList: string[] = []
-  if (!biliOnly) {
+  if (!biliOnly && !forcedSource) {
     try {
       const plugins = await gateway.gatewaySources()
       gwList = plugins.length ? plugins.map((p) => `${GATEWAY_PREFIX}${p.id}`) : ['gateway']
     } catch { gwList = ['gateway'] }
   }
-  const baseSources = biliOnly
-    ? ['bili']
-    : (AUDIOBOOK_SOURCES.filter((s) => s !== 'gateway' && s !== 'tingreader') as string[])
-  const gwSources = biliOnly ? [] : gwList
+  const baseSources = forcedSource
+    ? [forcedSource]
+    : (biliOnly
+      ? ['bili']
+      : (AUDIOBOOK_SOURCES.filter((s) => s !== 'gateway' && s !== 'tingreader') as string[]))
+  const gwSources = (forcedSource || biliOnly) ? [] : gwList
   const fetchOne = async (s: string): Promise<[string, Audiobook[]]> => {
     const key = `${s}|cat:${category}`
     const cached = recommendCache.get(key)
@@ -717,7 +876,7 @@ export async function getCategoryRecommend(category: AudiobookCategory | typeof 
     const neg = abThrottle.checkNegative('cat', s, category)
     if (neg.blocked) return [s, []]
     await abThrottle.throttle(s.startsWith('gateway:') ? s : 'default')
-    const wordOf = (src: string) => CATEGORY_SEARCH_WORDS[category][src] || category
+    const wordOf = (src: string) => CATEGORY_SEARCH_WORDS[category]?.[src] || category
     const task = (async () => {
       let list: Audiobook[] = []
       try {
@@ -725,6 +884,12 @@ export async function getCategoryRecommend(category: AudiobookCategory | typeof 
           const r = await searchGateway(s, wordOf(s), 1)
           const { name } = await resolveGatewaySource(s).catch(() => ({ name: '' }))
           list = r.list.slice(0, 12).map((b) => ({ ...b, sourceLabel: b.sourceLabel || name }))
+        } else if (s === 'bili') {
+          const spec = BILI_CATEGORY_STRATEGY[category]
+          const r = spec
+            ? await searchBili(spec.keyword || wordOf(s), 1, spec)
+            : await searchAudiobooks(s, wordOf(s), 1)
+          list = r.list.slice(0, 12).map((b) => ({ ...b, sourceLabel: b.sourceLabel || 'B站' }))
         } else {
           const r = await searchAudiobooks(s, wordOf(s), 1)
           const label = ({ kw: '酷我', bili: 'B站', wy: '网易云', mg: '咪咕', qq: 'QQ音乐' } as Record<string, string>)[s] || ''

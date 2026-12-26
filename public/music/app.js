@@ -5519,6 +5519,48 @@ window.saveGlobalSortOrder = saveGlobalSortOrder;
 
 // List search logic is now handled by ListSearch service in list_search.js
 // B站多P搜索结果展开：拉取该视频全部分P替换到当前列表并直接播放选中分P
+// B站视频搜索返回字段不含分P数（item.videos 恒缺省），改为列表渲染后批量查 pagelist 回填真实多P角标
+const biliMultiPCountCache = new Map();
+async function hydrateBiliMultiPBadges(list, pageItems) {
+    const targets = (pageItems || []).filter(({ item }) => item && item.source === 'bili' && !item.meta?.bvidUnavailable);
+    if (!targets.length) return;
+    const bvids = Array.from(new Set(targets.map(({ item }) => String(item.meta?.bvid || item.id || '').split('|')[0]).filter((b) => /^BV[A-Za-z0-9]{10}$/.test(b))));
+    const unknown = bvids.filter((b) => !biliMultiPCountCache.has(b));
+    if (unknown.length) {
+        try {
+            const resp = await fetch(`${API_BASE}/bili/multipart-counts`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ bvids: unknown }),
+            });
+            const data = await resp.json();
+            const counts = data && data.counts && typeof data.counts === 'object' ? data.counts : {};
+            for (const b of unknown) biliMultiPCountCache.set(b, Number(counts[b] || 0));
+        } catch (e) {
+            // 探测失败不阻塞列表；清理后下次渲染可重试
+            return;
+        }
+    }
+    if (window.viewingPlaylist !== list) return;
+    for (const { item, originalIndex } of targets) {
+        const bvid = String(item.meta?.bvid || item.id || '').split('|')[0];
+        const videos = Number(biliMultiPCountCache.get(bvid) || 0);
+        item.meta = item.meta || {};
+        item.meta.videos = videos;
+        item.meta.hasMultiP = videos > 1;
+        item.meta.multiPKnown = true;
+        const rowEl = document.getElementById(`gl-row-${originalIndex}`);
+        const badgeBox = rowEl && rowEl.querySelector('[data-bili-multip-slot]');
+        if (badgeBox) badgeBox.innerHTML = biliMultiPBadgeHtml(item, videos, originalIndex);
+    }
+}
+function biliMultiPBadgeHtml(item, videos, originalIndex) {
+    if (!(videos > 1)) return '';
+    const bvid = String(item.meta?.bvid || item.id || '').split('|')[0];
+    return `<button onclick="event.stopPropagation(); window.expandBiliMultiP && window.expandBiliMultiP('${escapeHtmlText(bvid).replace(/'/g, '')}', ${originalIndex});" title="这是多P视频（共 ${videos}P），当前默认播第 1P；点击展开全部分P" class="flex-shrink-0 px-1.5 py-0.5 rounded text-[10px] leading-none bg-sky-500/15 text-sky-500 hover:bg-sky-500/25 border border-sky-500/30">多P·${videos}</button>`;
+}
+window.hydrateBiliMultiPBadges = hydrateBiliMultiPBadges;
+
 window.expandBiliMultiP = async function(bvid, originalIndex) {
     if (!bvid) return;
     try {
@@ -5675,7 +5717,7 @@ function renderResults(list) {
                     <div class="flex items-center gap-1 mt-0.5 md:mt-1 pr-2 overflow-hidden whitespace-nowrap">
                          ${getSourceTag(item.source)}
                          ${getQualityTags(item)}
-                         ${item.meta && (item.meta.hasMultiP || Number(item.meta.videos) > 1) ? `<button onclick="event.stopPropagation(); window.expandBiliMultiP && window.expandBiliMultiP('${escapeHtmlText(String(item.meta?.bvid || item.id)).replace(/'/g, '')}', ${actualIndexInOriginal});" title="这是多P视频（共 ${Number(item.meta.videos) || 2}P），当前默认播第 1P；点击展开全部分P" class="flex-shrink-0 px-1.5 py-0.5 rounded text-[10px] leading-none bg-sky-500/15 text-sky-500 hover:bg-sky-500/25 border border-sky-500/30">多P</button>` : ''}
+                         <span data-bili-multip-slot>${item.source === 'bili' && item.meta && item.meta.multiPKnown ? biliMultiPBadgeHtml(item, Number(item.meta.videos || 0), actualIndexInOriginal) : ''}</span>
                          <span class="flex-shrink-0 inline-flex items-center" data-server-badge="${window.ServerFileState ? window.ServerFileState.songKey(item) : ''}"></span>
                          <div class="sm:hidden flex-1 min-w-0">
                             ${createMarqueeHtml(item.singer, 'text-[10px] t-text-muted')}
@@ -5760,6 +5802,9 @@ function renderResults(list) {
 
         container.appendChild(row);
     });
+
+    // B站多P角标真实页数批量回填（不阻塞渲染）
+    if (window.hydrateBiliMultiPBadges) window.hydrateBiliMultiPBadges(list, pageList);
 
     if (window.glSortMode && typeof Sortable !== 'undefined') {
         if (window.glSortableInstance) {
