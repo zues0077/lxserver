@@ -76,6 +76,7 @@
         category: '', // 关键词分类；''=推荐（走 /recommend），与 viewMode 正交
         viewMode: 'recommend', // 'recommend' | 'keyword' | 'catalog'（真实分类树）
         wyBranch: 'book',      // 网易云双树：'book' 听书真实分类 | 'podcast' 播客分类
+        kwBranch: 'book',      // 酷我双树：'book' 听书真实分类 | 'podcast' 播客分类
         nasId: '',
         nasList: [],
         books: [],
@@ -510,6 +511,7 @@
         const cur = platforms.find((p) => p.source === curSrc)
         let nodes = cur ? cur.nodes : []
         const isWy = curSrc === 'wy'
+        const isKw = curSrc === 'kw'
         const isBili = curSrc === 'bili'
         const isMg = curSrc === 'mg'
         const activeId = state.catalogNode ? state.catalogNode.id : ''
@@ -525,14 +527,17 @@
                     <span class="text-xs t-text-muted">咪咕提供的是榜单/专题，非题材分类</span>`
             } else {
                 let seg = ''
-                if (isWy && nodes.some((n) => n.branch === 'podcast')) {
+        const hasPodcastBranch = nodes.some((n) => n.branch === 'podcast')
+                if ((isWy || isKw) && hasPodcastBranch) {
                     const bookCnt = nodes.filter((n) => n.branch === 'book' || !n.branch).length
                     const podCnt = nodes.filter((n) => n.branch === 'podcast').length
+                    const branch = isWy ? state.wyBranch : state.kwBranch
+                    const setter = isWy ? 'setWyBranch' : 'setKwBranch'
                     seg = `<div class="inline-flex items-center gap-1 rounded-lg p-0.5 t-bg-page" style="padding:2px">
-                        <button type="button" onclick="window.AudiobookManager.setWyBranch('book')"
-                            class="px-3 py-1 rounded-md text-xs transition-colors ${state.wyBranch === 'book' ? 'bg-emerald-500 text-white font-semibold' : 't-text-muted'}">听书 <span class="opacity-75">${bookCnt}</span></button>
-                        <button type="button" onclick="window.AudiobookManager.setWyBranch('podcast')"
-                            class="px-3 py-1 rounded-md text-xs transition-colors ${state.wyBranch === 'podcast' ? 'bg-emerald-500 text-white font-semibold' : 't-text-muted'}">播客 <span class="opacity-75">${podCnt}</span></button>
+                        <button type="button" onclick="window.AudiobookManager.${setter}('book')"
+                            class="px-3 py-1 rounded-md text-xs transition-colors ${branch === 'book' ? 'bg-emerald-500 text-white font-semibold' : 't-text-muted'}">听书 <span class="opacity-75">${bookCnt}</span></button>
+                        <button type="button" onclick="window.AudiobookManager.${setter}('podcast')"
+                            class="px-3 py-1 rounded-md text-xs transition-colors ${branch === 'podcast' ? 'bg-emerald-500 text-white font-semibold' : 't-text-muted'}">播客 <span class="opacity-75">${podCnt}</span></button>
                     </div>`
                 }
                 left = `<span class="text-sm font-semibold t-text-main">分类浏览</span>${seg}`
@@ -544,7 +549,8 @@
             hBox.innerHTML = `<div class="flex items-center gap-3 flex-wrap">${left}</div>${right}`
         }
 
-        if (isWy) nodes = nodes.filter((n) => n.branch === state.wyBranch)
+        if (isWy) nodes = nodes.filter((n) => !n.branch || n.branch === state.wyBranch)
+        if (isKw) nodes = nodes.filter((n) => !n.branch || n.branch === state.kwBranch)
 
         // 咪咕：榜单短名胶囊条（悬停看全称），无一级组行
         if (isMg) {
@@ -666,6 +672,7 @@
         state.catalogPlatform = source
         state.catalogNode = null
         state.wyBranch = 'book'
+        state.kwBranch = 'book'
         state.catalogGroup = ''
         state.catalogExpanded = false
         renderCatalogTree()
@@ -682,16 +689,32 @@
         loadCatalogShelf()
     }
 
+    function setKwBranch(branch) {
+        if (branch !== 'book' && branch !== 'podcast') return
+        state.kwBranch = branch
+        state.catalogNode = null
+        state.catalogGroup = ''
+        state.catalogExpanded = false
+        renderCatalogTree()
+        loadCatalogShelf()
+    }
+
     async function selectCatalogNode(nodeId) {
         const platforms = (state.catalog || []).filter((p) => (p.nodes || []).length)
         const curSrc = currentSource() === 'all' ? state.catalogPlatform : currentSource()
         const cur = platforms.find((p) => p.source === curSrc)
-        const nodes = cur ? (cur.nodes || []).filter((n) => curSrc !== 'wy' || n.branch === state.wyBranch) : []
+        const nodes = cur ? (cur.nodes || []).filter((n) =>
+            (curSrc !== 'wy' || n.branch === state.wyBranch) &&
+            (curSrc !== 'kw' || !nodesHasBranch(cur.nodes) || !n.branch || n.branch === state.kwBranch)) : []
         const { all } = catalogNodesOf({ nodes })
         state.catalogNode = nodeId ? (all.find((n) => n.id === nodeId) || null) : null
         if (!state.catalogNode) { state.catalogGroup = ''; state.catalogExpanded = false }
         renderCatalogTree()
         await loadCatalogShelf()
+    }
+
+    function nodesHasBranch(list) {
+        return (list || []).some((n) => n.branch === 'podcast')
     }
 
     async function loadCatalogShelf() {
@@ -936,6 +959,7 @@
         state.catalogPlatform = ''
         state.catalogNode = null
         state.wyBranch = 'book'
+        state.kwBranch = 'book'
         state.catalogGroup = ''
         state.catalogExpanded = false
         renderCategories()
@@ -1571,7 +1595,7 @@
     }
 
     window.AudiobookManager = {
-        init, changeSource, changeNas, search, selectCategory, renderCategories, selectCatalogPlatform, selectCatalogNode, setWyBranch, toggleCatalogExpanded, selectCatalogGroup, catalogNodesOf, openDetail, closeDetail, playChapter, playAll, playSeries, toggleOrder, loadMore, loadMoreBooks,
+        init, changeSource, changeNas, search, selectCategory, renderCategories, selectCatalogPlatform, selectCatalogNode, setWyBranch, setKwBranch, toggleCatalogExpanded, selectCatalogGroup, catalogNodesOf, openDetail, closeDetail, playChapter, playAll, playSeries, toggleOrder, loadMore, loadMoreBooks,
         continuePlay, reportProgress, markChapterFailed, openDetailById, getState: () => state, ensureProgress, onCoverError,
         openOfflineCache, cacheOfflineChapter,
     }

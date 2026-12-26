@@ -6,6 +6,9 @@
  *   - 酷我：GET https://www.kuwo.cn/openapi/v1/radio/classify/getRadioInfo?type=tiaopinE...
  *     → 7 大类 87 子类，带 classifyId/categoryId；书单以多页关键词搜索（过滤 startype='专辑'）为主、
  *     原生精选 /openapi/v1/tingshu/feedData/dataListByTab?id=<classifyId>&tabId=all 中 route.type='album' 项兜底。
+ *     2026-12-26 平板抓包：热门分类「播客」(id=41) 与音乐娱乐下「播客」(id=197) 是同一个 H5 聚合页
+ *     （vip1.kuwo.cn/vip_html/digitalArea/02/22/60222.html），无 classifyId；参照网易云做法在酷我树
+ *     末尾补「播客」分类节点，用匿名 r.s 关键词搜索聚合真实播客专辑（不进有声书题材分类）。
  *   - 咪咕：无独立九宫格，GET /bmw/page-info/v2.0?pageId=6a4b387ffda9f1204bf8e1fb
  *     + POST /bmw/page-datasource/v3.0 → 榜单/频道运营位书单（真实书籍）
  *   - QQ：从 M-Encoding:m1 请求体解出 module/method 后改投明文通道
@@ -76,8 +79,10 @@ export const ALLOW_KINDS: ContentKind[] = ['audiobook', 'xiangsheng', 'opera', '
 export const EXCLUDE_KINDS: ContentKind[] = ['podcast', 'music-news']
 export const NODE_POLICY: Record<string, { contentKind?: ContentKind; blockReason?: string; rename?: string }> = {
   // 注：kw:1217(相声)/kw:1219(评书) 早年因旧接口误用被误标 zero-chapters，2026-12-26 实测均为上百集真实专辑，已解封
-  'kw:1548': { contentKind: 'unknown', blockReason: 'thin-or-misnamed' },
-  'kw:42': { contentKind: 'unknown', blockReason: 'thin-or-misnamed', rename: '听书焦点' },
+  // kw:1548(玄幻奇幻)：2026-12-26 平板真机 /v2/api/search/filter/kw/albums?classifyId=1548&categoryId=2 返回 total=37764 真实有声书；
+  //   旧 thin-or-misnamed 是关键词搜索路径的产物，解除屏蔽。kw:42 同步解除，避免误杀真实分类。
+  'kw:1548': { contentKind: 'audiobook' },
+  'kw:42': { contentKind: 'audiobook', rename: '听书焦点' },
   'qq:168': { contentKind: 'podcast', blockReason: 'podcast-not-in-audiobook' },
   'qq:70': { contentKind: 'podcast', blockReason: 'podcast-not-in-audiobook' },
   'qq:51': { contentKind: 'music-news', blockReason: 'music-news' },
@@ -119,8 +124,8 @@ export async function kwCatalog(): Promise<CatalogNode[]> {
   const url = `${KW_API}/openapi/v1/radio/classify/getRadioInfo?kweexVersion=1.3.4&feiyan=1&apiv=3&type=tiaopinE&f=web`
   const data = await getJson(url, { headers: KW_HEADERS })
   const roots = (data?.data?.child || []).find((x: any) => x.type === 'all_radio_classify')?.child || []
-  // 内容边界黑名单（维持 D5/D6 策略节点过滤；1217/1219 已实测解封）
-  const BLOCKED_KW = ['1548', '42']
+  // 内容边界黑名单（维持 D5/D6 策略节点过滤；2026-12-26 平板实测解封 1548 玄幻奇幻 / 42 都市传说）
+  const BLOCKED_KW: string[] = []
   const blocked = (n: CatalogNode): boolean => BLOCKED_KW.includes(n.nativeId || '') || !!NODE_POLICY[n.id]?.blockReason
   const list = roots.map((g: any) => {
     const p = g?.route?.params?.url?.params || {}
@@ -142,6 +147,14 @@ export async function kwCatalog(): Promise<CatalogNode[]> {
     })
   }).filter((n: CatalogNode) => n.name && n.children?.length && !blocked(n))
   rememberKwNodeNames(list)
+  // 2026-12-26 平板抓包：酷我 App 热门分类与「音乐娱乐」下都有「播客」入口（id=41/197），
+  // route 指向同一个 H5 聚合页、无 classifyId；参照网易云「听书/播客」双树做法，把播客作为酷我树
+  // 独立分类节点（branch='podcast'），与真实题材分类并列，不占 7 大类位置，也不塞进有声书分组。
+  const hot = (data?.data?.child || []).find((x: any) => x.type === 'hot_radio_classify')?.child || []
+  const pod = hot.find((c: any) => String(c.name || '') === '播客')
+  if (pod) {
+    list.push(applyNodePolicy({ id: 'kw:podcast', name: '播客', nativeId: 'podcast', branch: 'podcast', group: '播客', contentKind: 'podcast' }))
+  }
   return list
 }
 
@@ -165,6 +178,7 @@ export async function kwShelf(nodeId: string): Promise<CatalogShelf[]> {
   // 3. 因此采用「多页拉取（最多 3 页，串行）+ 剔除 startype='专辑' + 按 startype/所属组优先级排序」为主，
   //    不足 10 本时用 dataListByTab 中 route.type==='album' 的原生精选专辑兜底合并。
   const raw = String(nodeId || '').replace(/^kw:/, '')
+  if (raw === 'podcast') return [await kwPodcastShelf()]
   const meta = kwNodeMeta.get(`kw:${raw}`)
   const label = meta?.name || kwNodeNames.get(`kw:${raw}`) || KW_CLASSIFY_NAMES[raw] || ''
   if (!label) return []
@@ -180,7 +194,67 @@ const KW_CLASSIFY_NAMES: Record<string, string> = {
   '1223': '小品', '1224': '戏曲综艺',
 }
 
-const KW_NON_MUSIC_KINDS = new Set(['有声小说', '历史人文', '儿童', '相声曲艺', '听书', '广播剧', '脱口秀', '助眠解压', '二次元', '戏曲', '评书'])
+const KW_NON_MUSIC_KINDS = new Set(['有声小说', '历史人文', '儿童', '相声曲艺', '听书', '广播剧', '脱口秀', '助眠解压', '二次元', '戏曲', '评书', '播客'])
+
+/**
+ * 酷我播客分类书单：App 内「播客」是 H5 聚合页、无 classifyId，参照网易云做法放进酷我分类树。
+ * 匿名 r.s 搜索在多页里按 startype='播客' 过滤真实播客专辑，并剔除纯音乐专辑；
+ * 与有声书题材分类一样串行限流，避免上游风控。
+ */
+async function kwPodcastShelf(): Promise<CatalogShelf> {
+  const candidates: Array<{ id: string | number; title: string; author?: string; cover?: string; chaptersCount?: number; startype?: string }> = []
+  await kwSearchPages('播客', 3, candidates)
+  const scored = candidates
+    .map((it, idx) => ({ it, idx, score: kwPodcastItemScore(it) }))
+    .filter((x) => x.score >= 0 && x.it.id != null && x.it.title)
+    .sort((a, b) => (b.score - a.score) || (a.idx - b.idx))
+  const seen = new Set<string>()
+  const books: Audiobook[] = []
+  for (const { it } of scored) {
+    const id = String(it.id)
+    if (seen.has(id)) continue
+    seen.add(id)
+    books.push({
+      id,
+      title: it.title,
+      author: it.author || '',
+      cover: it.cover || '',
+      chaptersCount: Number(it.chaptersCount) || 0,
+      source: 'kw',
+    })
+  }
+  return { title: '播客', books: books.slice(0, 40) }
+}
+
+/** 播客条目打分：startype='播客' 优先，标题含播客/电台/FM 次之，纯音乐专辑淘汰 */
+export function kwPodcastItemScore(item: { startype?: string; title?: string }): number {
+  const st = String(item.startype || '').trim()
+  if (!st || st === '专辑') return -1
+  if (st === '播客') return 80
+  const title = String(item.title || '')
+  if (/(播客|电台|FM|广播)/i.test(title)) return 40
+  return KW_NON_MUSIC_KINDS.has(st) ? 10 : -1
+}
+
+/**
+ * 玄幻奇幻（kw:1548）匿名书单种子：来自 2026-12-26 平板真机
+ * `/v2/api/search/filter/kw/albums?classifyId=1548&categoryId=2&sortType=tsScore` 的真实 Top10。
+ * 官方原生分类详情接口匿名 404（需 App 登录态），但下列 albumId 全部可用匿名
+ * `search.kuwo.cn/r.s?stype=albuminfo&albumid=<id>` 拉到真实章节（9/10 首条完全同名，
+ * 14593455 上游返回等价名）。作为匿名服务的优质书单前置种子，关键词搜索结果续后补充。
+ */
+const KW_1548_SEED_ALBUMS: Audiobook[] = ([
+  { id: '16150041', title: '剑来|多播剧|第一二季|完结放心听|全站最热|烽火戏诸侯原著', cover: 'http://img4.kuwo.cn/star/albumcover/500/s4s7/97/814958133.png', chaptersCount: 100, author: '剑来&声娱文化', source: 'kw' },
+  { id: '8641760', title: '修罗武神|单播|稳定更新|全站最热', chaptersCount: 3332, source: 'kw' },
+  { id: '14593455', title: '雪中悍刀行|多播剧|无删减完整版|热播剧原著|完结放心听|全站最热', chaptersCount: 388, source: 'kw' },
+  { id: '45527564', title: '剑来广播剧第三四季|会员版|声娱文化', chaptersCount: 240, source: 'kw' },
+  { id: '16283719', title: '斗罗大陆|1-5部|全站最热|合集|多播剧|完结放心听|唐三|唐家三少', chaptersCount: 2847, source: 'kw' },
+  { id: '7193152', title: '九星霸体诀|单播|高品质|爆款玄幻', chaptersCount: 4141, source: 'kw' },
+  { id: '26391884', title: '吞噬星空|双播|流逝演播|完结放心听|全站最热|我吃西红柿著', chaptersCount: 2138, source: 'kw' },
+  { id: '29951147', title: '斗破苍穹', chaptersCount: 1662, source: 'kw' },
+  { id: '21855476', title: '完美世界|单播|遮天圣墟前传|辰东|完结放心听|全站最热', chaptersCount: 2015, source: 'kw' },
+  { id: '37768124', title: '剑来|多人有声剧|烽火戏诸侯|完结', chaptersCount: 6264, source: 'kw' },
+] as Array<Omit<Audiobook, 'author' | 'cover'> & { author?: string; cover?: string }>).map((b) => ({ ...b, author: b.author || '', cover: b.cover || '' }))
 
 /**
  * 酷我搜索候选项优先级打分（纯函数，便于单测）：
@@ -306,6 +380,12 @@ async function kwShelfByCategory(classifyId: string, label: string, groupName: s
     } catch {
       // 精选 feed 失败不影响已搜到的真实听书书单
     }
+  }
+  // 2026-12-26 实测：kw:1548 真机原生分类 Top10 与匿名 r.s 前 90 条 0 重合，
+  // 且这 10 个 albumId 全部可用匿名 albuminfo 拉到真实章节；把真机 Top10 作为书单前置，搜索结果续后。
+  if (classifyId === '1548') {
+    const seen = new Set(ranked.map((x) => x.id))
+    ranked = [...KW_1548_SEED_ALBUMS.filter((b) => !seen.has(b.id)), ...ranked]
   }
   return ranked.slice(0, 40)
 }
@@ -586,7 +666,7 @@ export async function getAudiobookCatalog(): Promise<CatalogPlatform[]> {
         biliCatalog().catch(() => [] as CatalogNode[]),
       ])
       const platforms: CatalogPlatform[] = [
-        { source: 'kw', name: '酷我', nodes: kw.filter(isNodeAllowed) },
+        { source: 'kw', name: '酷我', nodes: kw.filter(isNodeAllowed).map((n) => ({ ...n, branch: n.branch || 'book' })) },
         { source: 'bili', name: 'B站', nodes: bili.filter(isNodeAllowed) },
         { source: 'mg', name: '咪咕', nodes: mg.filter(isNodeAllowed) },
         { source: 'qq', name: 'QQ音乐', nodes: QQ_CLASS_NODES.filter(isNodeAllowed) },

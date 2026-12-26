@@ -9,7 +9,7 @@ import test from 'node:test'
 import assert from 'node:assert'
 import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { rankKwShelfItems, pickKwNativeAlbums } from '../src/server/audiobook/catalog'
+import { rankKwShelfItems, pickKwNativeAlbums, kwPodcastItemScore } from '../src/server/audiobook/catalog'
 
 test('酷我分类过滤：音乐专辑（startype=专辑/空）剔除，有声小说/历史人文保留', () => {
   const items = [
@@ -49,6 +49,13 @@ test('酷我原生精选兜底：只取 route.type=album 的专辑，忽略排�
   assert.strictEqual(out[0].chaptersCount, 19)
 })
 
+test('酷我播客分类打分：startype=播客 优先，标题带播客/电台/FM 次之，纯音乐淘汰', () => {
+  assert.ok(kwPodcastItemScore({ startype: '播客', title: '随便' }) > kwPodcastItemScore({ startype: '脱口秀', title: '随便' }))
+  assert.ok(kwPodcastItemScore({ startype: '脱口秀', title: '来听电台' }) >= 40)
+  assert.strictEqual(kwPodcastItemScore({ startype: '专辑', title: '播客音乐' }), -1)
+  assert.strictEqual(kwPodcastItemScore({ startype: '', title: '纯音乐' }), -1)
+})
+
 test('空书单熔断契约：空结果分支不调用 recordFailure（仅异常 catch 才记录）', () => {
   const src = fs.readFileSync(fileURLToPath(new URL('../src/server/audiobook/catalog.ts', import.meta.url)), 'utf8')
   const start = src.indexOf("export async function getAudiobookShelf(")
@@ -56,6 +63,16 @@ test('空书单熔断契约：空结果分支不调用 recordFailure（仅异常
   assert.ok(block.includes('不记负缓存'), '空结果分支应走不记负缓存逻辑')
   assert.ok(!block.includes("recordFailure('shelf'"), '空结果分支内不允许调用 recordFailure')
 })
+
+test('酷我播客分类：候选树末尾补播客节点（branch=podcast），不占 7 大类和题材分组', () => {
+  assert.ok(catalogSrc.includes("id: 'kw:podcast', name: '播客', nativeId: 'podcast', branch: 'podcast', group: '播客', contentKind: 'podcast'"), '酷我树需生成播客分支节点')
+  assert.ok(catalogSrc.includes("if (raw === 'podcast') return [await kwPodcastShelf()]"), '播客节点应走独立书单')
+  assert.ok(catalogSrc.includes("nodes: kw.filter(isNodeAllowed).map((n) => ({ ...n, branch: n.branch || 'book' }))"), '酷我听书节点必须带 branch=book，否则前端双树过滤为空')
+  assert.ok(mgrSrc.includes("kwBranch: 'book'") && mgrSrc.includes('setKwBranch'), '前端需支持酷我听书/播客双树切换')
+})
+
+const catalogSrc = fs.readFileSync(fileURLToPath(new URL('../src/server/audiobook/catalog.ts', import.meta.url)), 'utf8')
+const mgrSrc = fs.readFileSync(fileURLToPath(new URL('../public/music/js/audiobook_manager.js', import.meta.url)), 'utf8')
 
 test('网易云 firstQueryType 枚举：传字符串 tag/secCategory/category，旧数字 1/2 映射后不再直传上游', () => {
   const src = fs.readFileSync(fileURLToPath(new URL('../src/server/audiobook/catalog.ts', import.meta.url)), 'utf8')
