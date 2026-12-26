@@ -18,10 +18,10 @@ describe('B站有声书分类与判据（对照 abts/Timbre 优化）', () => {
     assert.equal(isBiliAudiobookResult({ ...base, name: '80集儿童睡前绘本大全', interval: '631:31' }, '儿童睡前故事'), true)
   })
 
-  it('分类树含 8 个题材节点且 id 带 bili: 前缀', () => {
-    assert.equal(BILI_CATEGORY_NODES.length, 8)
-    assert.equal(BILI_CATEGORY_NODES[0].id, 'bili:有声小说')
-    assert.equal(BILI_CATEGORY_NODES[0].name, '热门推荐')
-    assert.equal(BILI_CATEGORY_NODES[7].id, 'bili:儿童睡前故事')
+  it('分类树含 7 个借鉴题材节点且 id 带 bili: 前缀（不含与默认热门重复的「热门推荐」）', () => {
+    assert.equal(BILI_CATEGORY_NODES.length, 7)
+    assert.equal(BILI_CATEGORY_NODES[0].id, 'bili:广播剧 全集')
+    assert.equal(BILI_CATEGORY_NODES[0].name, '广播剧')
+    assert.equal(BILI_CATEGORY_NODES[6].id, 'bili:儿童睡前故事')
   })
 })

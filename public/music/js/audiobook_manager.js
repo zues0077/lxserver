@@ -73,7 +73,9 @@
 
     const state = {
         source: 'all',
-        category: '', // 分类=关键词搜索；''=全部（走原 /recommend）
+        category: '', // 关键词分类；''=推荐（走 /recommend），与 viewMode 正交
+        viewMode: 'recommend', // 'recommend' | 'keyword' | 'catalog'（真实分类树）
+        wyBranch: 'book',      // 网易云双树：'book' 听书真实分类 | 'podcast' 播客分类
         nasId: '',
         nasList: [],
         books: [],
@@ -316,10 +318,10 @@
         await loadRecommend()
     }
 
-    // 分类条：全部=通用四分类 + 真实分类树；选具体平台=B站 abts 8 组题材分类（真实分类树的平台级落地），
-    // 其余平台沿用其 App 原生分类树（平板抓包）
-    const CATEGORY_TABS = ['', '有声小说', '评书', '儿童', '相声', '@catalog']
-    const BILI_CATEGORY_TABS = ['', '热门推荐', '广播剧', '评书', '相声', '悬疑', '玄幻仙侠', '名著悦读', '儿童故事']
+    // 分类条：全部=通用四分类 + 真实分类入口；B站=借鉴题材标签（7 组，无原生真实分类）；
+    // 其余单源=平台 App 原生分类树（平板抓包；网易云含听书与播客双树）
+    const CATEGORY_TABS = ['', '有声小说', '评书', '儿童', '相声']
+    const BILI_CATEGORY_TABS = ['', '广播剧', '评书', '相声', '悬疑', '玄幻仙侠', '名著悦读', '儿童故事']
     const CATALOG_TREE_KEY = 'ab_catalog_tree'
     const CATALOG_SHELF_PREFIX = 'ab_catalog_shelf_'
     const CATALOG_CACHE_TTL = 30 * 60 * 1000
@@ -344,28 +346,29 @@
         const curSrc = currentSource()
         const isAll = curSrc === 'all'
         const isBili = curSrc === 'bili'
-        // 选具体平台（非 B站、非网关）时，直接展示该平台 App 原生分类树（平板抓包）
+        // 单源原生分类（酷我/咪咕/QQ音乐/网易云）：源下拉已锁定平台，分类树常驻、平台按钮行隐藏
         const nativePlatform = isAll || isBili || curSrc === 'gateway' || String(curSrc).startsWith('gateway:') ? '' : curSrc
-        if (catBox) catBox.classList.toggle('hidden', hide || (state.category !== '@catalog' && !nativePlatform))
-        if (nativePlatform) {
-            state.catalogPlatform = nativePlatform
+        const showCatalog = nativePlatform !== '' || (isAll && state.viewMode === 'catalog')
+        if (nativePlatform) state.catalogPlatform = nativePlatform
+        if (catBox) catBox.classList.toggle('hidden', hide || !showCatalog)
+        if (showCatalog && !hide) {
             box.innerHTML = ''
-            if (catBox) {
-                catBox.classList.remove('hidden')
-                renderCatalogTree()
-            }
+            renderCatalogTree()
             return
         }
+        if (hide) return
         const tabs = isBili ? BILI_CATEGORY_TABS : CATEGORY_TABS
         box.innerHTML = tabs.map((c) => {
-            // 仅「全部」视图显示平台真实分类树入口；选 B站 时直接用其 8 组题材分类
-            if (c === '@catalog' && !isAll) return ''
-            const label = c === '' ? '热门' : (c === '@catalog' ? '真实分类' : c)
-            const active = state.category === c
+            const label = c === '' ? '热门' : c
+            const active = state.viewMode === 'keyword' && state.category === c
             return `<button onclick="window.AudiobookManager.selectCategory('${esc(c)}')"
                 class="flex-shrink-0 px-3 py-1.5 rounded-lg text-xs md:text-sm whitespace-nowrap transition-colors ${active ? 'bg-emerald-500 text-white' : 't-bg-main t-text-muted hover:t-bg-page'}">${esc(label)}</button>`
-        }).join('')
-        if (state.category === '@catalog') renderCatalogTree()
+        }).join('') + (isAll ? `<button onclick="window.AudiobookManager.selectCategory('@catalog')"
+            class="flex-shrink-0 px-3 py-1.5 rounded-lg text-xs md:text-sm whitespace-nowrap transition-colors ${state.viewMode === 'catalog' ? 'bg-blue-500 text-white' : 't-bg-page t-text-muted hover:t-bg-main'}">真实分类</button>` : '')
+        // B站 题材标签提示（无原生真实分类，借鉴 abts 7 组题材）
+        if (isBili && state.viewMode === 'keyword' && state.category) {
+            box.insertAdjacentHTML('beforeend', `<span class="text-xs t-text-muted ml-2">B站无原生真实分类，「${esc(state.category)}」为借鉴题材标签（7 组）</span>`)
+        }
     }
 
     function catalogNodesOf(platform) {
@@ -397,17 +400,40 @@
             nBox.innerHTML = ''
             return
         }
-        if (!state.catalogPlatform || !platforms.some((p) => p.source === state.catalogPlatform)) state.catalogPlatform = platforms[0].source
-        pBox.innerHTML = platforms.map((p) => `<button onclick="window.AudiobookManager.selectCatalogPlatform('${esc(p.source)}')"
-            class="px-3 py-1.5 rounded-lg text-xs whitespace-nowrap transition-colors ${state.catalogPlatform === p.source ? 'bg-sky-500 text-white' : 't-bg-main t-text-muted hover:t-bg-page'}">${esc(p.name)}</button>`).join('')
-        const cur = platforms.find((p) => p.source === state.catalogPlatform)
-        const { groups, byGroup } = catalogNodesOf(cur)
+        const isAll = currentSource() === 'all'
+        // 平台按钮行只在「全部 + 真实分类」跨源浏览时显示；选中单源时隐藏，避免两个平台选择器打架
+        if (!isAll) {
+            pBox.innerHTML = ''
+        } else {
+            if (!state.catalogPlatform || !platforms.some((p) => p.source === state.catalogPlatform)) state.catalogPlatform = platforms[0].source
+            pBox.innerHTML = platforms.map((p) => `<button onclick="window.AudiobookManager.selectCatalogPlatform('${esc(p.source)}')"
+                class="px-3 py-1.5 rounded-lg text-xs whitespace-nowrap transition-colors ${state.catalogPlatform === p.source ? 'bg-sky-500 text-white' : 't-bg-main t-text-muted hover:t-bg-page'}">${esc(p.name)}</button>`).join('')
+        }
+        const curSrc = isAll ? state.catalogPlatform : currentSource()
+        const cur = platforms.find((p) => p.source === curSrc)
+        let nodes = cur ? cur.nodes : []
+        const isWy = curSrc === 'wy'
+        // 网易云双树：听书真实分类 / 播客分类并列，节点 branch 区分
+        let branchSwitch = ''
+        if (isWy) {
+            const hasPod = nodes.some((n) => n.branch === 'podcast')
+            if (hasPod) {
+                nodes = nodes.filter((n) => n.branch === state.wyBranch)
+                branchSwitch = `<div class="flex items-center gap-1 ml-auto">
+                    <button onclick="window.AudiobookManager.setWyBranch('book')"
+                        class="px-2.5 py-1 rounded text-xs whitespace-nowrap border t-border-main ${state.wyBranch === 'book' ? 'bg-emerald-600/80 text-white' : 't-bg-main t-text-muted'}">听书真实分类</button>
+                    <button onclick="window.AudiobookManager.setWyBranch('podcast')"
+                        class="px-2.5 py-1 rounded text-xs whitespace-nowrap border t-border-main ${state.wyBranch === 'podcast' ? 'bg-purple-600/80 text-white' : 't-bg-main t-text-muted'}">播客分类</button>
+                </div>`
+            }
+        }
+        const { groups, byGroup } = catalogNodesOf({ nodes })
         const activeId = state.catalogNode ? state.catalogNode.id : ''
         // G8-6：「全部分类」仅作重置按钮，不静默落首节点；未选时显示全平台热门推荐
-        let html = `<button onclick="window.AudiobookManager.selectCatalogNode('')"
-            class="px-2.5 py-1 rounded text-xs whitespace-nowrap border t-border-main ${!activeId ? 'bg-emerald-600/80 text-white' : 't-bg-main t-text-muted'}">全部分类</button>`
+        let html = `<div class="flex items-center gap-2 flex-wrap mb-1"><button onclick="window.AudiobookManager.selectCatalogNode('')"
+            class="px-2.5 py-1 rounded text-xs whitespace-nowrap border t-border-main ${!activeId ? 'bg-emerald-600/80 text-white' : 't-bg-main t-text-muted'}">全部分类</button>${branchSwitch}</div>`
         for (const gn of groups) {
-            html += `<span class="col-span-full text-[10px] font-semibold t-text-muted mt-2 mb-0.5">${esc(gn)}</span>`
+            html += `<span class="col-span-full text-[10px] font-semibold t-text-muted mt-2 mb-0.5">${esc(gn)}${isWy ? `<span class="ml-1 text-[10px] ${state.wyBranch === 'podcast' ? 'text-purple-500' : 'text-sky-500'}">${state.wyBranch === 'podcast' ? '播客' : '听书'}</span>` : ''}</span>`
             html += (byGroup.get(gn) || []).map(n => `<button onclick="window.AudiobookManager.selectCatalogNode('${esc(n.id)}')"
                 class="px-2.5 py-1 rounded text-xs whitespace-nowrap border t-border-main ${activeId === n.id ? 'bg-emerald-600/80 text-white' : 't-bg-main t-text-muted hover:t-bg-page'}"
                 title="${esc(n.group || '')}">${esc(n.name)}</button>`).join('')
@@ -431,7 +457,8 @@
 
     function currentCatalogNode() {
         const platforms = (state.catalog || []).filter((p) => (p.nodes || []).length)
-        const cur = platforms.find((p) => p.source === state.catalogPlatform) || platforms[0]
+        const curSrc = currentSource() === 'all' ? state.catalogPlatform : currentSource()
+        const cur = platforms.find((p) => p.source === curSrc) || platforms[0]
         if (!cur) return null
         const native = !['all', 'bili', 'tingreader', 'gateway'].includes(currentSource()) && !String(currentSource()).startsWith('gateway:')
         // 单源原生分类：未选节点时显示该平台热门推荐，不静默落首节点；全部分类视图同理
@@ -467,14 +494,24 @@
         if (state.catalogPlatform === source && state.catalogNode !== undefined) return
         state.catalogPlatform = source
         state.catalogNode = null
+        state.wyBranch = 'book'
         renderCatalogTree()
         await loadCatalogShelf()
     }
 
+    function setWyBranch(branch) {
+        state.wyBranch = branch
+        state.catalogNode = null
+        renderCatalogTree()
+        loadCatalogShelf()
+    }
+
     async function selectCatalogNode(nodeId) {
         const platforms = (state.catalog || []).filter((p) => (p.nodes || []).length)
-        const cur = platforms.find((p) => p.source === state.catalogPlatform)
-        const { all } = catalogNodesOf(cur)
+        const curSrc = currentSource() === 'all' ? state.catalogPlatform : currentSource()
+        const cur = platforms.find((p) => p.source === curSrc)
+        const nodes = cur ? (cur.nodes || []).filter((n) => curSrc !== 'wy' || n.branch === state.wyBranch) : []
+        const { all } = catalogNodesOf({ nodes })
         state.catalogNode = nodeId ? (all.find((n) => n.id === nodeId) || null) : null
         renderCatalogTree()
         await loadCatalogShelf()
@@ -508,10 +545,25 @@
     }
 
     async function selectCategory(category) {
-        const tabs = currentSource() === 'bili' ? BILI_CATEGORY_TABS : CATEGORY_TABS
+        const isBili = currentSource() === 'bili'
+        const tabs = isBili ? BILI_CATEGORY_TABS : CATEGORY_TABS
+        if (category === '@catalog') {
+            if (!isBili && currentSource() !== 'all') return
+            state.viewMode = 'catalog'
+            state.category = '' // 关键：@catalog 不是关键词分类，清空以免 /category-recommend 400
+            state.catalogNode = null
+            closeDetail()
+            const searchInput = $('ab-search-input')
+            if (searchInput) searchInput.value = ''
+            const nasSel = $('ab-nas-select')
+            if (state.source !== 'tingreader' && nasSel) nasSel.classList.add('hidden')
+            await loadCatalog()
+            renderCategories()
+            await loadCatalogShelf()
+            return
+        }
         if (!tabs.includes(category)) return
-        if (category === '@catalog' && currentSource() !== 'all') return
-        if (state.category === category) return
+        state.viewMode = 'keyword'
         state.category = category
         closeDetail()
         const searchInput = $('ab-search-input')
@@ -519,11 +571,6 @@
         renderCategories()
         const nasSel = $('ab-nas-select')
         if (state.source !== 'tingreader' && nasSel) nasSel.classList.add('hidden')
-        if (category === '@catalog') {
-            await loadCatalog()
-            await loadCatalogShelf()
-            return
-        }
         await loadRecommend()
     }
 
@@ -584,7 +631,7 @@
         // 缓存仍保留：接口失败时兜底，且缓存只按 category 存完整 groups（全部/单源共用），
         // 命中时仅当该源有数据才用，避免旧缓存把空书墙钉住。
         // B 方案：Ting Reader 不走分类条，分类视图只服务公共源，不带 nasId。
-        if (state.category) {
+        if (state.viewMode === 'keyword' && state.category) {
             const shownOf = (groups) => state.source === 'all' ? groups
                 : Object.keys(groups).filter((s) => s === state.source || s.startsWith(state.source + ':')).reduce((o, s) => (o[s] = groups[s], o), {})
             const cached = readRecCache(state.category)
@@ -705,15 +752,16 @@
         const searchInput = $('ab-search-input')
         if (searchInput) searchInput.value = ''
         // 切源统一回「热门」：@catalog 是平台独立树，不属于任何单个音源；
-        // 否则从 @catalog 切到 bili/kw 会带着 @catalog 请求 /category-recommend 得 400
+        state.viewMode = 'recommend'
         state.category = ''
         state.catalogPlatform = ''
         state.catalogNode = null
+        state.wyBranch = 'book'
         renderCategories()
         const nativePlatform = !['all', 'bili', 'tingreader', 'gateway'].includes(state.source) && !String(state.source).startsWith('gateway:')
         if (nativePlatform) {
             await loadCatalog()
-            if (state.category === '@catalog') await loadCatalogShelf()
+            await loadCatalogShelf()
             return
         }
         const nasSel = $('ab-nas-select')
@@ -747,7 +795,7 @@
         const source = currentSource()
         state.source = source
         // 搜索与分类互斥：搜索走全文，清空分类高亮
-        if (state.category) { state.category = ''; renderCategories() }
+        if (state.viewMode !== 'recommend' || state.category) { state.viewMode = 'recommend'; state.category = ''; renderCategories() }
         // Ting Reader 走书库分页（空词=全部）；搜索词仅作过滤，不再是关键词推荐
         if (source === 'tingreader') {
             state.bookQuery = name
@@ -1336,7 +1384,7 @@
     }
 
     window.AudiobookManager = {
-        init, changeSource, changeNas, search, selectCategory, renderCategories, selectCatalogPlatform, selectCatalogNode, openDetail, closeDetail, playChapter, playAll, playSeries, toggleOrder, loadMore, loadMoreBooks,
+        init, changeSource, changeNas, search, selectCategory, renderCategories, selectCatalogPlatform, selectCatalogNode, setWyBranch, openDetail, closeDetail, playChapter, playAll, playSeries, toggleOrder, loadMore, loadMoreBooks,
         continuePlay, reportProgress, markChapterFailed, openDetailById, getState: () => state, ensureProgress, onCoverError,
         openOfflineCache, cacheOfflineChapter,
     }

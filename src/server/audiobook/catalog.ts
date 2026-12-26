@@ -39,6 +39,7 @@ const KW_API = 'https://www.kuwo.cn'
 const MG_API = 'https://app.c.nf.migu.cn'
 const QQ_API = 'https://t.y.qq.com/cgi-bin/musicu.fcg'
 const WY_API = 'https://interface3.music.163.com'
+const WY_PODCAST_CATEGORY_API = `${WY_API}/api/dj/radio/category/list?fromRN=1`
 const MG_PAGE_ID = '6a4b387ffda9f1204bf8e1fb'
 const QQ_COMM = {
   cv: 4747474, ct: 24, format: 'json', inCharset: 'utf-8', outCharset: 'utf-8',
@@ -58,6 +59,8 @@ export interface CatalogNode {
   contentKind?: ContentKind
   /** D5/D6：节点被排除的内容边界原因（审计用） */
   blockReason?: string
+  /** 网易云双树分支：听书真实分类 / 播客分类（前端二级切换） */
+  branch?: 'book' | 'podcast'
   children?: CatalogNode[]
 }
 
@@ -332,10 +335,40 @@ export async function wyCatalog(): Promise<CatalogNode[]> {
   }).filter((n: CatalogNode) => n.name && (n.children?.length || 0))
 }
 
+/**
+ * 网易云精品播客分类树（与听书分类树并列，App 内播客/听书并列入口）。
+ * 实测 GET /api/dj/radio/category/list?fromRN=1 用最小头 x-music-u 返回 200 明文，
+ * 16 个父分类 + 各自 subCategoryVO；节点 id 用 wypod: 前缀与听书树 wy: 区分
+ * （两棵树存在同 id，如 3074097 古代言情 / 3 情感）。
+ */
+export async function wyPodcastCatalog(): Promise<CatalogNode[]> {
+  const headers = wyHeaders()
+  if (!headers) return []
+  const data = await getJson(WY_PODCAST_CATEGORY_API, { headers })
+  const parents: any[] = Array.isArray(data?.data?.parentCategoryVoList) ? data.data.parentCategoryVoList : []
+  const out: CatalogNode[] = []
+  for (const p of parents) {
+    const pid = String(p.id || '')
+    if (!pid) continue
+    const children: CatalogNode[] = (p.subCategoryVO || [])
+      .map((c: any) => {
+        const id = String(c.id || '')
+        // 「000」= 全部，按分组标题渲染，不作为独立分类节点
+        if (!id || id === '000') return null
+        return { id: `wypod:${id}|1`, name: String(c.name || ''), group: String(p.name || '') }
+      })
+      .filter((n: CatalogNode | null): n is CatalogNode => !!n && !!n.name)
+    if (children.length) out.push({ id: `wypod:${pid}`, name: String(p.name || ''), group: String(p.name || ''), children })
+  }
+  return out
+}
+
 export async function wyShelf(nodeId: string): Promise<CatalogShelf[]> {
   const headers = wyHeaders()
   if (!headers) return []
-  const tag = (nodeId.startsWith('wy:') ? nodeId.slice(3) : nodeId).split('|')
+  const isPodcast = nodeId.startsWith('wypod:')
+  const raw = isPodcast ? nodeId.slice(6) : (nodeId.startsWith('wy:') ? nodeId.slice(3) : nodeId)
+  const tag = raw.split('|')
   const firstQueryId = tag[0]
   const firstQueryType = tag[1] || '1'
   if (!firstQueryId) return []
@@ -377,10 +410,11 @@ export async function getAudiobookCatalog(): Promise<CatalogPlatform[]> {
   if (neg.blocked) throw new Error(`分类树上游暂不可用（${Math.ceil(neg.retryAfterMs / 1000)}s 后重试）: ${neg.message}`)
   try {
     return await abThrottle.dedupe('catalog:all', async () => {
-      const [kw, mg, wy, bili] = await Promise.all([
+      const [kw, mg, wy, wyPod, bili] = await Promise.all([
         kwCatalog().catch(() => [] as CatalogNode[]),
         mgCatalog().catch(() => [] as CatalogNode[]),
         wyCatalog().catch(() => [] as CatalogNode[]),
+        wyPodcastCatalog().catch(() => [] as CatalogNode[]),
         biliCatalog().catch(() => [] as CatalogNode[]),
       ])
       const platforms: CatalogPlatform[] = [
@@ -389,8 +423,14 @@ export async function getAudiobookCatalog(): Promise<CatalogPlatform[]> {
         { source: 'mg', name: '咪咕', nodes: mg.filter(isNodeAllowed) },
         { source: 'qq', name: 'QQ音乐', nodes: QQ_CLASS_NODES.filter(isNodeAllowed) },
       ]
-      if (wy.length) platforms.push({ source: 'wy', name: '网易云', nodes: wy.filter(isNodeAllowed) })
-      if (kw.length || mg.length || wy.length || bili.length) {
+      if (wy.length || wyPod.length) {
+        const wyNodes: CatalogNode[] = [
+          ...wy.filter(isNodeAllowed).map((n) => ({ ...n, branch: 'book' as const })),
+          ...wyPod.filter(isNodeAllowed).map((n) => ({ ...n, branch: 'podcast' as const })),
+        ]
+        platforms.push({ source: 'wy', name: '网易云', nodes: wyNodes })
+      }
+      if (kw.length || mg.length || wy.length || wyPod.length || bili.length) {
         abThrottle.clearFailure('catalog', 'all')
         catalogCache = { at: Date.now(), data: platforms }
       } else {
