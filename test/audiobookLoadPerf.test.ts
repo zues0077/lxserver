@@ -32,11 +32,12 @@ test('网关详情必须有缓存：TTL 30 分钟 + 并发去重 + 只缓成功'
   assert.match(fn, /const cacheable = Array\.isArray\(data\.chapters\) && data\.chapters\.length > 0/, '空章节不进缓存（避免一次瞬断锁死 30 分钟/24 小时）')
   assert.ok(fn.indexOf('if (cacheable)') < successSet, '写入必须包在 cacheable 判定内')
   assert.match(fn, /gatewayDetailCache\.size > GATEWAY_DETAIL_CACHE_MAX/, '必须有容量上限（每本目录几百 KB）')
-  // 两个入口都要走缓存版
+  // 两个入口都要走缓存版（分支内可能附带统计打点行，用跨行正则兼容，不放宽「必须调用缓存版」的约束）
   const detail = src.match(/export async function getAudiobookDetail[\s\S]*?\n\}/)![0]
-  assert.match(detail, /if \(isGatewaySource\(source\)\) return detailGatewayCached\(/, 'isGatewaySource 分支必须走缓存版')
-  assert.match(detail, /case 'gateway': return detailGatewayCached\(/, 'gateway case 必须走缓存版')
+  assert.match(detail, /if \(isGatewaySource\(source\)\) \{[\s\S]{0,120}?return detailGatewayCached\(source, bookId, page\)/, 'isGatewaySource 分支必须走缓存版')
+  assert.match(detail, /case 'gateway':\s*(?:data = await )?detailGatewayCached\(source, bookId, page\)/, 'gateway case 必须走缓存版')
   assert.doesNotMatch(detail, /return detailGateway\(source, bookId, page\)/, 'getAudiobookDetail 里不应再有未缓存入口')
+  assert.doesNotMatch(detail, /case 'gateway':\s*(?:data = await )?detailGateway\(source, bookId, page\)/, 'gateway case 不应再走未缓存的 detailGateway')
 })
 
 test('推荐/合集服务端缓存 TTL 放宽到 30 分钟（原来是 5 分钟）', () => {
