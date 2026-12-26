@@ -6682,7 +6682,7 @@ class App {
                 parts.push(this._taskChipHtml('本号不参与', 'skip'));
             } else if (lstManual.running) {
                 const p = (lToday[id] && Number(lToday[id].played)) || 0;
-                parts.push(this._taskChipHtml(`今日 ${p}/${accTarget} 首（后台播放中）`, 'warn'));
+                parts.push(this._taskChipHtml(`今日 ${p}/${accTarget} 首（${p > 0 ? '后台播放中' : '后台排队/续跑中'}）`, 'warn'));
             } else if (lHit) {
                 const p = Number(lHit.played) || 0;
                 const st = p >= accTarget && accTarget > 0 ? 'ok' : (p > 0 ? 'warn' : 'info');
@@ -6744,9 +6744,11 @@ class App {
                 }
             }
 
-            const lSummary = lHit
-                ? `${lToday[id] ? '今日' : '昨日'}已计入 ${Number(lHit.played) || 0} 首（目标 ${accTarget} 首）`
-                : (this._wyListening?.enabled === true ? '今天还没有听歌记录（可能尚未到开始时间，或账号未满级跳过逻辑判定中）' : '自动听歌未开启；开启后每天按设定首数模拟真实播放并上报');
+            const lSummary = lstManual.running && !lToday[id]
+                ? '后台任务正在运行：各账号按顺序串行播放，轮到本号或播放满一首计入后会自动更新此处的首数。'
+                : (lHit
+                    ? `${lToday[id] ? '今日' : '昨日'}已计入 ${Number(lHit.played) || 0} 首（目标 ${accTarget} 首）`
+                    : (this._wyListening?.enabled === true ? '今天还没有听歌记录（可能尚未到开始时间，或账号未满级跳过逻辑判定中）' : '自动听歌未开启；开启后每天按设定首数模拟真实播放并上报'));
             const lHtml = `<div class="music-acc-task-detail-row"><span class="k">自动听歌</span><span class="v">${this.escapeHtml(lSummary)}</span></div>`;
             lineEl.innerHTML = parts.join('') + `<span class="music-acc-task-more">明细 ›</span>`;
             detEl.innerHTML = lHtml + detailHtml.join('');

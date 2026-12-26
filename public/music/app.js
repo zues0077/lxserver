@@ -5518,6 +5518,28 @@ async function saveGlobalSortOrder() {
 window.saveGlobalSortOrder = saveGlobalSortOrder;
 
 // List search logic is now handled by ListSearch service in list_search.js
+// B站多P搜索结果展开：拉取该视频全部分P替换到当前列表并直接播放选中分P
+window.expandBiliMultiP = async function(bvid, originalIndex) {
+    if (!bvid) return;
+    try {
+        showToast('正在加载多P分集列表…');
+        const resp = await fetch(`${API_BASE}/songList/detail?source=bili&id=${encodeURIComponent('bili-mp|' + bvid)}`);
+        const data = await resp.json();
+        const list = Array.isArray(data.list) ? data.list : [];
+        if (!list.length) { showToast('该视频未取到分P列表'); return; }
+        if (window.viewingPlaylist) {
+            // 用展开的分P替换掉原本的单条多P，用户可看到每一P独立点击播放
+            const idx = typeof originalIndex === 'number' ? originalIndex : window.viewingPlaylist.findIndex(x => String(x.id) === String(bvid));
+            const at = idx >= 0 ? idx : window.viewingPlaylist.length - 1;
+            window.viewingPlaylist.splice(at, 1, ...list);
+            renderResults(window.viewingPlaylist);
+            showToast(`已展开 ${list.length} 个分P`);
+        }
+    } catch (e) {
+        showToast('展开多P失败：' + (e && e.message ? e.message : e));
+    }
+};
+
 function renderResults(list) {
     const container = document.getElementById('search-results');
     const header = document.getElementById('search-results-header');
@@ -5653,6 +5675,7 @@ function renderResults(list) {
                     <div class="flex items-center gap-1 mt-0.5 md:mt-1 pr-2 overflow-hidden whitespace-nowrap">
                          ${getSourceTag(item.source)}
                          ${getQualityTags(item)}
+                         ${item.meta && (item.meta.hasMultiP || Number(item.meta.videos) > 1) ? `<button onclick="event.stopPropagation(); window.expandBiliMultiP && window.expandBiliMultiP('${escapeHtmlText(String(item.meta?.bvid || item.id)).replace(/'/g, '')}', ${actualIndexInOriginal});" title="这是多P视频（共 ${Number(item.meta.videos) || 2}P），当前默认播第 1P；点击展开全部分P" class="flex-shrink-0 px-1.5 py-0.5 rounded text-[10px] leading-none bg-sky-500/15 text-sky-500 hover:bg-sky-500/25 border border-sky-500/30">多P</button>` : ''}
                          <span class="flex-shrink-0 inline-flex items-center" data-server-badge="${window.ServerFileState ? window.ServerFileState.songKey(item) : ''}"></span>
                          <div class="sm:hidden flex-1 min-w-0">
                             ${createMarqueeHtml(item.singer, 'text-[10px] t-text-muted')}
@@ -20633,7 +20656,8 @@ let currentTipAbortController = null;
 function isTipSourceDisabled() {
     const el = document.getElementById('search-source');
     const s = el ? el.value : 'kw';
-    return s === 'bili' || s === 'soda';
+    // B站已接入 s.search.bilibili.com 联想词（/api/music/tipSearch?source=bili），不再禁用；汽水仍无联想
+    return s === 'soda';
 }
 
 function initSearchTips() {

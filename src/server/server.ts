@@ -9279,6 +9279,14 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           res.end('[]')
         }
         if (!name) { empty(); return }
+        if (source === 'bili') {
+          // B站联想走 s.search.bilibili.com/main/suggest（不依赖 musicSdk，自建带 10min 缓存）
+          extraSources.bilibiliTips(name).then(tips => {
+            res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+            res.end(JSON.stringify(tips))
+          }).catch(() => empty())
+          return
+        }
         const providers = resolveTipProviders(source)
         if (providers.length === 0) { empty(); return }
         // 超限时快速失败：快速打字的旧请求本就该被前端 AbortController 丢弃，

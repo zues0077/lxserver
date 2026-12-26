@@ -162,6 +162,124 @@ export function isBilibiliId(id: string): boolean {
   return /^BV[0-9A-Za-z]{8,}$/.test(String(id || '').trim())
 }
 
+/** 从 B站搜索返回的原始标题里取干净展示名（温和清洗，绝不误删正文歌名；原题保留在 meta.originalTitle） */
+export function cleanBiliTitle(rawTitle: string): string {
+  const original = String(rawTitle || '').trim()
+  if (!original) return original
+  // 只剥括号组内明确属于视频元信息的标签（【MV】【中字】【Hi-Res】保留 Hi-Res 不动）；
+  // 不把正文里的 Video Games / MV (歌名) 误删：全标题规则只删【纯MV标签括号】和已知前缀模板。
+  const bracketNoise = /^(?:\s*(?:官方)?(?:mv|pv|video|字幕|中字|中译|熟肉|生肉|翻唱|原创|自制|转载|搬运|官方投稿|本家投稿|4k|1080p|60fps|无损音质|高音质|纯享版|完整版)\s*[\/·|、]?\s*)+$/i
+  const qualityKeep = /hi-?res|无损|flac|杜比|dolby|全景声/i
+  // 解析成顶层片段（正文 vs 括号组），只清理括号组内噪音
+  const parts: string[] = []
+  let i = 0
+  const pairs: Record<string, string> = { '【': '】', '[': ']', '（': '）', '(': ')' }
+  while (i < original.length) {
+    const ch = original[i]
+    if (pairs[ch]) {
+      const close = pairs[ch]
+      const end = original.indexOf(close, i + 1)
+      if (end > i) {
+        const inner = original.slice(i + 1, end)
+        // 括号内按 / · | 切段，删除噪音段，保留 Hi-Res 等非噪音段
+        const segs = inner.split(/\s*[\/·|｜]\s*/).filter(seg => seg && !(bracketNoise.test(seg) && !qualityKeep.test(seg)))
+        if (segs.length) parts.push(`${ch}${segs.join(' / ')}${close}`)
+        i = end + 1
+        continue
+      }
+    }
+    parts.push(ch)
+    i++
+  }
+  let cleaned = parts.join('').replace(/[\s|｜·\-—]+$/g, '').replace(/^[\s|｜·]+/g, '').replace(/\s{2,}/g, ' ').trim()
+  // 兜底：全删空或结果为空则返回原标题
+  if (!cleaned) return original
+  return cleaned
+}
+
+/** BV / AV 号识别：支持纯 BV1xxxx / av12345 / 含 BV 的链接 */
+export function parseBiliDirectInput(raw: string): { kind: 'bvid' | 'av'; value: string } | null {
+  const s = String(raw || '').trim()
+  if (!s) return null
+  const mB = s.match(/(?:^|\/|\?|&|[=\s])(BV1[0-9A-Za-z]{9})(?:$|[/?&=\s])/) || s.match(/^(BV1[0-9A-Za-z]{9})$/)
+  if (mB && mB[1]) {
+    const b = mB[1]
+    return { kind: 'bvid', value: 'BV1' + b.slice(3) }
+  }
+  const mA = s.match(/(?:^|\b|\/)(?:av)(\d{3,15})(?:\b|$|[/?&])/i)
+  if (mA && mA[1]) return { kind: 'av', value: mA[1] }
+  return null
+}
+
+/** AV 号转 BV 号（标准算法，支持大数值用 BigInt 防精度溢出） */
+export function avToBvid(aidRaw: string | number): string {
+  const table = 'fZodR9XQDSUm21yCkr6zBqiveYah8bt4xsWpHnJE7jL5VG3guMTKNPAwcF'
+  const xor = 23442827791579n
+  const add = 8728348608n
+  let aid = BigInt(String(aidRaw)) & 0xffffffffffffffffn
+  aid = (aid ^ xor) + add
+  const pos = [11n, 10n, 3n, 8n, 4n, 6n]
+  const arr = ['B', 'V', '1', '0', '0', '0', '0', '0', '0', '0', '0', '0']
+  for (let i = 0; i < 6; i++) {
+    const idx = Number((aid / (58n ** BigInt(i))) % 58n)
+    arr[Number(pos[i])] = table[idx]
+  }
+  return arr.join('')
+}
+
+/** 搜索联想词（s.search.bilibili.com/main/suggest，返回 result.tag[].value） */
+const tipCache = new Map<string, { at: number; tips: string[] }>()
+export async function searchTips(term: string): Promise<string[]> {
+  const q = String(term || '').trim()
+  if (!q) return []
+  const hit = tipCache.get(q)
+  if (hit && Date.now() - hit.at < 10 * 60 * 1000) return hit.tips
+  try {
+    const url = `https://s.search.bilibili.com/main/suggest?term=${encodeURIComponent(q)}&main_ver=v1&highlight=`
+    const r = await request<any>(url, { headers: await headersWithCookie(''), timeout: 6000 })
+    // http.request 对非 JSON content-type 可能给 Buffer 或原始字符串，做一层解析
+    let body: any = r.body
+    if (Buffer.isBuffer(body)) body = JSON.parse(body.toString('utf-8'))
+    else if (typeof body === 'string') body = JSON.parse(body)
+    const tags: any[] = body?.result?.tag || []
+    const tips = tags.map(t => String(t?.value || t?.term || '').trim()).filter(Boolean).slice(0, 10)
+    tipCache.set(q, { at: Date.now(), tips })
+    if (tipCache.size > 300) tipCache.clear()
+    return tips
+  } catch {
+    return []
+  }
+}
+
+/** 搜指定 BV 或 AV 号的单条详情（直搜入口用，绕过关键词排序） */
+export async function searchByBvid(bvidRaw: string): Promise<any | null> {
+  const bvid = String(bvidRaw || '').trim()
+  if (!isBilibiliId(bvid)) return null
+  const view = await fetchWbiViewOnce(bvid, await wbiMixinKey('').catch(() => '')).catch(() => null)
+  const v: any = view || {}
+  const owner = v.owner || {}
+  const sec = Number(v.duration || v.pages?.[0]?.duration || 0)
+  return {
+    source: 'bili',
+    id: bvid,
+    songmid: bvid,
+    name: cleanBiliTitle(v.title || bvid) || bvid,
+    singer: decodeEntities(String(owner.name || '')),
+    albumName: '', albumId: '',
+    duration: secToInterval(sec) === '00:00' ? sec : secToInterval(sec),
+    interval: secToInterval(sec),
+    img: normalizeCover(String(v.pic || '')),
+    description: decodeEntities(String(v.desc || '')),
+    tag: '',
+    types: [{ type: '128k' }, { type: '320k' }, { type: 'flac' }, { type: 'flac24bit' }],
+    _types: {}, typeUrl: {},
+    artistId: owner.mid ? String(owner.mid) : undefined,
+    artistName: owner.name || undefined,
+    singerId: owner.mid ? String(owner.mid) : undefined,
+    meta: { bvid, cid: v.cid ? String(v.cid) : undefined, mid: owner.mid ? String(owner.mid) : '', videos: Number(v.videos || v.pages?.length || 1), hasMultiP: Number(v.pages?.length || 1) > 1, originalTitle: String(v.title || '') },
+  }
+}
+
 // ---- 搜索接口：WBI 签名 + 同出口限速 + 风控熔断 ----
 //
 // 实测（2026-12-16，本机直连）：`/x/web-interface/search/type` 免签也能 200，
@@ -215,17 +333,34 @@ async function searchTypeRequest(params: Record<string, string | number>): Promi
   if (left > 0) {
     throw new Error(`B站搜索接口处于风控冷却中（连续失败熔断），约 ${Math.ceil(left / 60000)} 分钟后自动恢复`)
   }
-  const mixin = await wbiMixinKey('').catch(() => '')
-  const query = mixin
-    ? wbiSign(params, mixin)
-    : new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)])).toString()
-  const url = `${mixin ? WBI_SEARCH_API : SEARCH_API}?${query}`
-  await takeSearchSlot()
-  const resp = await request<any>(url, { headers: await headersWithCookie(''), timeout: 15000 })
+  let mixin = await wbiMixinKey('').catch(() => '')
+  const sendOnce = async (mix: string) => {
+    const query = mix
+      ? wbiSign(params, mix)
+      : new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)])).toString()
+    const url = `${mix ? WBI_SEARCH_API : SEARCH_API}?${query}`
+    await takeSearchSlot()
+    return request<any>(url, { headers: await headersWithCookie(''), timeout: 15000 })
+  }
+  let resp = await sendOnce(mixin)
+  // 未签名/旧口令撞风控（412 / -352 / -412）或 Gaia v_voucher 伪成功：强制刷新 WBI 口令补签重试 1 次
+  const needResign = resp.statusCode === 412
+    || Number(resp.body?.code) === -352
+    || Number(resp.body?.code) === -412
+    || isVoucherOnly(resp.body)
+  if (needResign) {
+    mixin = await wbiMixinKey('', true).catch(() => mixin)
+    if (mixin) resp = await sendOnce(mixin)
+  }
   if (resp.statusCode === 412) {
     searchFailStreak += 1
     if (searchFailStreak >= 2) searchBlockedUntil = Date.now() + SEARCH_COOLDOWN_MS
     throw new Error('B站搜索被风控拦截（HTTP 412）：匿名指纹获取失败或 IP 被限，请稍后重试或配置服务器代理')
+  }
+  if (isVoucherOnly(resp.body)) {
+    searchFailStreak += 1
+    if (searchFailStreak >= 2) searchBlockedUntil = Date.now() + SEARCH_COOLDOWN_MS
+    throw new Error('B站搜索触发 Gaia 风控（返回 v_voucher 校验凭证，非真实搜索结果），请稍后重试')
   }
   const code = Number(resp.body?.code)
   // -799 请求过于频繁 / -352、-412 风控：再打只会更糟，累计到 2 次就熔断
@@ -272,7 +407,7 @@ export async function searchSongs(keyword: string, page = 1, pageSize = 20): Pro
         // 播放时 cid 再查 pagelist 补，搜索阶段不多打 20 个请求（否则一次搜索要 20 秒）
         id: bvid,
         songmid: bvid,
-        name: title || bvid,
+        name: cleanBiliTitle(title || bvid) || bvid,
         singer: upName,
         albumName: '',
         albumId: '',
@@ -294,7 +429,8 @@ export async function searchSongs(keyword: string, page = 1, pageSize = 20): Pro
         artistId: upMid || undefined,
         artistName: upName || undefined,
         singerId: upMid || undefined,
-        meta: { bvid, mid: upMid, videos, typeid },
+        // 多P 视频标记：前端据此显示「多P」角标（当前播放第 1P，也可进歌单查看全部分P）
+        meta: { bvid, mid: upMid, videos, typeid, hasMultiP: videos > 1, originalTitle: decodeEntities(item.title) },
       }
     })
 
@@ -515,13 +651,19 @@ export function hasAccount(): boolean {
 const RANK_API = 'https://api.bilibili.com/x/copyright-music-publicity/toplist'
 const MENU_API = 'https://www.bilibili.com/audio/music-service-c/web'
 
-const BILI_BOARDS: Array<{ bangid: string; name: string; list_type: number }> = [
+const BILI_BOARDS: Array<{ bangid: string; name: string; list_type: number; kind?: 'toplist' | 'region_rank' }> = [
   { bangid: 'hot', name: 'B站热歌榜', list_type: 1 },
   { bangid: 'original', name: 'B站原创榜', list_type: 2 },
+  // list_type=3 实测 2025-2026 每期 30 首；官方 bundle 枚举名为 RECREATION（二创榜），站内标题「bilibili全站多元创作榜」
+  { bangid: 'recreation', name: 'B站多元创作榜（二创）', list_type: 3 },
+  // 视频分区榜（rid=1003 音乐主分区）：直接用 bvid 走 playurl 取流，不经过音频区 MA 下架坑
+  { bangid: 'music_rank', name: 'B站音乐区总榜（视频榜）', list_type: 0, kind: 'region_rank' },
 ]
 
 let periodCache: { at: number; ids: Record<number, number> } | null = null
 const PERIOD_TTL = 60 * 60 * 1000
+const BOARD_LIST_CACHE = new Map<string, { at: number; data: any }>()
+const BOARD_LIST_TTL = 10 * 60 * 1000
 
 /** MA音频id → 纯数字 auid（music-service-c/web/url 用） */
 function auidOf(raw: any): string {
@@ -610,35 +752,88 @@ export async function getLeaderboardBoards(): Promise<{ list: any[] }> {
 }
 
 export async function getLeaderboardList(bangid: string): Promise<any> {
-  const board = BILI_BOARDS.find(b => b.bangid === String(bangid || '').trim())
+  const key = String(bangid || '').trim()
+  const hit = BOARD_LIST_CACHE.get(key)
+  if (hit && Date.now() - hit.at < BOARD_LIST_TTL) return hit.data
+  const board = BILI_BOARDS.find(b => b.bangid === key)
   if (!board) throw new Error(`未知 B站榜单：${bangid}`)
-  const listId = await latestPeriodId(board.list_type)
-  const resp = await request<any>(`${RANK_API}/music_list?list_id=${listId}`, {
-    headers: await headersWithCookie(''),
-    timeout: 15000,
-  })
-  const body: any = resp.body || {}
-  if (Number(body.code) !== 0) throw new Error(`B站榜单内容获取失败（code=${body.code}）`)
-  const rawList: any[] = Array.isArray(body.data?.list) ? body.data.list : []
-  const list = rawList.map(mapAudioSong)
-  return { list, total: list.length, boardName: board.name }
+
+  let result: any
+  if (board.kind === 'region_rank') {
+    // 音乐区总榜 rid=1003（实测 100 条视频投稿，自带 cid，可直接 bvid|cid 播放）
+    const resp = await request<any>('https://api.bilibili.com/x/web-interface/ranking/v2?rid=1003&type=all', {
+      headers: await headersWithCookie(''), timeout: 15000,
+    })
+    const body: any = resp.body || {}
+    if (Number(body.code) !== 0 || !Array.isArray(body.data?.list)) {
+      throw new Error(`B站音乐区总榜获取失败（code=${body.code ?? '-'}）`)
+    }
+    const list = body.data.list.map((it: any) => toBiliSong({
+      bvid: it.bvid,
+      title: it.title,
+      author: it.owner?.name,
+      pic: it.pic,
+      duration: it.duration,
+      mid: String(it.owner?.mid || ''),
+      cid: it.cid ? String(it.cid) : undefined,
+    })).filter(Boolean)
+    result = { list, total: list.length, boardName: board.name }
+  } else {
+    const listId = await latestPeriodId(board.list_type)
+    const resp = await request<any>(`${RANK_API}/music_list?list_id=${listId}`, {
+      headers: await headersWithCookie(''),
+      timeout: 15000,
+    })
+    const body: any = resp.body || {}
+    if (Number(body.code) !== 0) throw new Error(`B站榜单内容获取失败（code=${body.code}）`)
+    const rawList: any[] = Array.isArray(body.data?.list) ? body.data.list : []
+    const list = rawList.map(mapAudioSong)
+    result = { list, total: list.length, boardName: board.name }
+  }
+  BOARD_LIST_CACHE.set(key, { at: Date.now(), data: result })
+  return result
+}
+
+/**
+ * 歌单分类标签：标签名本身按「风格/场景」归类（与 bilimusic 类似，本地维护检索维度），
+ * 但点进去后全部实时请求 B站「合集/多P 歌单」通道返回真实数据，不返回本地假歌单。
+ */
+const BILI_TAG_DEFS: Record<string, { name: string; group: string; keyword: string }> = {
+  'genre-pop': { name: '流行', group: '风格流派', keyword: '流行音乐 合集' },
+  'genre-gufeng': { name: '古风', group: '风格流派', keyword: '古风歌曲 合集' },
+  'genre-rock': { name: '摇滚', group: '风格流派', keyword: '摇滚音乐 合集' },
+  'genre-elec': { name: '电子', group: '风格流派', keyword: '电音 EDM 合集' },
+  'genre-inst': { name: '纯音乐', group: '风格流派', keyword: '纯音乐 轻音乐 合集' },
+  'genre-acg': { name: 'ACG / 二次元', group: '风格流派', keyword: 'ACG 动漫歌曲 合集' },
+  'genre-jp': { name: '日系 / 日语', group: '风格流派', keyword: '日语歌曲 合集' },
+  'genre-folk': { name: '民谣', group: '风格流派', keyword: '民谣歌曲 合集' },
+  'scene-sleep': { name: '助眠 / 白噪音', group: '场景与情绪', keyword: '助眠 白噪音 音乐' },
+  'scene-study': { name: '学习 / 专注', group: '场景与情绪', keyword: '学习 专注 纯音乐 合集' },
+  'scene-drive': { name: '车载 / 通勤', group: '场景与情绪', keyword: '开车 车载音乐 合集' },
+  'scene-heal': { name: '治愈 / 放松', group: '场景与情绪', keyword: '治愈 放松 音乐 合集' },
 }
 
 export async function getSongListTags(): Promise<any> {
-  // B站音频区没有官方分类目录 → 三个分类都用真实存在的数据源：
-  //   rank = 官方音频歌单（menu/rank + menu/hit 合并，十几到二十来个）
-  //   hot  = 音乐分区排行榜里的「合集 / 多P」视频（社区把视频当歌单的做法）
-  //   new  = 音乐分区最新投稿里的合集 / 多P
+  const groups = new Map<string, Array<{ id: string; name: string }>>()
+  groups.set('官方推荐', [
+    { id: 'rank', name: '官方推荐歌单' },
+    { id: 'hot', name: '音乐区热门合集' },
+    { id: 'new', name: '音乐区新投稿合集' },
+  ])
+  for (const [id, d] of Object.entries(BILI_TAG_DEFS)) {
+    if (!groups.has(d.group)) groups.set(d.group, [])
+    groups.get(d.group)!.push({ id, name: d.name })
+  }
+  // 如果已登录 B站账号，附加「我的收藏夹」分组，点进去就是当前账号真实收藏夹列表
+  if (store.getCookie('bili')) {
+    groups.set('我的 B站收藏', [
+      { id: 'my-fav', name: '我创建的收藏夹' },
+      { id: 'my-collected', name: '我收藏的收藏夹/合集' },
+    ])
+  }
   return {
-    tags: [{
-      name: 'B站歌单',
-      list: [
-        { id: 'rank', name: '官方推荐歌单' },
-        { id: 'hot', name: '音乐区热门合集' },
-        { id: 'new', name: '音乐区新投稿合集' },
-      ],
-    }],
-    hotTag: { id: 'rank', name: '官方推荐歌单' },
+    tags: Array.from(groups.entries()).map(([name, list]) => ({ name, list })),
+    hotTag: { id: 'genre-gufeng', name: '古风' },
   }
 }
 
@@ -649,23 +844,131 @@ export async function getSongListList(tagId: string, page = 1, pageSize = 20): P
   let cards: any[]
   if (tag === 'hot' || tag === 'new') {
     cards = await fetchRegionPlaylistCards(tag)
-  } else {
-    // 官方推荐：menu/rank 与 menu/hit 合并去重（原先只用 rank，实际只回 12 条）
-    cards = (await fetchOfficialMenus()).map(mapMenuCard)
+    const start = (pn - 1) * size
+    return {
+      list: cards.slice(start, start + size), total: cards.length,
+      allPage: Math.max(1, Math.ceil(cards.length / size)), limit: size,
+    }
   }
+  if (BILI_TAG_DEFS[tag]) {
+    // 风格/场景分类：直接走已验证的「合集/多P 当歌单」搜索（自带分页，不要二次切片）
+    const r = await searchPlaylists(BILI_TAG_DEFS[tag].keyword, pn, size)
+    return { list: r.list, total: r.total, allPage: r.allPage || 1, limit: size }
+  }
+  if (tag === 'my-fav' || tag === 'my-collected') {
+    return getBiliFavFolderCards(tag === 'my-collected', pn, size)
+  }
+  // 官方推荐：menu/rank 与 menu/hit 合并去重
+  cards = (await fetchOfficialMenus()).map(mapMenuCard)
   const start = (pn - 1) * size
   return {
     list: cards.slice(start, start + size),
     total: cards.length,
     allPage: Math.max(1, Math.ceil(cards.length / size)),
-    // 前端 loadList 用 data.limit 算页数（缺省 30）；这里如实回传，否则 22 条被按 30/页算成 1 页只显示 20 条
     limit: size,
+  }
+}
+
+// ---- B站收藏夹歌单导入（只读，使用已配置的 B站账号 Cookie） ----
+const FAV_COL_ID_PREFIX = 'bili-fav|'
+const FAV_SEASON_ID_PREFIX = 'bili-favseason|'
+
+async function getBiliFavFolderCards(collected: boolean, page: number, size: number): Promise<any> {
+  const account = store.getCookie('bili') || ''
+  if (!account) throw new Error('使用 B站收藏夹需要先配置 B站账号 Cookie')
+  const nav = await request<any>(NAV_API, { headers: await headersWithCookie(account), timeout: 10000 })
+  const myMid = Number(nav.body?.data?.mid || 0)
+  if (!myMid || nav.body?.data?.isLogin !== true) throw new Error('B站账号 Cookie 已失效，请重新登录')
+
+  if (!collected) {
+    const r = await request<any>(`https://api.bilibili.com/x/v3/fav/folder/created/list-all?up_mid=${myMid}`, {
+      headers: await headersWithCookie(account), timeout: 12000,
+    })
+    const raw: any[] = r.body?.data?.list || []
+    const list = raw.map(f => {
+      const cover = normalizeCover(f?.cover || '')
+      return {
+        id: `${FAV_COL_ID_PREFIX}${f.id}`,
+        name: decodeEntities(f?.title || '收藏夹'),
+        img: cover, picUrl: cover, author: '我的收藏',
+        total: Number(f?.media_count || 0), desc: '', source: 'bili',
+        meta: { kind: 'fav_folder', mediaId: Number(f?.id || 0) },
+      }
+    }).filter((c: any) => c.id)
+    const start = (page - 1) * size
+    return { list: list.slice(start, start + size), total: list.length, allPage: Math.max(1, Math.ceil(list.length / size)), limit: size }
+  }
+
+  // 收藏的收藏夹 + 追的合集：platform=web 同时返回 type=11（普通收藏夹，id=media_id）与 type=21（合集，id=season_id）
+  const r = await request<any>(`https://api.bilibili.com/x/v3/fav/folder/collected/list?up_mid=${myMid}&ps=${Math.min(size, 20)}&pn=${page}&platform=web`, {
+    headers: await headersWithCookie(account), timeout: 12000,
+  })
+  const raw: any[] = r.body?.data?.list || []
+  const total = Number(r.body?.data?.count || raw.length)
+  const list = raw.map((f: any) => {
+    const isSeason = Number(f?.type) === 21 || f?.type === 'season'
+    const fid = isSeason ? `${FAV_SEASON_ID_PREFIX}${f?.mid || f?.upper?.mid || ''}|${f?.id}` : `${FAV_COL_ID_PREFIX}${f?.id}`
+    const cover = normalizeCover(f?.cover || '')
+    return {
+      id: fid,
+      name: decodeEntities(f?.title || '收藏夹'),
+      img: cover, picUrl: cover,
+      author: decodeEntities(f?.upper?.name || ''),
+      total: Number(f?.media_count || 0), desc: '', source: 'bili',
+      meta: isSeason ? { kind: 'season', mid: String(f?.mid || f?.upper?.mid || ''), collectionId: String(f?.id) } : { kind: 'fav_folder', mediaId: Number(f?.id) },
+    }
+  }).filter((c: any) => c.id)
+  return { list, total, allPage: Math.max(1, Math.ceil(total / Math.max(1, size))), limit: size }
+}
+
+/** 收藏夹 / 收藏的合集内容（自动翻页拉全量，过滤 attr/state 已失效稿件，上限 500 首防失控） */
+async function getBiliFavFolderDetail(mediaId: string): Promise<any> {
+  const account = store.getCookie('bili') || ''
+  if (!account) throw new Error('需要 B站账号 Cookie 才能读取收藏夹内容')
+  const all: any[] = []
+  let info: any = {}
+  for (let pn = 1; pn <= 20; pn++) {
+    const r = await request<any>(`https://api.bilibili.com/x/v3/fav/resource/list?media_id=${encodeURIComponent(mediaId)}&platform=web&pn=${pn}&ps=50`, {
+      headers: await headersWithCookie(account), timeout: 12000,
+    })
+    const data: any = r.body?.data || {}
+    if (Number(r.body?.code) !== 0) throw new Error(`B站收藏夹读取失败（code=${r.body?.code ?? '-'}）`)
+    info = data.info || info
+    const medias: any[] = Array.isArray(data.medias) ? data.medias : []
+    for (const m of medias) {
+      // 失效稿件 attr 位（1=已删除/失效，或 attr 非 0 常见失效；state 异常）跳过
+      if (Number(m?.attr) !== 0) continue
+      const bvid = String(m?.bvid || '')
+      if (!isBilibiliId(bvid)) continue
+      const mapped = toBiliSong({
+        bvid, title: m.title, author: m.upper?.name, pic: m.cover,
+        duration: m.duration, mid: String(m.upper?.mid || ''), cid: m.cid ? String(m.cid) : undefined,
+      })
+      if (mapped) all.push(mapped)
+    }
+    if (data.has_more !== true || !medias.length || all.length >= 500) break
+  }
+  const cover = normalizeCover(info.cover || all[0]?.img || '')
+  return {
+    info: { id: `${FAV_COL_ID_PREFIX}${mediaId}`, name: decodeEntities(info.title || 'B站收藏夹'), img: cover, picUrl: cover, desc: '', author: 'B站收藏夹', total: all.length, source: 'bili' },
+    list: all.slice(0, 500), total: Math.min(all.length, 500),
   }
 }
 
 export async function getSongListDetail(id: string): Promise<any> {
   const sid = String(id || '').trim()
   if (!sid) throw new Error('缺少歌单 ID')
+  // 0) B站收藏夹 / 收藏的合集
+  if (sid.startsWith(FAV_COL_ID_PREFIX)) return getBiliFavFolderDetail(sid.slice(FAV_COL_ID_PREFIX.length))
+  if (sid.startsWith(FAV_SEASON_ID_PREFIX)) {
+    const [, mid, seasonId] = sid.split('|')
+    if (mid && seasonId) {
+      return getAlbumSongs(`${SEASON_ID_PREFIX}${mid}|${seasonId}`).then(d => ({
+        info: { id: sid, name: String(d.name || '合集'), img: normalizeCover(String(d.picUrl || '')), picUrl: normalizeCover(String(d.picUrl || '')), author: String(d.singer || ''), desc: '', total: d.list.length, source: 'bili' },
+        list: d.list, total: d.list.length,
+      }))
+    }
+  }
   // 1) 多P 视频当歌单（`bili-mp|BV...`；直接按 BV 号点进来也当多P 视频处理）
   const mpBvid = parseBiliMpId(sid) || (isBilibiliId(sid) ? sid : '')
   if (mpBvid) return getMultipartPlaylistDetail(mpBvid)
@@ -1376,7 +1679,8 @@ function toBiliSong(o: {
     source: 'bili',
     id: songId,
     songmid: songId,
-    name: decodeEntities(String(o.title || '')) || bvid,
+    name: cleanBiliTitle(decodeEntities(String(o.title || ''))) || bvid,
+    originalName: decodeEntities(String(o.title || '')) || bvid,
     singer: upName,
     albumName: '',
     albumId: '',
@@ -1388,11 +1692,17 @@ function toBiliSong(o: {
     artistId: upMid || undefined,
     artistName: upName || undefined,
     singerId: upMid || undefined,
-    meta: { bvid, mid: upMid, ...(cid ? { cid } : {}) },
+    meta: { bvid, mid: upMid, ...(cid ? { cid } : {}), originalTitle: decodeEntities(String(o.title || '')) },
   }
 }
 
-/** 官方 UP 主投稿接口（一页）。失败时抛错，由调用方决定降级 */
+/**
+ * 官方 UP 主投稿接口（一页）。
+ * 实测（2026-12-26，120）：
+ *   - 老免签接口 `/x/space/arc/search` 匿名一律 HTTP 412；带账号 Cookie 也常返回 -799 请求繁忙。
+ *   - WBI 签名版 `/x/space/wbi/arc/search` **必须带已登录 B站 Cookie**：带账号 Cookie 实测 code=0 正常分页。
+ * 因此：无账号 Cookie 时不打上游（直接抛错走 getUserVideos 的名搜+合集兜底），有 Cookie 时走 WBI 签名版并遇风控补签重试一次。
+ */
 async function spaceArcPage(
   mid: string,
   pn: number,
@@ -1402,15 +1712,31 @@ async function spaceArcPage(
 ): Promise<{ list: any[]; total: number }> {
   if (Date.now() < arcBlockedUntil) throw new Error('B站投稿接口冷却中')
   const account = store.getCookie('bili') || ''
-  const resp = await request<any>(
-    `${SPACE_ARC_API}?mid=${encodeURIComponent(mid)}&pn=${pn}&ps=${ps}&order=${order}`,
-    { headers: await headersWithCookie(account), timeout: 12000 },
-  )
+  if (!account) throw new Error('未配置 B站账号 Cookie，投稿接口需登录态（跳过官方接口走名搜/合集兜底）')
+  const SPACE_WBI_ARC_API = 'https://api.bilibili.com/x/space/wbi/arc/search'
+
+  const sendArc = async (mix: string) => {
+    const query = wbiSign({ mid, pn, ps, order, tid: 0, platform: 'web', web_location: 1550101 }, mix)
+    return request<any>(`${SPACE_WBI_ARC_API}?${query}`, { headers: await headersWithCookie(account), timeout: 12000 })
+  }
+  let mix = await wbiMixinKey(account)
+  if (!mix) throw new Error('B站 WBI 口令获取失败')
+  let resp = await sendArc(mix)
+  const body0: any = resp.body || {}
+  const needResign = resp.statusCode === 412 || Number(body0.code) === -352 || Number(body0.code) === -412 || isVoucherOnly(body0)
+  if (needResign) {
+    const fresh = await wbiMixinKey(account, true).catch(() => '')
+    if (fresh) {
+      mix = fresh
+      await new Promise(r => setTimeout(r, 800))
+      resp = await sendArc(mix)
+    }
+  }
   const body: any = resp.body || {}
-  if (resp.statusCode === 412) {
+  if (resp.statusCode === 412 || isVoucherOnly(body)) {
     arcFailStreak += 1
     if (arcFailStreak >= 2) arcBlockedUntil = Date.now() + ARC_COOLDOWN_MS
-    throw new Error('B站投稿接口被风控（HTTP 412）')
+    throw new Error('B站投稿接口被风控（HTTP 412 / v_voucher）')
   }
   const code = Number(body.code)
   if (code !== 0) {
@@ -1428,12 +1754,12 @@ async function spaceArcPage(
     .map(item => toBiliSong({
       bvid: item?.bvid,
       title: item?.title,
-      // 投稿列表（x/space/arc/search）的 vlist 里**没有 author 字段**，
-      // 以前直接取 item.author 导致歌手列整列是「-」；用 UP 主名兜底
+      // 投稿列表的 vlist 里没有 author 字段，用 UP 主名兜底（避免歌手列显示「-」）
       author: item?.author || uname,
       pic: item?.pic,
       duration: item?.length,
       mid,
+      cid: item?.cid ? String(item.cid) : undefined,
     }))
     .filter(Boolean) as any[]
   return { list, total }
@@ -2355,9 +2681,11 @@ let wbiCache: { key: string; at: number } = { key: '', at: 0 }
 const WBI_TTL = 3600_000
 
 /** 从 nav 接口的 wbi_img 两份 URL 里拼出 mixin key（1 小时缓存） */
-async function wbiMixinKey(cookie: string): Promise<string> {
-  if (wbiCache.key && Date.now() - wbiCache.at < WBI_TTL) return wbiCache.key
-  const resp = await request<any>(NAV_API, { headers: await headersWithCookie(cookie), timeout: 10000 })
+async function wbiMixinKey(cookie: string, force = false): Promise<string> {
+  if (!force && wbiCache.key && Date.now() - wbiCache.at < WBI_TTL) return wbiCache.key
+  // 强制刷新时带时间戳穿透代理/CDN 缓存，确保拿到最新每日口令
+  const url = force ? `${NAV_API}?t=${Date.now()}` : NAV_API
+  const resp = await request<any>(url, { headers: await headersWithCookie(cookie), timeout: 10000 })
   const fileName = (u: string): string => {
     const last = String(u || '').split('/').pop() || ''
     return last.split('.')[0] || ''
@@ -2368,6 +2696,17 @@ async function wbiMixinKey(cookie: string): Promise<string> {
   if (!key) return ''
   wbiCache = { key, at: Date.now() }
   return key
+}
+
+/**
+ * Gaia 风控「伪成功」识别：code=0 但 data 里只有 v_voucher（或带 -352/-412 的嵌套 data），没有业务列表。
+ * bilimusic BiliClient._isVoucherOnly 思路：命中后绝不当作「0 条结果」返回。
+ */
+export function isVoucherOnly(body: any): boolean {
+  if (!body || Number(body.code) !== 0 || !body.data || typeof body.data !== 'object') return false
+  const d = body.data
+  if (!d.v_voucher) return false
+  return !Array.isArray(d.result) && !Array.isArray(d.list) && d.mid === undefined && !d.pages
 }
 
 /** 按 WBI 规则签名：参数排序 → 过滤 !'()* → 拼 wts → md5(query + mixin) */
