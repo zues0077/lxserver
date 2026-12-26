@@ -22,7 +22,7 @@ import { PLATFORMS, isSupportedSource, getPlatform } from './platforms'
 import { hasLoginKey, parseCookie, withCookieRotation } from './http'
 import { normalizeCookieInput, formatLabel } from './cookieParse'
 import * as store from './store'
-import { recordKugouLiteClaim, getKugouLiteClaimReport, markKugouLiteAdExhausted, isKugouLiteAdExhaustedToday } from './kgliteLedger'
+import { recordKugouLiteClaim, getKugouLiteClaimReport, markKugouLiteAdExhausted, isKugouLiteAdExhaustedToday, saveKugouLiteLastRound, getKugouLiteLastRound } from './kgliteLedger'
 import type { KugouLiteClaimReport } from './kgliteLedger'
 import { extractAccountIdentity } from './identity'
 import * as qrLogin from './qrLogin'
@@ -1413,6 +1413,20 @@ export async function claimKugouLiteVip(
       })
     }
     await refreshKugouLiteStatus(acct.cookie, acct.primary ? undefined : acct.id)
+    // 非内部调用的手动单号领取：记下分步结果供卡片常驻展示（刷新/重启不丢）
+    if (!opts.internal) {
+      saveKugouLiteLastRound({
+        mode: 'single',
+        item: {
+          id: acct.id,
+          label: acct.label,
+          gainedHours: res.gainedHours,
+          remainHours: res.remainHours,
+          error: res.ok ? undefined : res.error,
+          steps: (res.steps || []).map((s: any) => ({ name: s.name, ok: !!s.ok, message: String(s.message || '') })),
+        },
+      })
+    }
     return res
   } finally {
     vipInflight.delete(acct.id)
@@ -1435,6 +1449,7 @@ export async function getKugouLiteVip(): Promise<KugouLiteVipState> {
     tokenRefresh: getKugouLiteTokenRefreshState(),
     claimAll: getKugouLiteClaimAllState(),
     claimReport: getKugouLiteClaimReport(),
+    lastRound: getKugouLiteLastRound(),
   }
   if (!list.length) {
     return { ok: false, isVip: false, expireAt: 0, remainHours: 0, error: '尚未配置账号', ...base, accounts: [] }
@@ -1802,6 +1817,18 @@ export async function runKugouLiteAutoClaim(opts: { force?: boolean } = {}): Pro
 
   const gained = accounts.reduce((sum, a) => sum + (a.gainedHours || 0), 0)
   console.log(`[平台账号] 概念版自动补领本轮结束：${accounts.filter(a => !a.skipped).length} 个账号执行领取，合计 ${gained} 小时`)
+  saveKugouLiteLastRound({
+    mode: opts.force ? 'manual' : 'auto',
+    items: accounts.map(a => ({
+      id: a.id,
+      label: a.label,
+      skipped: a.skipped,
+      reason: a.reason,
+      gainedHours: a.gainedHours,
+      remainHours: a.remainHours,
+      error: a.error,
+    })),
+  })
   return { startedAt, accounts }
 }
 
@@ -2225,7 +2252,7 @@ export function rescheduleKugouLiteTokenRefresh(): void {
 export { buildExtensionZip } from './extensionZip'
 
 // ---- 网易云每日签到领奖（低风险权益维护） ----
-export { startNeteaseBenefits, rescheduleNeteaseBenefits, runNeteaseBenefits, getNeteaseBenefitsConfig, getNeteaseBenefitsReport } from './neteaseBenefits'
+export { startNeteaseBenefits, rescheduleNeteaseBenefits, runNeteaseBenefits, getNeteaseBenefitsConfig, getNeteaseBenefitsReport, startNeteaseBenefitsManual, getNeteaseBenefitsManualState } from './neteaseBenefits'
 export { startNeteaseListening, rescheduleNeteaseListening, runNeteaseListening, getNeteaseListeningConfig, getNeteaseListeningReport } from './neteaseListening'
 // ---- 播放层听歌时长上报（一期 wy）：用户正常播放时由前端回调上报 ----
 export { reportPlayback, getPlaybackReportConfig, getPlaybackReportSummary, mergePlaybackReportSources, PLAYBACK_REPORT_SOURCES } from './playbackReport'

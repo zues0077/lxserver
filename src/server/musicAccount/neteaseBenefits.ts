@@ -82,12 +82,23 @@ function dayKey(d: Date = new Date()): string {
 const LEDGER_FILE = 'netease-benefits-ledger.json'
 const KEEP_DAYS = 14
 
+export type BenefitsTaskStatus = 'ok' | 'done' | 'skip' | 'info' | 'warn' | 'fail'
+export interface BenefitsTaskDetail {
+  status: BenefitsTaskStatus
+  summary: string
+}
+
 interface BenefitsAccountEntry {
   id: string
   label: string
   ranAt: number
-  /** 每个任务的结果摘要（不含 cookie） */
+  /** 每个任务的结果摘要（不含 cookie，保留给旧版悬停气泡与日志） */
   results: Record<string, string>
+  /** 结构化任务状态：前端不再靠正则猜成败，且「签到日历」标 info 不进完成分母 */
+  details?: Record<string, BenefitsTaskDetail>
+  /** 单账号跳过原因（账号被单独停用 / 未跑成） */
+  skipped?: boolean
+  reason?: string
 }
 interface BenefitsLedgerFile {
   version: number
@@ -133,12 +144,11 @@ function ranToday(id: string): boolean {
     return false
   }
 }
-function markRan(id: string, label: string, results: Record<string, string>): void {
+function upsertDayEntry(entry: BenefitsAccountEntry): void {
   const data = readLedger()
   const key = dayKey()
   const day = data.days[key] || { date: key, accounts: [], updatedAt: 0 }
-  const entry: BenefitsAccountEntry = { id, label, ranAt: Date.now(), results }
-  const idx = day.accounts.findIndex(a => a.id === id)
+  const idx = day.accounts.findIndex(a => a.id === entry.id)
   if (idx >= 0) day.accounts[idx] = entry
   else day.accounts.push(entry)
   day.updatedAt = Date.now()
@@ -146,11 +156,57 @@ function markRan(id: string, label: string, results: Record<string, string>): vo
   pruneLedger(data)
   writeLedger(data)
 }
+function markRan(id: string, label: string, results: Record<string, string>, details?: Record<string, BenefitsTaskDetail>): void {
+  upsertDayEntry({ id, label, ranAt: Date.now(), results, details })
+}
 
-/** 账号悬停提示用的签到账本视图（只读，不发请求、不写入；口径同概念版 claimReport） */
+/**
+ * 兼容旧账本（没有 details）时的结构化分类。
+ * 规则与任务函数本身的返回文案一一对应，只用于补齐旧记录；新记录一律由 classifyTaskResult 写入。
+ */
+export function classifyTaskResult(name: string, msg: string): BenefitsTaskDetail {
+  const text = String(msg || '')
+  if (name === '签到日历') return { status: 'info', summary: text }
+  if (text === '已关闭') return { status: 'skip', summary: '该子任务已在设置中关闭' }
+  if (/异常|失败|触发风控|查询失败|未找到|为空|没有会员单曲/.test(text)) {
+    return { status: 'fail', summary: text }
+  }
+  if (/已签到|已乐签|今日已完成|今日已听满|无可领|无待领/.test(text)) {
+    return { status: 'done', summary: text }
+  }
+  // VIP成长任务：正文含「未完成：…」表示还有需手机 App 手动做的项，单独标 warn 并摘出差多少项
+  if (name === 'VIP成长任务') {
+    const m = text.match(/VIP 任务 (\d+)\/(\d+) 完成/)
+    if (m && Number(m[1]) < Number(m[2])) {
+      return { status: 'warn', summary: `完成 ${m[1]}/${m[2]}，其余需 App 内操作` }
+    }
+    return { status: 'ok', summary: text }
+  }
+  return { status: 'ok', summary: text }
+}
+
+function entryDetails(a: { results?: Record<string, string>; details?: Record<string, BenefitsTaskDetail> }): Record<string, BenefitsTaskDetail> | undefined {
+  if (a.details && typeof a.details === 'object') return a.details
+  if (!a.results || typeof a.results !== 'object') return undefined
+  const out: Record<string, BenefitsTaskDetail> = {}
+  for (const [k, v] of Object.entries(a.results)) out[k] = classifyTaskResult(k, v)
+  return out
+}
+
+/** 账号状态行 / 明细展开共用的福利账本视图（只读，不发请求、不写入） */
+type BenefitsViewAccount = {
+  id: string
+  label: string
+  ranAt: number
+  results: Record<string, string>
+  details?: Record<string, BenefitsTaskDetail>
+  skipped?: boolean
+  reason?: string
+}
 export interface NeteaseBenefitsReport {
-  today: { date: string; accounts: Array<{ id: string; label: string; ranAt: number; results: Record<string, string> }> } | null
-  yesterday: { date: string; accounts: Array<{ id: string; label: string; ranAt: number; results: Record<string, string> }> } | null
+  nextRunAt?: number
+  today: { date: string; accounts: BenefitsViewAccount[] } | null
+  yesterday: { date: string; accounts: BenefitsViewAccount[] } | null
 }
 export function getNeteaseBenefitsReport(): NeteaseBenefitsReport {
   const data = readLedger()
@@ -162,10 +218,18 @@ export function getNeteaseBenefitsReport(): NeteaseBenefitsReport {
     if (!d) return null
     return {
       date: d.date,
-      accounts: (d.accounts || []).map(a => ({ id: a.id, label: a.label, ranAt: a.ranAt, results: a.results || {} })),
+      accounts: (d.accounts || []).map(a => ({
+        id: a.id,
+        label: a.label,
+        ranAt: a.ranAt,
+        results: a.results || {},
+        details: entryDetails(a),
+        skipped: a.skipped,
+        reason: a.reason,
+      })),
     }
   }
-  return { today: view(todayK), yesterday: view(yesterdayK) }
+  return { nextRunAt: benefitsNextRunAt || undefined, today: view(todayK), yesterday: view(yesterdayK) }
 }
 
 // ---------------- 请求封装 ----------------
@@ -394,13 +458,14 @@ export interface NeteaseBenefitsAccountResult {
   skipped?: boolean
   reason?: string
   results?: Record<string, string>
+  details?: Record<string, BenefitsTaskDetail>
 }
 
 /**
  * 跑一个 wy 账号的全部签到领奖任务。
  * 单个任务失败不影响后续任务；整个账号的异常由调用方捕获。
  */
-async function runAccountBenefits(acct: { id: string; label: string; cookie: string }): Promise<Record<string, string>> {
+async function runAccountBenefits(acct: { id: string; label: string; cookie: string }): Promise<{ results: Record<string, string>; details: Record<string, BenefitsTaskDetail> }> {
   // 顺序：红心会员单曲（快，推 VIP 成长任务）→ 听歌得云贝（每首等 30s，最长约 6 分钟）→ 签到领奖 → 成长值一键领
   // 顺序：VIP 成长任务（页面类提交）→ 红心会员单曲（推 VIP 成长任务）→ 听歌得云贝（每首等 30s）
   // → 签到领奖 → 成长值一键领（放最后，前面完成的成长任务一起领掉）
@@ -416,15 +481,17 @@ async function runAccountBenefits(acct: { id: string; label: string; cookie: str
     ['任务领奖', taskYunbeiTodo],
   ]
   const results: Record<string, string> = {}
+  const details: Record<string, BenefitsTaskDetail> = {}
   for (const [name, fn] of tasks) {
     try {
       results[name] = await fn(acct.cookie)
     } catch (e: any) {
       results[name] = `异常：${e?.message || e}`
     }
+    details[name] = classifyTaskResult(name, results[name])
     console.log(`[平台账号] 网易云福利｜${acct.label}｜${name}：${results[name]}`)
   }
-  return results
+  return { results, details }
 }
 
 /** 遍历所有 wy 账号跑一轮每日签到领奖 */
@@ -466,10 +533,10 @@ export async function runNeteaseBenefits(opts: { force?: boolean } = {}): Promis
     }
     console.log(`[平台账号] 网易云福利｜${acct.label}：开始每日签到领奖`)
     try {
-      const results = await runAccountBenefits(acct)
+      const { results, details } = await runAccountBenefits(acct)
       // 只有真正执行过才落账本（force 也落，避免后续定时轮次重复）
-      markRan(acct.id, acct.label, results)
-      accounts.push({ id: acct.id, label: acct.label, results })
+      markRan(acct.id, acct.label, results, details)
+      accounts.push({ id: acct.id, label: acct.label, results, details })
     } catch (e: any) {
       const reason = `执行异常：${e?.message || e}`
       console.log(`[平台账号] 网易云福利｜${acct.label}：${reason}`)
@@ -533,4 +600,88 @@ export function rescheduleNeteaseBenefits(): void {
   }
   benefitsNextRunAt = 0
   scheduleNeteaseBenefits()
+}
+
+// ---------------- 手动「立即跑一次福利」（后台执行 + 前端轮询状态） ----------------
+let manualBenefitsRunning = false
+let manualBenefitsStartedAt = 0
+let manualBenefitsFinishedAt = 0
+let manualBenefitsCurrent = ''
+let manualBenefitsHalted = ''
+let manualBenefitsLastSummary = ''
+
+export function getNeteaseBenefitsManualState() {
+  return {
+    running: manualBenefitsRunning,
+    startedAt: manualBenefitsStartedAt,
+    finishedAt: manualBenefitsFinishedAt,
+    current: manualBenefitsCurrent,
+    halted: manualBenefitsHalted || undefined,
+    lastSummary: manualBenefitsLastSummary || undefined,
+  }
+}
+
+/**
+ * 手动跑一轮福利（忽略总开关与「今日已执行」去重，但仍尊重单账号「参与福利任务」开关）。
+ * 后台跑：听歌得云贝每首等 30s，多账号最长十几分钟，不能挂在 HTTP 请求上等。
+ */
+export function startNeteaseBenefitsManual(): { started: boolean; running: boolean; message: string } {
+  if (manualBenefitsRunning) {
+    return { started: false, running: true, message: '上一轮福利任务还在进行中，完成后再点' }
+  }
+  manualBenefitsRunning = true
+  manualBenefitsStartedAt = Date.now()
+  manualBenefitsFinishedAt = 0
+  manualBenefitsHalted = ''
+  manualBenefitsCurrent = '准备执行…'
+  manualBenefitsLastSummary = ''
+  // 用账本 ranAt 标记本轮已处理的账号，逐个驱动以便界面能看到「当前正在跑哪个号」
+  void (async () => {
+    const cfg = getNeteaseBenefitsConfig()
+    const list = store.getCookies('wy').sort((a, b) => Number(b.primary) - Number(a.primary))
+    if (!list.length) {
+      manualBenefitsHalted = '未配置网易云账号'
+      return
+    }
+    const overrides = config()['musicAccount.netease.accountOverrides']
+    let doneCount = 0
+    const summaryParts: string[] = []
+    for (let i = 0; i < list.length; i++) {
+      const acct = list[i]
+      manualBenefitsCurrent = `${acct.label}（${i + 1}/${list.length}）`
+      const ov = overrides && typeof overrides === 'object' ? (overrides as Record<string, any>)[acct.id] : null
+      if (ov && ov.benefitsEnabled === false) {
+        summaryParts.push(`${acct.label}：已单独停用（跳过）`)
+        continue
+      }
+      if (i > 0 && cfg.gapMaxSeconds > 0) {
+        const gap = pickGapSeconds(cfg.gapMinSeconds, cfg.gapMaxSeconds)
+        manualBenefitsCurrent = `等待 ${gap} 秒后执行 ${acct.label}`
+        await sleep(gap * 1000)
+      }
+      manualBenefitsCurrent = `${acct.label}：签到/任务执行中…`
+      try {
+        const { results, details } = await runAccountBenefits(acct)
+        markRan(acct.id, acct.label, results, details)
+        doneCount++
+        const failed = Object.values(details).filter(d => d.status === 'fail').length
+        summaryParts.push(`${acct.label}${failed ? `（${failed} 项失败）` : '（已完成）'}`)
+      } catch (e: any) {
+        summaryParts.push(`${acct.label}（异常：${e?.message || e}）`)
+      }
+    }
+    manualBenefitsLastSummary = summaryParts.join('；') || `本轮执行 ${doneCount} 个账号`
+  })()
+    .catch((e: any) => {
+      manualBenefitsHalted = `出错：${e?.message || e}`
+    })
+    .finally(() => {
+      manualBenefitsCurrent = ''
+      manualBenefitsRunning = false
+      manualBenefitsFinishedAt = Date.now()
+      // 手动跑完也确保自动排程与当前开关一致
+      rescheduleNeteaseBenefits()
+    })
+
+  return { started: true, running: true, message: '已在后台执行福利任务（账号错峰执行），进度与结果会直接更新在卡片上' }
 }

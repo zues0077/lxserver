@@ -7100,6 +7100,95 @@ input:-webkit-autofill:active {
     background: rgba(16, 185, 129, 0.07);
 }
 
+/* ---- 账号行内常驻任务状态 + 点击展开明细（替代只靠 hover 的旧提示） ---- */
+.music-acc-acct {
+    flex-wrap: wrap;
+}
+.music-acc-task-line {
+    flex: 0 0 100%;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-top: 4px;
+    padding: 3px 5px;
+    border-radius: 6px;
+    font-size: 0.72rem;
+    line-height: 1.45;
+    cursor: pointer;
+    user-select: none;
+    transition: background 0.15s ease;
+}
+.music-acc-task-line:hover {
+    background: rgba(59, 130, 246, 0.09);
+}
+.music-acc-task-label {
+    color: var(--text-secondary, #6b7280);
+    opacity: 0.85;
+}
+.music-acc-task-chip {
+    display: inline-block;
+    padding: 0 6px;
+    border-radius: 5px;
+    background: rgba(16, 185, 129, 0.12);
+    color: #059669;
+    white-space: nowrap;
+    max-width: 100%;
+}
+.music-acc-task-chip.ok { background: rgba(16, 185, 129, 0.12); color: #059669; }
+.music-acc-task-chip.done { background: rgba(16, 185, 129, 0.09); color: #10b981; }
+.music-acc-task-chip.warn { background: rgba(245, 158, 11, 0.15); color: #b45309; }
+.music-acc-task-chip.fail { background: rgba(239, 68, 68, 0.13); color: #dc2626; }
+.music-acc-task-chip.skip, .music-acc-task-chip.info { background: rgba(127, 127, 127, 0.12); color: var(--text-secondary, #6b7280); }
+.music-acc-task-more {
+    margin-left: auto;
+    color: var(--text-secondary, #6b7280);
+    font-size: 0.7rem;
+    white-space: nowrap;
+}
+.music-acc-task-detail {
+    display: none;
+    flex: 0 0 100%;
+    margin-top: 4px;
+    padding: 6px 8px;
+    border-radius: 7px;
+    border: 1px dashed rgba(127, 127, 127, 0.22);
+    background: rgba(127, 127, 127, 0.04);
+    font-size: 0.72rem;
+}
+.music-acc-task-detail.is-open { display: block; }
+.music-acc-task-detail-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 10px;
+    padding: 2px 0;
+}
+.music-acc-task-detail-row .k { flex-shrink: 0; font-weight: 600; }
+.music-acc-task-detail-row .v { text-align: right; word-break: break-word; color: var(--text-secondary, #6b7280); }
+.music-acc-task-detail-row .v.ok { color: #059669; }
+.music-acc-task-detail-row .v.done { color: #10b981; }
+.music-acc-task-detail-row .v.warn { color: #b45309; }
+.music-acc-task-detail-row .v.fail { color: #dc2626; }
+.music-acc-task-note {
+    margin-top: 5px;
+    padding-top: 5px;
+    border-top: 1px dashed rgba(127, 127, 127, 0.15);
+    color: var(--text-secondary, #6b7280);
+    line-height: 1.5;
+}
+.music-acc-last-round {
+    margin-top: 8px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid rgba(127, 127, 127, 0.16);
+    background: rgba(127, 127, 127, 0.04);
+    font-size: 0.74rem;
+    line-height: 1.6;
+    cursor: pointer;
+}
+.music-acc-last-round:hover { border-color: rgba(59, 130, 246, 0.4); }
+
 /* 「主 / 冷」单字标签：比原来两字胶囊省一半宽度，四个号也不会挤到换行 */
 .music-acc-acct-tag {
     flex: 0 0 auto;

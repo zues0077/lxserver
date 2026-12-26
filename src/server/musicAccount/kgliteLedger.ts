@@ -205,3 +205,65 @@ export function getKugouLiteClaimReport(): KugouLiteClaimReport {
         recent,
     }
 }
+
+// ---------------- 最近一次领取明细（自动补领 + 手动领取，跨重启保留） ----------------
+const LAST_ROUND_FILE = 'kglite-last-round.json'
+
+export interface KugouLiteLastRoundItem {
+    id: string
+    label: string
+    skipped?: boolean
+    reason?: string
+    gainedHours?: number
+    remainHours?: number
+    error?: string
+    /** 单号手动领取时的分步摘要（如「听歌领 VIP」「看广告领 VIP」） */
+    steps?: Array<{ name: string; ok: boolean; message: string }>
+}
+
+export interface KugouLiteLastRound {
+    at: number
+    mode: 'auto' | 'manual' | 'single'
+    halted?: string
+    items: KugouLiteLastRoundItem[]
+}
+
+function lastRoundPath(): string {
+    return path.join(getMusicAccountDataDir(), LAST_ROUND_FILE)
+}
+
+export function getKugouLiteLastRound(): KugouLiteLastRound | null {
+    try {
+        const file = lastRoundPath()
+        if (!fs.existsSync(file)) return null
+        const parsed = JSON.parse(fs.readFileSync(file, 'utf-8'))
+        if (!parsed || typeof parsed.at !== 'number' || !Array.isArray(parsed.items)) return null
+        return parsed as KugouLiteLastRound
+    } catch {
+        return null
+    }
+}
+
+/** 写入一整轮补领结果，或把某个单号领取结果合并进最近一次记录 */
+export function saveKugouLiteLastRound(input: { mode: 'auto' | 'manual' } & { items: KugouLiteLastRoundItem[]; halted?: string }): void
+export function saveKugouLiteLastRound(input: { mode: 'single'; item: KugouLiteLastRoundItem }): void
+export function saveKugouLiteLastRound(input: any): void {
+    try {
+        let next: KugouLiteLastRound
+        if (input.mode === 'single') {
+            const prev = getKugouLiteLastRound()
+            const items = prev ? prev.items.filter(i => i.id !== input.item.id) : []
+            // 单号手动领取放最前，其他号保留最近一次整轮结果供对照
+            items.unshift(input.item)
+            next = { at: Date.now(), mode: 'single', items }
+        } else {
+            next = { at: Date.now(), mode: input.mode, halted: input.halted, items: input.items || [] }
+        }
+        const file = lastRoundPath()
+        const tmp = `${file}.tmp`
+        fs.writeFileSync(tmp, JSON.stringify(next, null, 2), { mode: 0o600 })
+        fs.renameSync(tmp, file)
+    } catch (e: any) {
+        console.log(`[平台账号] 概念版最近领取明细写入失败（忽略）：${e?.message || e}`)
+    }
+}

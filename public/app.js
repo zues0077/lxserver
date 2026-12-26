@@ -5391,6 +5391,8 @@ class App {
 
             // 缓存一份，折叠/展开时直接重渲染，不必再打一次接口（多号列表展开很频繁）
             this._lastMusicAccounts = { accounts: data.accounts || [], health: data.health || null };
+            this._lastAccountData = data;
+            if (data.neteaseBenefits) this._wyBenefits = data.neteaseBenefits;
             // 播放上报配置（总闸 + 分平台开关）随列表一起带下来，渲染时直接内联进 wy 卡片
             this._playbackReport = data.playbackReport || {};
             this.renderMusicAccounts(data.accounts || [], data.health || null);
@@ -5793,6 +5795,8 @@ class App {
                                        <button type="button" class="music-acc-mini-btn music-acc-more-btn" title="更多操作"
                                            onclick="app.openMusicAccountMenu(event, this, '${a.id}', '${it.id}')">⋯</button>
                                    </span>
+                                   ${(isKglite || isWy) ? `<div class="music-acc-task-line" id="music-acc-task-line-${a.id}-${it.id}" onclick="app.toggleAccountTaskDetail('${a.id}', '${it.id}')" style="display:none;"></div>
+                                   <div class="music-acc-task-detail" id="music-acc-task-detail-${a.id}-${it.id}"></div>` : ''}
                                </div>`;
                            }).join('')}
                        </div>
@@ -5825,7 +5829,7 @@ class App {
             const autoSection = isKglite
                 ? `<div class="music-acc-section">
                        <div class="music-acc-section-title">
-                           <span>自动领会员</span>
+                           <span>自动领会员（做任务换 VIP）</span>
                            <span class="music-acc-section-sub" id="kglite-auto-summary"${autoOpen ? ' style="display:none;"' : ''}>${autoSummary}</span>
                            <button type="button" class="music-acc-subtoggle" id="kglite-auto-toggle"
                                onclick="app.toggleKugouLiteAuto()">${autoOpen ? '收起 ▴' : '设置 ▾'}</button>
@@ -5862,7 +5866,9 @@ class App {
                                <button type="button" class="btn-secondary" onclick="app.claimKugouLiteVip(this,'__all__')">立即全部领取</button>
                            </div>
                        </div>
+                       <div class="music-acc-auto-tip">领会员 = 完成听歌/广告任务换 VIP（每天上限 8 次 × 3 小时 = 24 小时）；与下方「听歌上报」互不相干。</div>
                        <div class="music-acc-auto-tip" id="kglite-next-run"></div>
+                       <div class="music-acc-last-round" id="kglite-last-round" style="display:none;" onclick="this.classList.toggle('is-expanded')"></div>
                        <div class="music-acc-auto-grid" style="margin-top:6px;">
                            <label class="music-acc-auto-field music-acc-auto-field--switch"
                                title="概念版 App token 约 60 天过期，过期后取链与领会员全部失效，只能重新扫码或收短信。开启后每个账号在自己的时间点静默续一次，不需要你在场。">
@@ -5890,6 +5896,39 @@ class App {
             const listeningCfg = this._wyListening || {};
             const listeningOpen = !!this._wyListeningOpen;
             const listeningSummary = this._wyListeningSummaryText(listeningCfg);
+            const benefitsCfg = this._wyBenefits || {};
+            const benStartHour = typeof benefitsCfg.startHour === 'number' ? benefitsCfg.startHour : 8;
+            const benEnabled = benefitsCfg.enabled !== false;
+            const neteaseBenefitsSection = isWy
+                ? `<div class="music-acc-section">
+                       <div class="music-acc-section-title">
+                           <span>每日福利任务</span>
+                           <span class="music-acc-section-sub" id="wy-benefits-summary">${benEnabled ? `${String(benStartHour).padStart(2, '0')}:00 自动跑` : '自动已关闭'}</span>
+                       </div>
+                       <div class="music-acc-auto-grid">
+                           <label class="music-acc-auto-field music-acc-auto-field--switch"
+                               title="云贝签到、连签奖励、黑胶乐签、成长值领取、任务领奖等每日福利。关闭后不会自动执行，仍可手动点「立即跑一次福利」。">
+                               <input type="checkbox" id="wy-benefits-enabled" ${benEnabled ? 'checked' : ''} onchange="app.onNeteaseBenefitsToggle()"> 开启每日福利
+                           </label>
+                           <label class="music-acc-auto-field">开始时间
+                               <select id="wy-benefits-start-hour">
+                                   ${Array.from({ length: 24 }, (_, h) => `<option value="${h}"${h === benStartHour ? ' selected' : ''}>${String(h).padStart(2, '0')}:00</option>`).join('')}
+                               </select>
+                           </label>
+                           <label class="music-acc-auto-field" title="探索小众歌曲云贝任务：每首真实等待满 30 秒再领取，每天最多 10 首">
+                               <input type="checkbox" id="wy-yunbei-listen" ${benefitsCfg.yunbeiListenEnabled !== false ? 'checked' : ''}> 听歌得云贝
+                           </label>
+                           <label class="music-acc-auto-field" title="红心 3 首会员单曲推进 VIP 成长任务；红完立刻取消红心，不会污染你的红心歌单">
+                               <input type="checkbox" id="wy-vip-heart" ${benefitsCfg.vipHeartEnabled !== false ? 'checked' : ''}> 红心会员单曲任务
+                           </label>
+                       </div>
+                       <div class="music-acc-auto-actions">
+                           <button type="button" class="btn-primary" onclick="app.saveNeteaseBenefits(this)">保存福利设置</button>
+                           <button type="button" class="btn-secondary" onclick="app.runNeteaseBenefitsNow(this)">立即跑一次福利</button>
+                       </div>
+                       <div class="music-acc-auto-tip" id="wy-benefits-state">「每日福利」领云贝与 VIP 成长值；下方「自动听歌」刷听歌量/等级，两者互不影响。</div>
+                   </div>`
+                : '';
             const neteaseListeningSection = isWy
                 ? `<div class="music-acc-section">
                        <div class="music-acc-section-title">
@@ -5944,7 +5983,7 @@ class App {
                                ${items.map(it => `<div class="music-acc-override-row" data-acc-id="${this.escapeHtml(it.id)}">
                                    <span class="music-acc-override-name">${this.escapeHtml(it.label || it.id)}</span>
                                    <label title="取消勾选则该账号不跑自动听歌（含手动立即跑一轮）"><input type="checkbox" data-field="listeningEnabled" checked> 听歌</label>
-                                   <label title="取消勾选则该账号不跑每日签到"><input type="checkbox" data-field="benefitsEnabled" checked> 签到</label>
+                                   <label title="仅控制这个号是否参与「每日福利任务」（需上方每日福利总开关开启才生效）"><input type="checkbox" data-field="benefitsEnabled" checked> 参与福利</label>
                                    <label title="该账号每天播放首数（1~100），留空跟随全局">首数 <input type="number" data-field="dailyTarget" min="1" max="100" step="1" style="width:64px" placeholder="全局"></label>
                                </div>`).join('')}
                            </div>` : ''}
@@ -5977,12 +6016,12 @@ class App {
                        <div class="music-acc-section-title"><span>听歌上报 · 酷狗概念版</span></div>
                        <div class="music-acc-auto-grid">
                            <label class="music-acc-auto-field music-acc-auto-field--switch"
-                               title="分平台开关：酷狗概念版默认关。开启后，用概念版账号取链播放的歌会按真实已播时长报进概念版听歌历史（upload_songs 接口，mxid = 歌曲混音 id）">
+                               title="只把你在本站用概念版账号听过的歌同步到概念版 App 的听歌历史里。注意：不会领会员，也不会增加每天 8 次的领会员额度。">
                                <input type="checkbox" id="wy-playback-source-kglite" ${prLiteOn ? 'checked' : ''}
-                                   onchange="app.saveNeteasePlaybackReport()"> 酷狗概念版上报
+                                   onchange="app.saveNeteasePlaybackReport()"> 同步听歌历史
                            </label>
                        </div>
-                       <div class="music-acc-auto-tip">开启后，用概念版账号取链播放的歌会按真实已播时长报进酷狗概念版听歌历史（upload_songs，mxid = 歌曲混音 id）。</div>
+                       <div class="music-acc-auto-tip">只同步听歌记录到概念版历史，<b>不会领会员、也不增加每天 8 次的领取额度</b>；领会员请用上面的「自动领会员」。</div>
                    </div>`
                 : '';
 
@@ -6077,6 +6116,7 @@ class App {
                     ${a.configured ? `<button type="button" class="btn-secondary" onclick="app.clearMusicAccount('${a.id}')">清除</button>` : ''}
                 </div>
                 ${autoSection}
+                ${neteaseBenefitsSection}
                 ${neteaseListeningSection}
                 ${wyPlaybackSection}
                 ${kglitePlaybackSection}
@@ -6106,7 +6146,8 @@ class App {
 
         // 概念版会员状态要额外打一次接口才知道，渲染后补上（不阻塞列表出现）
         void this.loadKugouLiteVip();
-        // 网易云自动听歌设置回填（仅 wy 卡片有设置区，无该卡片时直接返回）
+        // 网易云福利配置与自动听歌设置回填（无对应卡片时直接返回）
+        void this.loadNeteaseBenefitsConfig();
         void this.loadNeteaseListening();
     }
 
@@ -6561,15 +6602,20 @@ class App {
         } catch (e) { /* localStorage 不可用时静默：只是少一次弹出提示 */ }
     }
 
+    toggleAccountTaskDetail(platform, itemId) {
+        const el = document.getElementById(`music-acc-task-detail-${platform}-${itemId}`);
+        if (el) el.classList.toggle('is-open');
+    }
+
+    _taskChipHtml(text, status) {
+        const st = ['ok', 'done', 'warn', 'fail', 'skip', 'info'].includes(status) ? status : 'info';
+        return `<span class="music-acc-task-chip ${st}">${this.escapeHtml(text)}</span>`;
+    }
+
     /**
-     * 网易云账号悬停提示：把「听歌刷等级进度 + 每日签到结果」合并成一条气泡。
-     *
-     * 与概念版共用同一套账本落盘思路，但用**独立的 data-wy-tip 属性**——概念版的
-     * renderKugouLiteClaimGains 会遍历所有账号行、对不匹配的行 delete gainTip，
-     * 若网易也写 data-gain-tip 会被它清掉，所以两者必须分开。CSS 里给 data-wy-tip
-     * 配了同款气泡样式（见 style.css）。
-     * 数据来自 /api/music/accounts 的 neteaseListeningReport / neteaseBenefitsReport，
-     * 纯只读账本，不发任何外部请求。优先显示今日，今日无记录回落昨日。
+     * 网易云账号任务提示：听歌进度 + 每日福利分开两组行内常驻展示，点击展开逐条结果。
+     * 优先读后端写入的 details 结构化状态（不再用正则猜成败）；
+     * 旧账本没有 details 时按后端同口径的保守规则归类，且「签到日历」只作 info 不进分母。
      */
     renderNeteaseAccountGains(data) {
         const listening = (data && data.neteaseListeningReport) || {};
@@ -6581,37 +6627,235 @@ class App {
         };
         const lToday = byId(listening.today), lYesterday = byId(listening.yesterday);
         const bToday = byId(benefits.today), bYesterday = byId(benefits.yesterday);
-        const target = Number(listening.dailyTarget) || 0;
-        const shortDate = (day) => String(((day || {}).date || '').slice(5));
+        const target = Number(listening.dailyTarget) || 20;
+        const benEnabledEl = document.getElementById('wy-benefits-enabled');
+        const benEnabled = benEnabledEl ? benEnabledEl.checked : (this._wyBenefits?.enabled !== false);
+        const overrides = (this._wyListening && this._wyListening.accountOverrides) || {};
+        const manual = (data && data.neteaseBenefitsState) || this._wyBenefitsManual || {};
 
         document.querySelectorAll('.music-acc-item[data-platform="wy"] .music-acc-acct').forEach(row => {
-            if (!row.dataset) return;
+            if (!row.dataset || !row.dataset.itemId) return;
             const id = row.dataset.itemId;
-            if (!id) return;
-            const lines = [];
+            const lineEl = document.getElementById(`music-acc-task-line-wy-${id}`);
+            const detEl = document.getElementById(`music-acc-task-detail-wy-${id}`);
+            if (!lineEl || !detEl) return;
+            lineEl.style.display = '';
 
-            // 听歌：今日优先，回落昨日
+            const ov = overrides[id] || {};
+            const lstEnabled = ov.listeningEnabled !== false;
+            const benAccountOn = ov.benefitsEnabled !== false;
+            const parts = [];
+            const detailHtml = [];
+
+            // 1) 听歌进度（单独一组，不与福利混在一起）
             const lHit = lToday[id] || lYesterday[id];
-            if (lHit) {
-                const isToday = !!lToday[id];
-                const played = Number(lHit.played) || 0;
-                const goal = target > 0 ? `/${target}` : '';
-                lines.push(`${isToday ? '今日' : '昨日'}听歌 ${played}${goal} 首 · ${shortDate(isToday ? listening.today : listening.yesterday)}`);
+            parts.push('<span class="music-acc-task-label">听歌</span>');
+            if (manual.running) {
+                // 听歌任务与福利任务相互独立，手动福利期间不影响听歌文案
+            }
+            if (!lstEnabled) {
+                parts.push(this._taskChipHtml('本号不参与', 'skip'));
+            } else if (lHit) {
+                const p = Number(lHit.played) || 0;
+                const st = p >= target && target > 0 ? 'ok' : (p > 0 ? 'warn' : 'info');
+                parts.push(this._taskChipHtml(`今日 ${p}/${target} 首`, st));
+            } else {
+                parts.push(this._taskChipHtml(this._wyListening?.enabled === true ? '今日未跑' : '自动听歌未开启', 'skip'));
             }
 
-            // 签到：今日优先，回落昨日；统计完成项（结果里不含「异常/失败」字样的算成功）
-            const bHit = bToday[id] || bYesterday[id];
-            if (bHit) {
-                const isToday = !!bToday[id];
-                const results = bHit.results || {};
-                const names = Object.keys(results);
-                const ok = names.filter(n => !/异常|失败|未|无权限|已过期/.test(String(results[n])));
-                lines.push(`${isToday ? '今日' : '昨日'}签到 ${ok.length}/${names.length} 项${ok.length ? ' · ' + ok.join('、') : ''}`);
+            // 2) 每日福利（使用 details 或保守归类）
+            parts.push('<span class="music-acc-task-label">福利</span>');
+            if (!benEnabled) {
+                parts.push(this._taskChipHtml('总开关已关闭', 'skip'));
+            } else if (!benAccountOn) {
+                parts.push(this._taskChipHtml('本号不参与', 'skip'));
+            } else if (manual.running) {
+                parts.push(this._taskChipHtml(`执行中：${manual.current || '后台运行'}`, 'warn'));
+            } else {
+                const bHit = bToday[id];
+                const isToday = !!bHit;
+                const bUse = bHit || bYesterday[id];
+                const prefix = isToday ? '' : '上次 ';
+                if (bUse && bUse.skipped) {
+                    parts.push(this._taskChipHtml(`${prefix}跳过`, 'skip'));
+                    detailHtml.push(`<div class="music-acc-task-note">${this.escapeHtml(bUse.reason || '本轮跳过')}</div>`);
+                } else if (bUse) {
+                    const results = bUse.results || {};
+                    const details = bUse.details || {};
+                    const entries = Object.keys(results).map(k => {
+                        const d = details[k] || { status: 'info', summary: String(results[k]) };
+                        return [k, d];
+                    });
+                    const counted = entries.filter(([, d]) => d.status !== 'info' && d.status !== 'skip');
+                    const fails = counted.filter(([, d]) => d.status === 'fail');
+                    const warns = counted.filter(([, d]) => d.status === 'warn');
+                    if (!entries.length) {
+                        parts.push(this._taskChipHtml(`${prefix}已执行`, 'done'));
+                    } else if (fails.length) {
+                        parts.push(this._taskChipHtml(`${prefix}${counted.length - fails.length - warns.length}/${counted.length} 项成功`, 'fail'));
+                        fails.slice(0, 2).forEach(([k]) => parts.push(this._taskChipHtml(`${k}失败`, 'fail')));
+                    } else if (warns.length) {
+                        warns.forEach(([k, d]) => parts.push(this._taskChipHtml(`${k} ${d.status === 'warn' && /成长/.test(k) ? '部分完成' : d.summary.slice(0, 12)}`, 'warn')));
+                        if (!warns.length) parts.push(this._taskChipHtml(`${prefix}已完成`, 'ok'));
+                    } else {
+                        parts.push(this._taskChipHtml(`${prefix}福利已完成`, 'ok'));
+                    }
+                    const cal = entries.find(([k]) => k === '签到日历');
+                    entries.forEach(([k, d]) => {
+                        detailHtml.push(`<div class="music-acc-task-detail-row"><span class="k">${this.escapeHtml(k)}</span><span class="v ${d.status}">${this.escapeHtml(d.summary)}</span></div>`);
+                    });
+                    const notes = [];
+                    if (!isToday) notes.push(`显示的是最近一次执行（${bYesterday.date}）的结果，今日尚未执行。`);
+                    else if (bUse.ranAt) notes.push(`最近执行：${new Date(bUse.ranAt).toLocaleString('zh-CN', { hour12: false })}`);
+                    if (cal) notes.push(`${cal[1].summary}（只读参考，不计入任务完成数）`);
+                    notes.push('未完成项里标「需 App 内操作」的，是接口做不了的任务（如邀请好友），其余已完成的不受影响。');
+                    if (notes.length) detailHtml.push(`<div class="music-acc-task-note">${this.escapeHtml(notes.join(' '))}</div>`);
+                } else {
+                    parts.push(this._taskChipHtml('今日未执行', 'skip'));
+                    detailHtml.push('<div class="music-acc-task-note">还没有福利执行记录；每天定时自动执行，也可点下方「立即跑一次福利」。</div>');
+                }
             }
 
-            if (lines.length) row.dataset.wyTip = lines.join(' ｜ ');
-            else delete row.dataset.wyTip;
+            const lSummary = lHit
+                ? `${lToday[id] ? '今日' : '昨日'}已计入 ${Number(lHit.played) || 0} 首（目标 ${target} 首）`
+                : (this._wyListening?.enabled === true ? '今天还没有听歌记录（可能尚未到开始时间，或账号未满级跳过逻辑判定中）' : '自动听歌未开启；开启后每天按设定首数模拟真实播放并上报');
+            const lHtml = `<div class="music-acc-task-detail-row"><span class="k">自动听歌</span><span class="v">${this.escapeHtml(lSummary)}</span></div>`;
+            lineEl.innerHTML = parts.join('') + `<span class="music-acc-task-more">明细 ›</span>`;
+            detEl.innerHTML = lHtml + detailHtml.join('');
+            if (lineEl.nextElementSibling === detEl) {
+                // 保持行内细节框始终在账号行内
+            }
+            if (benEnabled && benAccountOn && !manual.running && !bToday[id] && !bYesterday[id] && manual.lastSummary) {
+                // 全局有上次结果但本号无记录（如被跳过），明细里已写「今日未执行」即可
+            }
         });
+    }
+
+    /** 概念版账号行内「今日领会员」常驻结论 + 最近一次领取明细卡（点击展开，不靠 hover） */
+    renderKugouLiteTaskLines(d) {
+        this._kgliteLastVip = d;
+        const report = (d && d.claimReport) || {};
+        const byId = (day) => {
+            const m = {};
+            ((day && day.accounts) || []).forEach(a => { if (a && a.id) m[a.id] = a; });
+            return m;
+        };
+        const tMap = byId(report.today), yMap = byId(report.yesterday);
+        const minRemain = Number(d?.minRemainHours) || 0;
+        const nextRunAt = d?.nextRunAt;
+        const fmtShort = (ms) => new Date(ms).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+        const nextText = nextRunAt ? `下一轮 ${fmtShort(nextRunAt)}` : '';
+        const hoursText = (n) => {
+            const h = Math.round((Number(n) || 0) * 10) / 10;
+            return h >= 24 && h % 24 === 0 ? `${h / 24} 天` : `${h} 小时`;
+        };
+        const claimAll = d?.claimAll || {};
+        const lastRound = d?.lastRound || null;
+
+        (d?.accounts || []).forEach(acct => {
+            const lineEl = document.getElementById(`music-acc-task-line-kglite-${acct.id}`);
+            const detEl = document.getElementById(`music-acc-task-detail-kglite-${acct.id}`);
+            if (!lineEl || !detEl) return;
+            lineEl.style.display = '';
+            const id = acct.id;
+            const tHit = tMap[id], yHit = yMap[id];
+            const parts = [`<span class="music-acc-task-label">领会员</span>`];
+            const rows = [];
+            const notes = [];
+
+            // 领取进行中（手动全部领取或轮询状态 running）优先显示进度提示
+            if (claimAll.running) {
+                parts.push(this._taskChipHtml('本轮后台领取进行中', 'warn'));
+                notes.push('正在按账号错峰逐个领取（账号间隔几十分钟属正常设置），完成会自动更新这里。');
+            } else if (!acct.ok) {
+                parts.push(this._taskChipHtml('领取不可用', 'fail'));
+                rows.push(['会员状态读取', acct.error || '账号状态查询失败（可能 token 失效）', 'fail']);
+                notes.push('请通过「⋯ → 验证这个号 / 扫码登录」确认登录态；token 过期时需重新登录后才能领 VIP。');
+            } else if (tHit && (tHit.adExhausted || tHit.gainedHours >= 24)) {
+                parts.push(this._taskChipHtml(`今日已领满 +${hoursText(tHit.gainedHours)}`, 'ok'));
+                rows.push(['今日累计领取', `+${hoursText(tHit.gainedHours)}（今日额度已用光）`, 'ok']);
+                rows.push(['当前剩余 VIP', `${Math.round((acct.remainHours || 0) * 10) / 10} 小时`, 'ok']);
+            } else if (tHit && tHit.gainedHours > 0) {
+                const quotaText = typeof tHit.adDone === 'number' ? `今日广告已领 ${tHit.adDone}/8 次` : '今日已领过';
+                parts.push(this._taskChipHtml(`今日 +${hoursText(tHit.gainedHours)}`, 'ok'));
+                rows.push(['今日累计领取', `+${hoursText(tHit.gainedHours)}（${quotaText}）`, 'ok']);
+                if (minRemain > 0 && typeof acct.remainHours === 'number') {
+                    const below = acct.remainHours < minRemain;
+                    parts.push(this._taskChipHtml(below ? `剩 ${Math.round(acct.remainHours)}h，下轮再补` : `剩 ${Math.round(acct.remainHours)}h，暂不补`, below ? 'warn' : 'skip'));
+                    notes.push(below
+                        ? `当前剩余低于阈值 ${minRemain}h，下一轮自动补领。`
+                        : `当前剩余 ≥ 补领阈值 ${minRemain}h，下一轮会自动跳过（避免把会员堆到明年）。`);
+                }
+            } else {
+                // 今日账本未记录新增小时：区分「今日额度已领满（gained=0）」「剩余够而跳过」「还没跑过」
+                if (tHit && tHit.adExhausted) {
+                    parts.push(this._taskChipHtml('今日额度已领满（+0h）', 'done'));
+                    rows.push(['今日额度', '平台返回今日已领满，后续轮次不再重复请求', 'done']);
+                } else if (!d.autoClaim) {
+                    parts.push(this._taskChipHtml('自动领取已关闭', 'skip'));
+                    notes.push('不会自动补领；可手动点「立即全部领取」或 ⋯ → 领取 VIP。');
+                } else if (typeof acct.remainHours === 'number' && minRemain > 0 && acct.remainHours >= minRemain) {
+                    parts.push(this._taskChipHtml('今日未补领（剩余充足）', 'skip'));
+                    rows.push(['未补领原因', `剩余 ${Math.round(acct.remainHours * 10) / 10}h ≥ 阈值 ${minRemain}h`, '']);
+                } else {
+                    parts.push(this._taskChipHtml('今日尚未领到', 'info'));
+                    rows.push(['今日状态', yHit ? `昨日共新增 ${hoursText(yHit.gainedHours)}；今日暂未新增` : '今日暂未新增记录', '']);
+                }
+                if (minRemain > 0) rows.push(['补领规则', `剩余 < ${minRemain} 小时才自动补（每轮只给不够的号补）`, '']);
+                else rows.push(['补领规则', '不限阈值：每轮都给所有号补到当日额度上限', '']);
+            }
+
+            // 最近一次单号或整轮里关于这个号的明确原因
+            const myLast = lastRound?.items?.find(x => x.id === id);
+            if (myLast) {
+                if (myLast.error) rows.push(['最近一次领取', `未成功：${myLast.error}`, 'fail']);
+                else if (myLast.skipped) rows.push(['最近一次补领', myLast.reason || '本轮跳过', 'skip']);
+                if (Array.isArray(myLast.steps) && myLast.steps.length) {
+                    myLast.steps.forEach(s => rows.push([s.name, s.message, s.ok ? 'ok' : 'fail']));
+                }
+            }
+
+            if (d.autoClaim !== false && nextText) notes.push(nextText);
+            lineEl.innerHTML = parts.join('') + '<span class="music-acc-task-more">明细 ›</span>';
+            detEl.innerHTML = rows.map(([k, v, st]) =>
+                `<div class="music-acc-task-detail-row"><span class="k">${this.escapeHtml(k)}</span><span class="v ${st}">${this.escapeHtml(v)}</span></div>`).join('')
+                + (notes.length ? `<div class="music-acc-task-note">${this.escapeHtml(notes.join(' '))}</div>` : '');
+        });
+
+        // 卡片设置区下方：最近一次领取结果常驻卡（可展开逐号明细）
+        const box = document.getElementById('kglite-last-round');
+        if (box) {
+            if (!lastRound) {
+                box.style.display = 'none';
+            } else {
+                box.style.display = '';
+                const expanded = box.classList.contains('is-expanded');
+                const timeText = new Date(lastRound.at).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+                const modeLabel = lastRound.mode === 'auto' ? '自动补领' : (lastRound.mode === 'single' ? '单号手动领取' : '手动全部领取');
+                if (lastRound.halted) {
+                    box.innerHTML = `<div><b>最近一次领取</b>（${timeText} · ${modeLabel}）：未执行，${this.escapeHtml(lastRound.halted)}</div>`;
+                } else {
+                    const brief = lastRound.items.map(it => {
+                        if (it.skipped) return `${it.label}：跳过`;
+                        if (it.error) return `${it.label}：未成功`;
+                        return `${it.label}：+${hoursText(it.gainedHours || 0)}`;
+                    }).join('；');
+                    const detailRows = lastRound.items.map(it => {
+                        let val = '', st = '';
+                        if (it.skipped) { val = it.reason || '本轮跳过'; st = 'info'; }
+                        else if (it.error) { val = it.error; st = 'fail'; }
+                        else {
+                            val = `+${hoursText(it.gainedHours || 0)}${typeof it.remainHours === 'number' ? ` · 现剩余 ${it.remainHours}h` : ''}`;
+                            st = (it.gainedHours || 0) > 0 ? 'ok' : 'info';
+                            if (!it.gainedHours) val = `本轮未新增${it.reason ? `（${it.reason}）` : ''}`;
+                        }
+                        return `<div class="music-acc-task-detail-row"><span class="k">${this.escapeHtml(it.label)}</span><span class="v ${st}">${this.escapeHtml(val)}</span></div>`;
+                    }).join('');
+                    box.innerHTML = `<div><b>最近一次领取</b>（${timeText} · ${modeLabel}）：${this.escapeHtml(brief)} <span class="music-acc-task-more">${expanded ? '收起 ▴' : '逐号明细 ▾'}</span></div>`
+                        + (expanded ? `<div style="margin-top:6px;">${detailRows}</div>` : '');
+                }
+            }
+        }
     }
 
     /** 读取酷狗概念版会员状态并填进卡片（多账号逐个填，失败只影响那一行） */
@@ -6691,6 +6935,7 @@ class App {
             const d = res?.data || {};
             fillSettings(d);
             this.renderKugouLiteClaimGains(d.claimReport, d.accounts);
+            this.renderKugouLiteTaskLines(d);
 
             // 后台还在跑「全部领取」：刷新页面/切回来也能接着看结果，不用重新点
             if (d.claimAll && d.claimAll.running && !this._kgliteClaimPolling) {
@@ -6733,6 +6978,158 @@ class App {
                 el.className = 'music-acc-acct-vip is-bad';
                 el.textContent = `读取失败：${e.message}`;
             });
+        }
+    }
+
+    // ============================================================
+    // 网易云「每日福利任务」独立设置区（与自动听歌刷等级解耦）
+    // ============================================================
+
+    fillNeteaseBenefitsForm() {
+        const c = this._wyBenefits || {};
+        const onEl = document.getElementById('wy-benefits-enabled');
+        if (!onEl) return;
+        onEl.checked = c.enabled !== false;
+        const hourEl = document.getElementById('wy-benefits-start-hour');
+        if (hourEl) hourEl.value = String(typeof c.startHour === 'number' ? c.startHour : 8);
+        const ybEl = document.getElementById('wy-yunbei-listen');
+        if (ybEl) ybEl.checked = c.yunbeiListenEnabled !== false;
+        const heartEl = document.getElementById('wy-vip-heart');
+        if (heartEl) heartEl.checked = c.vipHeartEnabled !== false;
+        const sumEl = document.getElementById('wy-benefits-summary');
+        if (sumEl) sumEl.textContent = onEl.checked ? `${hourEl ? hourEl.value.padStart(2, '0') : '08'}:00 自动跑` : '自动已关闭';
+        this.applyBenefitsOverrideState();
+    }
+
+    applyBenefitsOverrideState() {
+        const onEl = document.getElementById('wy-benefits-enabled');
+        const enabled = onEl ? onEl.checked : true;
+        document.querySelectorAll('#wy-account-overrides [data-field="benefitsEnabled"]').forEach(cb => {
+            cb.disabled = !enabled;
+            if (cb.parentElement) {
+                cb.parentElement.style.opacity = enabled ? '' : '0.45';
+                cb.parentElement.title = enabled
+                    ? '控制该账号是否参与「每日福利任务」'
+                    : '上方「开启每日福利」总开关已关闭，此勾选暂不生效';
+            }
+        });
+    }
+
+    async loadNeteaseBenefitsConfig() {
+        if (!document.getElementById('wy-benefits-enabled')) return;
+        try {
+            const res = await this.request('/api/music/accounts');
+            const data = (res && res.data) || {};
+            this._wyBenefits = data.neteaseBenefits || this._wyBenefits || {};
+            this._wyBenefitsManual = data.neteaseBenefitsState || {};
+            this.fillNeteaseBenefitsForm();
+            this.renderNeteaseAccountGains(data);
+            if (this._wyBenefitsManual.running) void this.pollNeteaseBenefitsState();
+        } catch (e) { /* 不影响其它卡片 */ }
+    }
+
+    onNeteaseBenefitsToggle() {
+        const onEl = document.getElementById('wy-benefits-enabled');
+        const sumEl = document.getElementById('wy-benefits-summary');
+        if (sumEl && onEl) {
+            const h = (document.getElementById('wy-benefits-start-hour') || {}).value || '08';
+            sumEl.textContent = onEl.checked ? `${String(h).padStart(2, '0')}:00 自动跑` : '自动已关闭';
+        }
+        this.applyBenefitsOverrideState();
+        if (this._lastAccountData) this.renderNeteaseAccountGains({ ...this._lastAccountData, neteaseBenefitsState: this._wyBenefitsManual });
+    }
+
+    async saveNeteaseBenefits(btn) {
+        if (btn && btn.disabled) return;
+        const old = btn ? btn.textContent : '';
+        if (btn) { btn.disabled = true; btn.textContent = '保存中…'; }
+        const hourEl = document.getElementById('wy-benefits-start-hour');
+        try {
+            const patch = {
+                neteaseBenefitsEnabled: !!(document.getElementById('wy-benefits-enabled') || {}).checked,
+                neteaseBenefitsStartHour: hourEl ? Number(hourEl.value) : undefined,
+                neteaseYunbeiListenEnabled: !!(document.getElementById('wy-yunbei-listen') || {}).checked,
+                neteaseVipHeartEnabled: !!(document.getElementById('wy-vip-heart') || {}).checked,
+            };
+            // 单账号「参与福利」勾选与自动听歌共用 accountOverrides，保存时一并带上，避免互相覆盖丢失
+            const overrides = { ...((this._wyListening && this._wyListening.accountOverrides) || {}) };
+            document.querySelectorAll('#wy-account-overrides .music-acc-override-row').forEach(row => {
+                const id = row.getAttribute('data-acc-id');
+                if (!id) return;
+                const benEl = row.querySelector('[data-field="benefitsEnabled"]');
+                if (benEl && !benEl.checked) overrides[id] = { ...(overrides[id] || {}), benefitsEnabled: false };
+                else if (overrides[id] && overrides[id].benefitsEnabled === false) {
+                    const next = { ...overrides[id] };
+                    delete next.benefitsEnabled;
+                    if (Object.keys(next).length) overrides[id] = next; else delete overrides[id];
+                }
+            });
+            patch.neteaseAccountOverrides = overrides;
+            await this.request('/api/music/accounts/config', { method: 'POST', body: JSON.stringify(patch) });
+            this._wyBenefits = {
+                ...(this._wyBenefits || {}),
+                enabled: patch.neteaseBenefitsEnabled,
+                startHour: patch.neteaseBenefitsStartHour,
+                yunbeiListenEnabled: patch.neteaseYunbeiListenEnabled,
+                vipHeartEnabled: patch.neteaseVipHeartEnabled,
+            };
+            this._wyListening = { ...(this._wyListening || {}), accountOverrides: overrides };
+            this.fillNeteaseBenefitsForm();
+            if (this._lastAccountData) this.renderNeteaseAccountGains({ ...this._lastAccountData, neteaseBenefitsState: this._wyBenefitsManual });
+            showSuccess('每日福利设置已保存，定时任务已按新设置排程');
+        } catch (e) {
+            showError(`保存失败：${e.message}`);
+        } finally {
+            if (btn) { btn.disabled = false; btn.textContent = old || '保存福利设置'; }
+        }
+    }
+
+    async runNeteaseBenefitsNow(btn) {
+        if (btn && btn.disabled) return;
+        const stateEl = document.getElementById('wy-benefits-state');
+        const old = btn ? btn.textContent : '';
+        if (btn) { btn.disabled = true; btn.textContent = '已启动…'; }
+        try {
+            const res = await this.request('/api/music/accounts/netease/benefits/run', { method: 'POST' });
+            this._wyBenefitsManual = { running: true, startedAt: Date.now(), current: '后台执行中…' };
+            if (stateEl) stateEl.textContent = res?.data?.message || '已在后台执行…';
+            if (this._lastAccountData) this.renderNeteaseAccountGains({ ...this._lastAccountData, neteaseBenefitsState: this._wyBenefitsManual });
+            showInfo('福利任务已在后台开始（账号之间错峰执行），进度会直接显示在账号行下方');
+            void this.pollNeteaseBenefitsState();
+        } catch (e) {
+            if (stateEl) stateEl.textContent = `启动失败：${e.message}`;
+            showError(`启动失败：${e.message}`);
+        } finally {
+            if (btn) { btn.disabled = false; btn.textContent = old || '立即跑一次福利'; }
+        }
+    }
+
+    async pollNeteaseBenefitsState() {
+        if (this._wyBenefitsPolling) return;
+        this._wyBenefitsPolling = true;
+        const t0 = Date.now();
+        const stateEl = document.getElementById('wy-benefits-state');
+        try {
+            for (;;) {
+                await new Promise(r => setTimeout(r, 5000));
+                let st = null;
+                try {
+                    const res = await this.request('/api/music/accounts/netease/benefits/state');
+                    st = res?.data || {};
+                } catch (e) { continue; }
+                this._wyBenefitsManual = st;
+                if (stateEl) stateEl.textContent = st.running ? `正在执行：${st.current || '处理中'}（每首云贝听歌需等满 30 秒，账号间有错峰间隔）` : '本轮福利任务已结束，明细已更新到各账号下方。';
+                if (this._lastAccountData) this.renderNeteaseAccountGains({ ...this._lastAccountData, neteaseBenefitsState: st });
+                if (!st.running || Date.now() - t0 > 60 * 60 * 1000) {
+                    if (!st.running) {
+                        await this.refreshMusicAccounts();
+                        showSuccess(st.halted ? `本轮未执行：${st.halted}` : `每日福利已跑完${st.lastSummary ? `：${st.lastSummary}` : ''}`);
+                    }
+                    return;
+                }
+            }
+        } finally {
+            this._wyBenefitsPolling = false;
         }
     }
 
@@ -6860,8 +7257,11 @@ class App {
             const res = await this.request('/api/music/accounts');
             const cfg = (res && res.data && res.data.neteaseListening) || {};
             this._wyListening = cfg;
-            // 同一份响应里带账本报告，顺手填账号行悬停气泡（听歌+签到合并）
+            // 同一份响应里带账本报告与福利配置：刷新行内常驻状态行 + 福利开关回填
+            if (res && res.data && res.data.neteaseBenefits) this._wyBenefits = res.data.neteaseBenefits;
+            this.fillNeteaseBenefitsForm();
             this.renderNeteaseAccountGains(res && res.data);
+            this.applyBenefitsOverrideState();
             // 听歌上报的配置也顺带回填一次（面板里改完 / 别处改过，重渲染后不会停在旧值）
             const pr = (res && res.data && res.data.playbackReport) || null;
             if (pr) {
@@ -6902,6 +7302,8 @@ class App {
                     if (targetEl) targetEl.value = typeof o.dailyTarget === 'number' ? String(o.dailyTarget) : '';
                 });
             }
+            this.applyBenefitsOverrideState();
+            if (this._lastAccountData) this.renderNeteaseAccountGains({ ...this._lastAccountData, neteaseBenefitsState: this._wyBenefitsManual });
             const summaryEl = document.getElementById('wy-listening-summary');
             if (summaryEl) {
                 summaryEl.textContent = this._wyListeningSummaryText(cfg);
@@ -6967,6 +7369,8 @@ class App {
             });
             const cfg = (res && res.data && res.data.neteaseListening) || {};
             this._wyListening = cfg;
+            this.applyBenefitsOverrideState();
+            if (this._lastAccountData) this.renderNeteaseAccountGains({ ...this._lastAccountData, neteaseBenefitsState: this._wyBenefitsManual });
             const summaryEl = document.getElementById('wy-listening-summary');
             if (summaryEl) {
                 summaryEl.textContent = this._wyListeningSummaryText(cfg);
@@ -7033,18 +7437,15 @@ class App {
                 void this.pollKugouLiteClaimAll(since);
                 return;
             }
-            // 单账号领取：结果直接随响应返回，不用轮询
+            // 单账号领取：结果已自动落盘到 lastRound，卡片下方常驻展示明细；toast 只给一句话结论
             const detail = (d.steps || [])
                 .map(s => `${s.name}：${s.ok ? '成功' : '未成功'}（${s.message}）`)
                 .join('；');
             if (d.ok) {
-                // balanceDelayed：平台余额接口有缓存，刚领完查到的剩余比真实值少几小时，
-                // 这里如实说明，免得用户以为「领了但时长没加」（见手册 P-0986）
-                const lag = d.balanceDelayed ? '（平台余额有延迟，稍后刷新即追平）' : '';
-                showSuccess(`领取成功，本次 +${d.gainedHours} 小时${typeof d.remainHours === 'number' ? `，剩余 ${d.remainHours} 小时` : ''}${lag}`);
-                if (detail) showInfo(detail);
+                const lag = d.balanceDelayed ? '（平台余额有延迟，稍后自动追平）' : '';
+                showSuccess(`领取完成，本次 +${d.gainedHours} 小时${typeof d.remainHours === 'number' ? `，剩余 ${d.remainHours} 小时` : ''}${lag}（明细见下方卡片）`);
             } else {
-                showInfo(`${d.error || '本次没有领到 VIP'}${detail ? `（${detail}）` : ''}`);
+                showInfo(`${d.error || '本次没有领到 VIP'}${detail ? '（各步明细见下方卡片）' : ''}`);
             }
             // 刷新列表会顺带重新拉一次会员状态，不再单独调 loadKugouLiteVip
             await this.refreshMusicAccounts();
@@ -7072,7 +7473,9 @@ class App {
                 let st = null;
                 try {
                     const res = await this.request('/api/music/accounts/kglite/vip');
-                    st = (res?.data || {}).claimAll || null;
+                    const d = res?.data || {};
+                    st = d.claimAll || null;
+                    if (st) this.renderKugouLiteTaskLines({ ...(this._kgliteLastVip || {}), ...d });
                 } catch (e) { /* 网络抖动就继续等，别打断后台那一轮 */ }
                 if (st && !st.running && (st.finishedAt || 0) >= since) {
                     this._reportKugouLiteClaimAll(st.lastRound);
@@ -7098,11 +7501,11 @@ class App {
         const failed = rows.filter(r => !r.skipped && r.error);
         const skipped = rows.filter(r => r.skipped);
         if (failed.length) {
-            showError(`已领 ${gained} 小时；${failed[0].label} 未成功：${failed[0].error || '未知原因'}`);
+            showError(`本轮合计 +${gained} 小时；${failed.length} 个号未成功、${skipped.length} 个跳过（逐号原因已列在卡片下方，点开「最近一次领取」查看）`);
             return;
         }
-        const skipText = skipped.length ? `（${skipped.length} 个跳过）` : '';
-        showSuccess(`全部账号处理完毕，合计 +${gained} 小时${skipText}`);
+        const skipText = skipped.length ? `，${skipped.length} 个跳过` : '';
+        showSuccess(`全部账号处理完毕，合计 +${gained} 小时${skipText}（明细已留在卡片下方）`);
     }
 
     /** 把某个号设为主账号（取链只走主账号） */

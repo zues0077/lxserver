@@ -14836,10 +14836,12 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             sodaEntitlement: extraSources.sodaEntitlementVerdict(),
             // 网易云自动听歌刷等级（默认关，显式开启）：前端设置区回填用
             neteaseListening: musicAccount.getNeteaseListeningConfig(),
+            neteaseBenefits: musicAccount.getNeteaseBenefitsConfig(),
             // 网易云账号悬停提示：听歌刷等级 / 每日签到的账本视图（只读，供账号行气泡用）。
             // 数据来自各自账本文件，不发任何外部请求；无记录时对应字段为 null。
             neteaseListeningReport: musicAccount.getNeteaseListeningReport(),
             neteaseBenefitsReport: musicAccount.getNeteaseBenefitsReport(),
+            neteaseBenefitsState: musicAccount.getNeteaseBenefitsManualState(),
             // 播放层听歌时长上报（一期 wy）：面板回填 + 当天计数
             playbackReport: musicAccount.getPlaybackReportConfig(),
             playbackReportSummary: musicAccount.getPlaybackReportSummary(),
@@ -15218,6 +15220,12 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               global.lx.config['musicAccount.netease.gapMaxSeconds'] = Math.min(3600, Math.max(5, Math.floor(patch.neteaseBenefitsGapMax)))
               neteaseBenefitsDirty = true
             }
+            if (typeof patch.neteaseYunbeiListenEnabled === 'boolean') {
+              global.lx.config['musicAccount.netease.yunbeiListenEnabled'] = patch.neteaseYunbeiListenEnabled
+            }
+            if (typeof patch.neteaseVipHeartEnabled === 'boolean') {
+              global.lx.config['musicAccount.netease.vipHeartEnabled'] = patch.neteaseVipHeartEnabled
+            }
             {
               const nLo = Number(global.lx.config['musicAccount.netease.gapMinSeconds'])
               const nHi = Number(global.lx.config['musicAccount.netease.gapMaxSeconds'])
@@ -15290,6 +15298,8 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               neteaseBenefitsStartHour: neteaseBenefitsCfg.startHour,
               neteaseBenefitsGapMin: neteaseBenefitsCfg.gapMinSeconds,
               neteaseBenefitsGapMax: neteaseBenefitsCfg.gapMaxSeconds,
+              neteaseYunbeiListenEnabled: neteaseBenefitsCfg.yunbeiListenEnabled,
+              neteaseVipHeartEnabled: neteaseBenefitsCfg.vipHeartEnabled,
               neteaseListening: neteaseListeningCfg,
               playbackReportEnabled: global.lx.config['musicAccount.playbackReport.enabled'] !== false,
               playbackReportMinSeconds: musicAccount.getPlaybackReportConfig().minSeconds,
@@ -15539,6 +15549,36 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           res.writeHead(500, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ success: false, error: e?.message || String(e) }))
         })
+        return
+      }
+
+      // 网易云每日福利任务：手动后台跑一轮 + 查询进度（避免请求被反代掐断）
+      if (pathname === '/api/music/accounts/netease/benefits/run' && req.method === 'POST') {
+        const auth = req.headers['x-frontend-auth']
+        if (auth !== global.lx.config['admin.password']) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        try {
+          const r = musicAccount.startNeteaseBenefitsManual()
+          res.writeHead(r.started ? 202 : 409, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: true, data: r }))
+        } catch (e: any) {
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, error: e?.message || String(e) }))
+        }
+        return
+      }
+      if (pathname === '/api/music/accounts/netease/benefits/state' && req.method === 'GET') {
+        const auth = req.headers['x-frontend-auth']
+        if (auth !== global.lx.config['admin.password']) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ success: true, data: musicAccount.getNeteaseBenefitsManualState() }))
         return
       }
 
