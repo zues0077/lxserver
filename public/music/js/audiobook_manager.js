@@ -500,7 +500,7 @@
         const style = isReset ? (activeId ? CATALOG_RESET_ACTIVE : CATALOG_RESET_IDLE) : (activeId ? CATALOG_TAG_ACTIVE : CATALOG_TAG_IDLE)
         const cls = isReset ? '' : (activeId ? '' : 't-bg-main t-text-main')
         return `<button type="button" onclick="window.AudiobookManager.selectCatalogNode('${esc(id)}')"
-            class="px-3 rounded-md text-[13px] whitespace-nowrap border t-border-main transition-colors ${cls}"
+            class="flex-shrink-0 px-3 rounded-md text-[13px] whitespace-nowrap border t-border-main transition-colors ${cls}"
             style="height:30px;line-height:28px;max-width:100%;overflow:hidden;text-overflow:ellipsis;${style}"
             title="${esc(title || label)}">${esc(label)}</button>`
     }
@@ -585,8 +585,8 @@
             // 方案 A：B站与酷我/QQ/网易云共用「展开全部 ▾ / 收起 ▴」入口
             const right = isMg
                 ? `<button type="button" onclick="window.AudiobookManager.selectCatalogNode('')" class="px-2.5 py-1 rounded-md text-xs border t-border-main t-text-main">重置为推荐</button>`
-                : `<button type="button" onclick="window.AudiobookManager.toggleCatalogExpanded()" class="px-2.5 py-1 rounded-md text-xs border t-border-main t-text-main">${state.catalogExpanded ? '收起 ▴' : '展开全部 ▾'}</button>`
-            hBox.innerHTML = `<div class="flex items-center gap-3 flex-wrap">${left}</div>${right}`
+                : `<button type="button" onclick="window.AudiobookManager.toggleCatalogExpanded()" class="flex-shrink-0 whitespace-nowrap px-2.5 py-1 rounded-md text-xs border t-border-main t-text-main">${state.catalogExpanded ? '收起 ▴' : '展开全部 ▾'}</button>`
+            hBox.innerHTML = `<div class="flex items-center gap-3 flex-wrap min-w-0">${left}</div>${right}`
         }
 
         if (isWy) nodes = nodes.filter((n) => !n.branch || n.branch === state.wyBranch)
@@ -594,7 +594,7 @@
 
         // 咪咕：榜单短名胶囊条（悬停看全称），无一级组行
         if (isMg) {
-            nBox.innerHTML = `<div class="flex flex-wrap items-center gap-2 pt-1">
+            nBox.innerHTML = `<div class="flex items-center gap-2 overflow-x-auto hide-scrollbar pt-1">
                 ${catalogTagHtml('', '热门推荐', activeId === '', '', true)}
                 ${nodes.map((n) => catalogTagHtml(n.id, shortCatalogRankName(n.name), activeId === n.id, n.name, false)).join('')}
             </div>
@@ -607,13 +607,13 @@
         // 方案 A：B站 / 网易云 / 酷我 / QQ音乐统一走「组名胶囊行 + 左侧组名 & 右侧按钮矩阵」
         const namedGroups = groupObjs.filter((g) => g.name)
         const showAllLabel = isBili ? '展开全部' : '全部'
-        let html = `<div class="flex flex-wrap items-center gap-2 py-1.5">
+        let html = `<div class="flex items-center gap-2 overflow-x-auto hide-scrollbar py-1.5">
             <button type="button" onclick="window.AudiobookManager.selectCatalogGroup('')"
-                class="px-3.5 py-1 rounded-full text-[13px] border transition-colors ${state.catalogGroup === '' && state.catalogExpanded ? 'bg-emerald-500 text-white border-emerald-500 font-medium' : 't-bg-main t-text-main t-border-main'}" style="${state.catalogGroup === '' && state.catalogExpanded ? CATALOG_TAG_ACTIVE : ''}">${showAllLabel}</button>
+                class="flex-shrink-0 whitespace-nowrap px-3.5 py-1 rounded-full text-[13px] border transition-colors ${state.catalogGroup === '' && state.catalogExpanded ? 'bg-emerald-500 text-white border-emerald-500 font-medium' : 't-bg-main t-text-main t-border-main'}" style="${state.catalogGroup === '' && state.catalogExpanded ? CATALOG_TAG_ACTIVE : ''}">${showAllLabel}</button>
             ${namedGroups.map((g) => {
                 const on = state.catalogGroup === g.name && !state.catalogExpanded
                 return `<button type="button" onclick="window.AudiobookManager.selectCatalogGroup('${esc(g.name)}')"
-                    class="px-3.5 py-1 rounded-full text-[13px] border transition-colors t-text-main ${on ? '' : 't-bg-main t-border-main'}" style="${on ? CATALOG_TAG_ACTIVE : 'border-color:rgba(107,114,128,0.25)'}">${esc(g.name)}</button>`
+                    class="flex-shrink-0 whitespace-nowrap px-3.5 py-1 rounded-full text-[13px] border transition-colors t-text-main ${on ? '' : 't-bg-main t-border-main'}" style="${on ? CATALOG_TAG_ACTIVE : 'border-color:rgba(107,114,128,0.25)'}">${esc(g.name)}</button>`
             }).join('')}
         </div>`
 
@@ -627,12 +627,12 @@
             html += `<div class="pt-2 border-t t-border-main" style="display:flex;flex-direction:column;gap:10px">
                 <div class="flex items-center gap-3 flex-wrap">
                     ${catalogTagHtml('', '全部分类', activeId === '', '重置为平台推荐书墙', true)}
-                    ${state.catalogNode ? `<span class="text-xs t-text-muted">当前已选：<b class="text-emerald-500">${esc(state.catalogNode.name)}</b></span>` : ''}
+                    ${state.catalogNode ? `<span class="text-xs t-text-muted truncate min-w-0">当前已选：<b class="text-emerald-500">${esc(state.catalogNode.name)}</b></span>` : ''}
                 </div>`
             for (const g of visibleGroups) {
                 html += `<div class="grid items-start gap-3" style="grid-template-columns:84px minmax(0,1fr)">
-                    <div class="text-xs font-semibold t-text-muted truncate" style="line-height:30px" title="${esc(g.name)}">${esc(g.name)}</div>
-                    <div class="flex flex-wrap gap-2">${g.items.map((n) => catalogTagHtml(n.id, n.name, activeId === n.id, `${g.name} · ${n.name}`, false)).join('')}</div>
+                    <div class="text-xs font-semibold t-text-muted truncate min-w-0" style="line-height:30px" title="${esc(g.name)}">${esc(g.name)}</div>
+                    <div class="flex flex-wrap gap-2 min-w-0">${g.items.map((n) => catalogTagHtml(n.id, n.name, activeId === n.id, `${g.name} · ${n.name}`, false)).join('')}</div>
                 </div>`
             }
             html += `</div>`

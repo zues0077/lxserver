@@ -91,8 +91,8 @@ export interface AudiobookDetail {
 
 export const AUDIOBOOK_SOURCES: AudiobookSource[] = ['kw', 'bili', 'wy', 'mg', 'qq', 'tingreader', 'gateway']
 
-/** 上游（尤其酷我）会把 & / 空格 等编成字面转义串，展示前统一还原 */
-function cleanText(raw: any): string {
+/** 上游（尤其酷我）会把 & / 空格 等编成字面转义串或 HTML 实体，展示前统一还原、折叠换行、trim 并限长 */
+export function cleanText(raw: any, maxLen = 200): string {
   let s = String(raw ?? '')
   // 双反斜杠字面量 \\u0026 或单反斜杠 \u0026 都还原成 &
   s = s.replace(/\\{1,2}u0026/gi, '&')
@@ -107,7 +107,8 @@ function cleanText(raw: any): string {
     return map[code.toLowerCase()] ?? m
   })
   s = unescapeHtml(unescapeHtml(s))
-  return s
+  s = s.replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ').trim()
+  return s.length > maxLen ? s.slice(0, maxLen).trimEnd() : s
 }
 
 function normalizeDuration(raw: any): string {
@@ -131,7 +132,7 @@ function normalizeAudiobook(raw: any, source: AudiobookSource): Audiobook {
     // 漏了它 bili 的卡片恒显示 0 集（kw 走 size、网关走 chaptersCount、wy 走 total）。
     chaptersCount: Number(raw.chaptersCount ?? raw.size ?? raw.songCount ?? raw.total ?? 0) || 0,
     source,
-    description: raw.description ? String(raw.description) : undefined,
+    description: raw.description ? cleanText(raw.description, 500) : undefined,
   }
 }
 
@@ -173,7 +174,7 @@ async function detailKw(bookId: string, page: number): Promise<AudiobookDetail> 
     cover: String(data.picUrl || chapters[0]?.songInfo?.img || ''),
     chaptersCount: Number(data.total) || chapters.length,
     source: 'kw',
-    description: data.desc ? cleanText(data.desc) : undefined,
+    description: data.desc ? cleanText(data.desc, 500) : undefined,
   }
   return { book, chapters, total: Number(data.total) || chapters.length, allPage: 1 }
 }
@@ -292,7 +293,7 @@ function biliSearchResultToBook(m: any): Audiobook | null {
     totalDurationSec: sec || undefined,
     durationText: formatBiliTotalDuration(sec),
     source: 'bili',
-    description: m.description ? cleanText(m.description) : undefined,
+    description: m.description ? cleanText(m.description, 500) : undefined,
   }
 }
 
@@ -468,7 +469,7 @@ async function detailWy(bookId: string, page: number, cookie = ''): Promise<Audi
     cover: String(data.picUrl || ''),
     chaptersCount: Number(data.total) || chapters.length,
     source: 'wy',
-    description: data.radio?.desc ? cleanText(data.radio.desc) : undefined,
+    description: data.radio?.desc ? cleanText(data.radio.desc, 500) : undefined,
   }
   // getPrograms 的 radio 在匿名/无 cookie 时可能为空，书名/作者/封面全丢；
   // 按 bookId 反查「搜索缓存 / 分类书单缓存」或 searchRadio 回填（短缓存 + inflight 去重）
@@ -605,7 +606,7 @@ async function detailTing(bookAndNas: string, page: number, ctx: TingContext): P
       : '',
     chaptersCount: chaptersData.total || chapters.length,
     source: 'tingreader',
-    description: bookInfo?.description ? String(bookInfo.description) : undefined,
+    description: bookInfo?.description ? cleanText(bookInfo.description, 500) : undefined,
   }
   return { book, chapters, total: chaptersData.total || chapters.length, allPage: chaptersData.allPage }
 }
@@ -1084,7 +1085,7 @@ function normalizeTingBook(b: ting.TingBook, ctx: TingContext, nasName: string, 
     cover: b.cover,
     chaptersCount: b.chaptersCount,
     source: 'tingreader' as const,
-    description: withDescription ? b.description : undefined,
+    description: withDescription ? cleanText(b.description, 500) : undefined,
     sourceLabel: nasName || 'Ting Reader',
   }
 }

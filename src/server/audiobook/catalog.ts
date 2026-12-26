@@ -21,7 +21,7 @@
  *     听歌 weblog 上报另需 UA/os=osx + 13 字段设备指纹（见 neteaseListening.ts），不可混用。
  */
 import type { Audiobook } from './index'
-import { biliCatalog, biliShelf } from './index'
+import { biliCatalog, biliShelf, cleanText } from './index'
 import * as audiobookStats from './stats'
 import * as abThrottle from './throttle'
 // musicAccount 在 server 运行时由全局注入，动态 require 避免 ESM 初始化顺序问题
@@ -620,10 +620,7 @@ export async function wyShelf(nodeId: string): Promise<CatalogShelf[]> {
   const secQueryId = firstQueryType === 'category' ? '&secQueryId=000&secQueryType=tag' : '&secQueryId=&secQueryType='
   const url = `${WY_API}/api/dj/radio/category/indep/radio/list?limit=20&sortType=rcmd&firstQueryId=${encodeURIComponent(firstQueryId)}&firstQueryType=${encodeURIComponent(firstQueryType)}${secQueryId}&fromRN=1`
   const data = await getJson(url, { headers })
-  const cleanEntity = (s: string): string => String(s ?? '')
-    .replace(/\\{1,2}u0026/gi, '&')
-    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&')
-    .replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ').trim()
+  const cleanEntity = (s: string): string => cleanText(s, 80)
   const books: Audiobook[] = uniqBooks((data?.data?.radioList || [])
     .map((it: any): Audiobook => ({
       id: String(it.id || ''),
@@ -650,6 +647,36 @@ function setBoundedCache(map: Map<string, { at: number; shelves: CatalogShelf[] 
     if (map.size >= limit) map.delete(map.keys().next().value!)
   }
   map.set(key, value)
+}
+
+/** 出口统一清洗：分类树 / 书单所有展示文本折叠换行、解实体、trim 并限长，前端不做实体解码 */
+function sanitizeCatalogNodes(nodes: CatalogNode[]): CatalogNode[] {
+  return nodes.map((n) => ({
+    ...n,
+    name: cleanText(n.name, 60),
+    group: n.group ? cleanText(n.group, 60) : undefined,
+    children: n.children ? sanitizeCatalogNodes(n.children) : undefined,
+  }))
+}
+
+function sanitizeCatalogPlatforms(platforms: CatalogPlatform[]): CatalogPlatform[] {
+  return platforms.map((p) => ({
+    ...p,
+    name: cleanText(p.name, 60),
+    nodes: sanitizeCatalogNodes(p.nodes || []),
+  }))
+}
+
+function sanitizeShelves(shelves: CatalogShelf[]): CatalogShelf[] {
+  return shelves.map((s) => ({
+    title: cleanText(s.title, 120),
+    books: (s.books || []).map((b) => ({
+      ...b,
+      title: cleanText(b.title),
+      author: cleanText(b.author, 80),
+      description: b.description ? cleanText(b.description, 500) : undefined,
+    })),
+  }))
 }
 
 export async function getAudiobookCatalog(): Promise<CatalogPlatform[]> {
@@ -682,13 +709,14 @@ export async function getAudiobookCatalog(): Promise<CatalogPlatform[]> {
         ]
         platforms.push({ source: 'wy', name: '网易云', nodes: wyNodes })
       }
+      const clean = sanitizeCatalogPlatforms(platforms)
       if (kw.length || mg.length || wy.length || wyPod.length || bili.length) {
         abThrottle.clearFailure('catalog', 'all')
-        catalogCache = { at: Date.now(), data: platforms }
+        catalogCache = { at: Date.now(), data: clean }
       } else {
         abThrottle.recordFailure('catalog', 'all', '', '所有平台分类树为空')
       }
-      return platforms
+      return clean
     })
   } catch (e) {
     abThrottle.recordFailure('catalog', 'all', '', String((e as any)?.message || e))
@@ -719,6 +747,7 @@ export async function getAudiobookShelf(source: string, nodeId: string): Promise
   await abThrottle.throttle(source)
   const task = (async () => {
     let shelves: CatalogShelf[]
+    let clean: CatalogShelf[] = []
     try {
       if (source === 'kw') shelves = await kwShelf(nodeId.replace(/^kw:/, ''))
       else if (source === 'bili') shelves = await biliShelf(nodeId)
@@ -728,13 +757,15 @@ export async function getAudiobookShelf(source: string, nodeId: string): Promise
       else throw new Error(`不支持的分类来源: ${source}`)
       if (shelves.some((x) => x.books && x.books.length)) {
         abThrottle.clearFailure('shelf', source, nodeId)
-        setBoundedCache(shelfCache, key, { at: Date.now(), shelves })
+        clean = sanitizeShelves(shelves)
+        setBoundedCache(shelfCache, key, { at: Date.now(), shelves: clean })
       } else {
         // 「分类下暂时没有书」是正常业务结果，不是上游故障：不记负缓存，避免点一次空分类被封 45s
         // 只返回空书架给前端展示「该分类暂无书籍」；有短 TTL 缓存需求时也仅存空数组防穿透
         abThrottle.clearFailure('shelf', source, nodeId)
+        clean = sanitizeShelves(shelves)
       }
-      return shelves
+      return clean
     } catch (e) {
       abThrottle.recordFailure('shelf', source, nodeId, String((e as any)?.message || e))
       throw e
