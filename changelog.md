@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.5.81
+
+- **有声书分类矩阵与多源原生分类完善**：分类树正交化（酷我/咪咕/QQ/网易云/B站分组矩阵 + 按 ID 去重，修复空分类负缓存封禁与薄分类假空）；网易云「听书/播客」双树（修正 firstQueryType 枚举与 secQueryId=000 参数）；B站有声书采用 5 组 27 节点方案 A（去单田芳/德云社名家绑死，补玄幻空格分词、小品/鬼故事判据，未知页数显示总时长而非假「1集」，多 P 真实页数异步回填，支持 `?source=bili` 分类推荐）。全量 369 个叶子分类实机遍历 368 个非空（唯一 1 本为上游真实数据）。
+- **咪咕有声书取链修复**：旧 `download-url/by-songid` 上游废弃统一返 870001 导致取链全败，改用官方试听策略接口 `/MIGUM3.0/strategy/pc/listen/v1.0`（channel=014X031）。实机取链 + Range 206 音频流验证通过。
+- **B站音乐与取链修复**：搜索固定 `page_size=20` 避免 B 站降级分页错乱，返回真实秒数与多 P 真实页数探测（新增 `POST /api/music/bili/multipart-counts`）；多元榜无官方 MV 时回落 `arc_list` 高播放稿件直链；AV 直搜改用 `view?aid` 解析真实 BV；投稿 WBI 签名与风控补签。
+- **网易云任务修复**：自动听歌改后台异步 + 分批断点续跑（新增 `/listening/run` 与 `/listening/state`）；VIP 成长任务先探测资格、仅对真实 `vip_growth_page_view` 提交 handle、停用无效的 external 假上报；任务顺序改为红心会员单曲先行、VIP 成长汇总回读置后，摘要不再误报「红心 0/3」。
+- **安全与稳定性加固**：有声书离线缓存接口必须登录（禁止匿名回退 `_open`）；网关音频/封面 SSRF 白名单与逐跳 302 校验、网关契约放行 legado URL 型 bookId（消除 `SEARCH_BAD_ID` 误报）；自定义源 `@name` undefined 预检拦截、toggle 失败回滚与 autoDisabled 透出，toggle 源不存在/异常统一返回 JSON（避免前端只显示 HTTP 500）；配置保存前置路径校验与失败内存回滚；非法分类 source 直接 400、普通 BV 当合集按 400 参数错误处理（不再计 500 上游故障）；C6 合集 24h 磁盘缓存、离线缓存配额护栏、播放器 `/music` 301 与导航 `event.preventDefault()` 404 修复。
+
 ## v1.5.80
 
 - **主线合并有声书增强（feature/audiobook → main）**：把历时多个版本积累在 feature 分支的有声书/音源增强一次性并入主线发版，含以下已在此前 changelog 描述过的能力：zues-ting 网关多插件源（博看/番茄/荔枝/懒人/蜻蜓/喜马拉雅）、封面 HEIC→JPEG 代理缓存、断点续播与 24 小时详情磁盘缓存、推荐/合集缓存放宽与 gzip、Ting Reader 多 NAS 书库、B站评书合集取链（567/412 分档 + backupUrl 镜像 + 限流重取）、全平台歌单搜索与网易云电台、汽水漫游等。
