@@ -1,7 +1,7 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import { extractMetadata, loadUserApi, getApiStatus, getSourceContract, reloadSingleSource, unloadSource, applyOrderToLoadedApis } from './userApi'
-import { probeNewSource, clearProbeRemoval, removeProbeStatus } from './sourceProbe'
+import { probeNewSource, clearProbeRemoval, removeProbeStatus, getProbeStatusForOwner } from './sourceProbe'
 import type { IncomingMessage, ServerResponse } from 'http'
 import needle from 'needle'
 import { getProxyAgent } from '../modules/utils/proxy.js'
@@ -221,6 +221,15 @@ export async function handleUpload(req: IncomingMessage, res: ServerResponse) {
             fs.mkdirSync(sourcesDir, { recursive: true })
         }
 
+        // 预检窄门禁（在 getScriptInfo 试运行沙箱之前拦截，避免脏名脚本先跑一遍沙箱）
+        const preMeta = extractMetadata(content)
+        const preName = String(preMeta.name || '').trim()
+        if (preName === 'undefined' || preName.startsWith('undefined（') || preName.startsWith('undefined(')) {
+            res.writeHead(400, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ success: false, code: 'INVALID_SOURCE_NAME', error: '脚本 @name 不合法（undefined），请先修正脚本名称再上传' }))
+            return
+        }
+
         // 获取脚本信息
         const { metadata, supportedSources, requireUnsafe } = await getScriptInfo(content, allowUnsafeVM)
 
@@ -232,6 +241,14 @@ export async function handleUpload(req: IncomingMessage, res: ServerResponse) {
                 res.end(JSON.stringify({ success: false, error: '允许以 VM 模式运行脚本需要验证管理员身份。' }))
                 return
             }
+        }
+
+        // 窄门禁：只拦脏名「undefined / undefined（副本N）」，不拦无 @name 的正常脚本（后者走 filename 兜底）
+        const rawMetaName = String(metadata.name || '').trim()
+        if (rawMetaName === 'undefined' || rawMetaName.startsWith('undefined（') || rawMetaName.startsWith('undefined(')) {
+            res.writeHead(400, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ success: false, code: 'INVALID_SOURCE_NAME', error: '脚本 @name 不合法（undefined），请先修正脚本名称再上传' }))
+            return
         }
 
         // 生成唯一ID（可读的文件名）
@@ -368,6 +385,15 @@ export async function handleImport(req: IncomingMessage, res: ServerResponse) {
 
         const content = await download(url)
 
+        // 预检窄门禁（在 getScriptInfo 试运行沙箱之前拦截）
+        const preImportMeta = extractMetadata(content)
+        const preImportName = String(preImportMeta.name || '').trim()
+        if (preImportName === 'undefined' || preImportName.startsWith('undefined（') || preImportName.startsWith('undefined(')) {
+            res.writeHead(400, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ success: false, code: 'INVALID_SOURCE_NAME', error: '脚本 @name 不合法（undefined），请先修正脚本名称再导入' }))
+            return
+        }
+
         // 获取脚本信息
         const { metadata, supportedSources, requireUnsafe } = await getScriptInfo(content, allowUnsafeVM)
 
@@ -395,6 +421,14 @@ export async function handleImport(req: IncomingMessage, res: ServerResponse) {
 
         const sourcesDir = getSourceDir(username)
         const metaPath = path.join(sourcesDir, 'sources.json')
+
+        // 窄门禁：与 handleUpload 同口径，只拦脏名 undefined，不误伤无 @name 的正常脚本
+        const rawImportMetaName = String(metadata.name || '').trim()
+        if (rawImportMetaName === 'undefined' || rawImportMetaName.startsWith('undefined（') || rawImportMetaName.startsWith('undefined(')) {
+            res.writeHead(400, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ success: false, code: 'INVALID_SOURCE_NAME', error: '脚本 @name 不合法（undefined），请先修正脚本名称再导入' }))
+            return
+        }
 
         // 创建目录
         if (!fs.existsSync(sourcesDir)) {
@@ -525,6 +559,8 @@ export async function handleList(req: IncomingMessage, res: ServerResponse, user
     allSources.push(...userSources)
 
     // 补充运行时状态及禁用平台配置
+    // 按 owner 缓存 probe-status（getProbeStatusForOwner 每次都会同步 readFileSync，避免 122 个源读 122 次盘）
+    const probeStatusCache = new Map<string, any>()
     const enrichedSources = allSources.map((source: any) => {
         // 合并运行时状态
         const status = getApiStatus(source.owner, source.id)
@@ -544,6 +580,22 @@ export async function handleList(req: IncomingMessage, res: ServerResponse, user
         // 读取对应音源的禁用平台列表
         const stateObj = userStates[source.id] || (userStates[decodeURIComponent(source.id)]) || (userStates[encodeURIComponent(source.id)]) || {}
         source.disabledSources = Array.isArray(stateObj.disabledSources) ? stateObj.disabledSources : []
+        // 透出「其中哪些是巡检自动关闭」：供 hunter 区分用户手动关平台与 sourceProbe 自动关平台。
+        // 只取当前 disabledSources 与 platforms[p].autoDisabled 的交集（用户手动改回后 states.json 与 probe 标记可能短暂不一致）。
+        source.autoDisabledSources = []
+        try {
+            const psOwner = source.owner || 'open'
+            if (!probeStatusCache.has(psOwner)) probeStatusCache.set(psOwner, getProbeStatusForOwner(psOwner))
+            const stAll = probeStatusCache.get(psOwner)
+            const psOne = stAll && stAll.sources ? stAll.sources[source.id] : null
+            if (psOne && psOne.removedAt === undefined && psOne.platforms) {
+                source.autoDisabledSources = source.disabledSources.filter((p: any) => {
+                    if (!p) return false
+                    const key = Object.keys(psOne.platforms).find(k => k.toLowerCase() === String(p).toLowerCase())
+                    return !!(key && psOne.platforms[key] && psOne.platforms[key].autoDisabled === true)
+                })
+            }
+        } catch (e) { /* 读探针账本失败时退回空数组，不影响列表 */ }
 
         // 自检护栏的可疑特征标记：静态扫描只说明「可疑」，不足以据此禁用，
         // 所以这里只把结论交给前端展示，处置权留给用户。
@@ -830,7 +882,7 @@ export async function handleToggle(req: IncomingMessage, res: ServerResponse) {
 
         // 仅重新解析被切换的音源，其他音源实例、定时器和请求均保持不变
         try {
-            await reloadSingleSource(targetOwner, targetId)
+            const reloadRes: any = await reloadSingleSource(targetOwner, targetId)
 
             // 如果是尝试启用，检查启用后的实时状态（仅切白名单不算启用，跳过）
             if (target.enabled && !vmOnly) {
@@ -842,16 +894,11 @@ export async function handleToggle(req: IncomingMessage, res: ServerResponse) {
                 ))
                 if (isRequireUnsafe) {
                     console.warn(`[自定义源] 开启目标 ${targetId} 时触发超时或依赖 REQUIRE_UNSAFE_VM，已回滚...`)
-                    // 回滚状态
-                    target.enabled = oldEnabled
+                    // 回滚状态：loadOneSourceInner 对 enabled=false 的源直接跳过并卸载，落盘 false 后 reload 即完成卸载与清状态
+                    target.enabled = false
                     target.allowUnsafeVM = oldAllowUnsafeVM
-                    // 保守复原停用原因标签：原本有标签就还原原标签（回到灌入后停用/判死的原状，
-                    // 语义自洽），原本无标签才落 load-failed（新值，让停用源复检能重新探测它）。
-                    // 绝不能无条件写 load-failed —— 那会把用户 manual 的意图覆盖掉，
-                    // 精确制造「用户主动停用被误判成加载失败」的风险。
-                    target.disableReason = oldDisableReason !== undefined ? oldDisableReason : 'load-failed'
+                    target.disableReason = (oldEnabled === false && oldDisableReason !== undefined) ? oldDisableReason : 'load-failed'
                     fs.writeFileSync(metaPath, JSON.stringify(sources, null, 2))
-                    unloadSource(targetOwner, targetId)
                     await reloadSingleSource(targetOwner, targetId)
 
                     // 如果系统已禁用 VM 模式，直接提示已禁用
@@ -863,6 +910,21 @@ export async function handleToggle(req: IncomingMessage, res: ServerResponse) {
 
                     res.writeHead(200, { 'Content-Type': 'application/json' })
                     res.end(JSON.stringify({ success: false, requireUnsafe: true, message: '该脚本需要原生 VM 模式运行，可能存在安全风险，是否继续？' }))
+                    return
+                }
+
+                // 通用失败回滚：reloadSingleSource 内部 catch 只把 apiStatus 置 failed（不抛异常、甚至回 success:true），
+                // 若不查 status.status !== 'success'，CONTRACT_ERROR 等加载失败源会落盘 enabled:true 假启用。
+                if ((reloadRes && reloadRes.success === false) || !status || status.status !== 'success') {
+                    const errMsg = (status && status.error) || (reloadRes && reloadRes.error) || '脚本加载失败'
+                    console.warn(`[自定义源] 开启目标 ${targetId} 加载失败（${errMsg}），已回滚为停用...`)
+                    target.enabled = false
+                    target.allowUnsafeVM = oldAllowUnsafeVM
+                    target.disableReason = (oldEnabled === false && oldDisableReason !== undefined) ? oldDisableReason : 'load-failed'
+                    fs.writeFileSync(metaPath, JSON.stringify(sources, null, 2))
+                    await reloadSingleSource(targetOwner, targetId)
+                    res.writeHead(200, { 'Content-Type': 'application/json' })
+                    res.end(JSON.stringify({ success: false, enabled: false, error: errMsg, message: '启用失败（已回滚）：' + errMsg }))
                     return
                 }
             }
@@ -893,12 +955,12 @@ export async function handleToggle(req: IncomingMessage, res: ServerResponse) {
             // 否则恢复后 target.enabled 已回到旧值，判断会错位。
             // 只恢复状态，不改异常语义：仍然 throw e，交给外层 500 分支把错误回给前端。
             const turningOn = !vmOnly && target.enabled === true
-            target.enabled = oldEnabled
+            target.enabled = turningOn ? false : oldEnabled
             target.allowUnsafeVM = oldAllowUnsafeVM
-            if (oldDisableReason !== undefined) {
+            if (turningOn) {
+                target.disableReason = (oldEnabled === false && oldDisableReason !== undefined) ? oldDisableReason : 'load-failed'
+            } else if (oldDisableReason !== undefined) {
                 target.disableReason = oldDisableReason
-            } else if (turningOn) {
-                target.disableReason = 'load-failed'
             } else {
                 // 操作前本就没有标签（例如原本启用、这次是想停用）：完整复原 = 连停用时写下的
                 // manual 一起去掉，否则回滚后凭空多出一个 manual，与操作前状态不符。
@@ -1016,7 +1078,7 @@ export async function handleReorder(req: IncomingMessage, res: ServerResponse) {
 export async function handleDelete(req: IncomingMessage, res: ServerResponse) {
     try {
         const body = await readBody(req)
-        const { id, sourceId, username, mode } = JSON.parse(body)
+        const { id, sourceId, username, mode, trashedBy } = JSON.parse(body)
         const targetId = id || sourceId
 
         // 查找逻辑同 Toggle
@@ -1092,7 +1154,7 @@ export async function handleDelete(req: IncomingMessage, res: ServerResponse) {
             moveScriptToTrash(targetOwner, targetId, {
                 by: 'manual',
                 entry: removedEntry,
-                reason: '用户手动删除',
+                reason: trashedBy === 'replace' ? '同名替换删除（新版覆盖）' : '用户手动删除',
             })
         }
 

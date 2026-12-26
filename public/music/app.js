@@ -17211,6 +17211,13 @@ async function toggleSource(sourceId, currentEnabled, allowUnsafeVM) {
             }
         }
 
+        // 后端业务拒绝（如启用失败已回滚）：必须显式报错并刷新列表，不能弹假成功「已启用」
+        if (!result.success) {
+            showError(result.message || result.error || '操作失败');
+            await renderCustomSources();
+            return;
+        }
+
         // 刷新列表
         await renderCustomSources();
         showSuccess(currentEnabled ? '已停用' : '已启用');
