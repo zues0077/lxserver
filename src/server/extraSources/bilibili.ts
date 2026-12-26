@@ -251,12 +251,32 @@ export async function searchTips(term: string): Promise<string[]> {
   }
 }
 
-/** 搜指定 BV 或 AV 号的单条详情（直搜入口用，绕过关键词排序） */
+/** AV 号查真实稿件详情（走 view?aid=，以 B站服务端返回的真实 bvid 为准，不依赖本地转换算法） */
+export async function searchByAid(aidRaw: string | number): Promise<any | null> {
+  const aid = String(aidRaw || '').replace(/\D/g, '')
+  if (!aid) return null
+  const account = store.getCookie('bili') || ''
+  const r = await request<any>(`${VIEW_API}?aid=${encodeURIComponent(aid)}`, {
+    headers: await headersWithCookie(account), timeout: 10000,
+  }).catch(() => null)
+  if (Number(r?.body?.code) !== 0 || !r?.body?.data?.bvid) return null
+  const realBvid = String(r.body.data.bvid || '')
+  return isBilibiliId(realBvid) ? searchByBvid(realBvid) : null
+}
+
+/** 搜指定 BV 号的单条详情（直搜入口用，绕过关键词排序） */
 export async function searchByBvid(bvidRaw: string): Promise<any | null> {
   const bvid = String(bvidRaw || '').trim()
   if (!isBilibiliId(bvid)) return null
-  const view = await fetchWbiViewOnce(bvid, await wbiMixinKey('').catch(() => '')).catch(() => null)
-  const v: any = view || {}
+  let v: any = await fetchWbiViewOnce(bvid, await wbiMixinKey('').catch(() => '')).catch(() => null)
+  if (!v?.title) {
+    const account = store.getCookie('bili') || ''
+    const r = await request<any>(`${VIEW_API}?bvid=${encodeURIComponent(bvid)}`, {
+      headers: await headersWithCookie(account), timeout: 10000,
+    }).catch(() => null)
+    if (Number(r?.body?.code) === 0 && r?.body?.data?.bvid) v = r.body.data
+  }
+  if (!v?.title) return null
   const owner = v.owner || {}
   const sec = Number(v.duration || v.pages?.[0]?.duration || 0)
   return {
@@ -672,19 +692,26 @@ function auidOf(raw: any): string {
   return s.replace(/^MA/i, '')
 }
 
-/** 音频条目 → LX songInfo（meta.audioId 保留给 getAudioUrl 取流用） */
+/** 音频条目 → LX songInfo（meta.audioId 保留给 getAudioUrl 取流用；creation_bvid 为空时回退 arc_list[0] 爆款二创视频） */
 function mapAudioSong(raw: any): any {
   const auidRaw = String(raw?.id ?? raw?.music_id ?? '')
   const auid = auidRaw.replace(/^MA/i, '')
   const maId = raw?.music_id ? String(raw.music_id) : `MA${auid}`
-  const cover = normalizeCover(raw?.cover ?? raw?.mv_cover ?? raw?.creation_cover ?? '')
+  const cover = normalizeCover(raw?.cover ?? raw?.mv_cover ?? raw?.creation_cover ?? raw?.arc_list?.[0]?.cover ?? '')
   const title = decodeEntities(raw?.music_title ?? raw?.title ?? '')
   const singer = decodeEntities(raw?.singer ?? raw?.author ?? '')
-  const duration = Number(raw?.duration ?? raw?.creation_duration ?? 0)
+  // 多元榜等条目 creation_bvid 为空时取 arc_list 中播放量最高的关联稿件 bvid + first_cid 直链取流
+  const arc0 = Array.isArray(raw?.arc_list) && raw.arc_list.length ? raw.arc_list[0] : null
+  const bvid = String(raw?.creation_bvid ?? raw?.bvid ?? '') || String(arc0?.bvid || '')
+  const cid = raw?.creation_first_cid ? String(raw.creation_first_cid) : (arc0?.first_cid ? String(arc0.first_cid) : '')
+  const duration = Number(raw?.duration ?? raw?.creation_duration ?? raw?.arc_list?.[0]?.duration ?? 0)
+  // 多元榜（list_type=3）若直接用 MA 音频拉流会失败（can_listen=false），直接以关联视频为取流主路径
+  const useBvidDirect = !raw?.creation_bvid && !!bvid
+  const idVal = useBvidDirect ? (cid ? `${bvid}|${cid}` : bvid) : `bili_${auid}`
   return {
     source: 'bili',
-    id: `bili_${auid}`,
-    songmid: auid,
+    id: idVal,
+    songmid: useBvidDirect ? bvid : auid,
     name: title || `音频 ${auid}`,
     singer,
     albumName: decodeEntities(raw?.album ?? ''),
@@ -698,8 +725,10 @@ function mapAudioSong(raw: any): any {
     _types: {},
     typeUrl: {},
     meta: {
-      audioId: maId,
-      bvid: String(raw?.creation_bvid ?? raw?.bvid ?? ''),
+      ...(useBvidDirect ? {} : { audioId: maId }),
+      bvid: bvid || String(raw?.creation_bvid ?? raw?.bvid ?? ''),
+      ...(useBvidDirect && cid ? { cid } : {}),
+      ...(bvid ? { originalTitle: decodeEntities(String(raw?.arc_list?.[0]?.title || '')) } : {}),
       source: 'bili',
     },
   }

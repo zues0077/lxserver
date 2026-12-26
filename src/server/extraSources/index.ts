@@ -188,8 +188,9 @@ export async function searchSongs(
     const direct = bilibili.parseBiliDirectInput(keyword)
     if (direct) {
       if (Math.max(1, page) > 1) return { list: [], total: 0, allPage: 1 }
-      const bvid = direct.kind === 'bvid' ? direct.value : bilibili.avToBvid(direct.value)
-      const item = await bilibili.searchByBvid(bvid)
+      const item = direct.kind === 'bvid'
+        ? await bilibili.searchByBvid(direct.value)
+        : await bilibili.searchByAid(direct.value)
       return { list: item ? [item] : [], total: item ? 1 : 0, allPage: 1 }
     }
   }
