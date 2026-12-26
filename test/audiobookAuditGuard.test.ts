@@ -35,7 +35,7 @@ describe('120 交叉互验安全与路由回归守卫', () => {
     assert.ok(!catSrc.includes("name: '全部', nativeId: String(p.categoryId)"))
     const kwFn = catSrc.slice(catSrc.indexOf('export async function kwShelf('), catSrc.indexOf('// ---------------- 咪咕'))
     assert.ok(!kwFn.includes('dataListByTab?id='))
-    assert.ok(kwFn.includes('searchKw(keyword, 1)'))
+    assert.ok(kwFn.includes("searchAudiobooks('kw', keyword, 1)"))
   })
 
   it('非法分类 source 直接 400，不计入上游失败统计', () => {

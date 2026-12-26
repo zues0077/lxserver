@@ -171,8 +171,8 @@ const KW_CLASSIFY_NAMES: Record<string, string> = {
   '1223': '小品', '1224': '戏曲综艺',
 }
 async function kwShelfByKeyword(keyword: string): Promise<Audiobook[]> {
-  const { searchKw } = require('./index')
-  const r = await searchKw(keyword, 1)
+  const { searchAudiobooks } = require('./index')
+  const r = await searchAudiobooks('kw', keyword, 1)
   return (r.list || []).slice(0, 40)
 }
 
