@@ -59,21 +59,22 @@ test('与组名同名按钮保留（QQ 广播剧组下的 qq:135 不删）', () 
   assert.ok(r.all.some((n) => n.id === 'qq:99'), '有声小说组下的真实分类保留')
 })
 
-test('B站平级标签：无 children 且无 group 的 7 个标签全部进平级组（组名为空串），不丢项', () => {
+test('方案 A：B站 5 组题材节点按 group 归组，不再走平级平铺分支', () => {
   const fn = loadCatalogNodesOf()
   const bili = [
-    { id: 'bili:广播剧 全集', name: '广播剧' },
-    { id: 'bili:评书 单田芳', name: '评书' },
-    { id: 'bili:相声 德云社', name: '相声' },
-    { id: 'bili:悬疑有声小说', name: '悬疑' },
-    { id: 'bili:玄幻小说听书', name: '玄幻仙侠' },
-    { id: 'bili:世界名著朗读', name: '名著悦读' },
-    { id: 'bili:儿童睡前故事', name: '儿童故事' },
+    { id: 'bili:cat:radio-drama', name: '广播剧全集', group: '热门题材' },
+    { id: 'bili:cat:suspense', name: '悬疑推理', group: '热门题材' },
+    { id: 'bili:cat:xiangsheng-all', name: '相声全集', group: '相声曲艺' },
+    { id: 'bili:cat:jingju', name: '京剧', group: '戏曲文艺' },
+    { id: 'bili:cat:folk-story', name: '民间故事', group: '故事·民俗·助眠' },
+    { id: 'bili:cat:sleep-story', name: '儿童睡前故事', group: '儿童·国学·名著' },
   ]
   const r = fn({ nodes: bili })
-  assert.equal(r.all.length, 7, 'B站 7 个标签必须全部保留')
-  assert.deepEqual(r.groups, [''], 'B站平级组组名应为空串（前端单独平铺渲染，不画空左栏）')
-  assert.ok(mgrSrc.includes("if (isBili) {\n            const items = groupObjs.length ? groupObjs[0].items : []"), '前端必须有 B站平级平铺分支')
+  assert.equal(r.all.length, 6)
+  assert.deepEqual(r.groups, ['热门题材', '相声曲艺', '戏曲文艺', '故事·民俗·助眠', '儿童·国学·名著'])
+  assert.ok(!mgrSrc.includes('B站无官方分类树'), '不再提示 B站无官方分类树')
+  assert.ok(mgrSrc.includes('（B站按关键词与时长/分区筛选）'), '头部文案改为关键词与时长/分区筛选')
+  assert.ok(!mgrSrc.includes('const items = groupObjs.length ? groupObjs[0].items : []'), '不得保留 B站专属平铺分支')
 })
 
 test('空书单熔断：catalog.ts 不再对「分类书单为空」调用 recordFailure', () => {

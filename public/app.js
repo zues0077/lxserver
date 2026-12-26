@@ -5872,19 +5872,20 @@ class App {
                        <div class="music-acc-auto-grid" style="margin-top:6px;">
                            <label class="music-acc-auto-field music-acc-auto-field--switch"
                                title="概念版 App token 约 60 天过期，过期后取链与领会员全部失效，只能重新扫码或收短信。开启后每个账号在自己的时间点静默续一次，不需要你在场。">
-                               <input type="checkbox" id="kglite-token-refresh" onchange="app.refreshKugouLiteAutoSummary()"> 自动续期登录态
+                               <input type="checkbox" id="kglite-token-refresh" onchange="app.onKugouLiteTokenRefreshChange()"> 自动续期登录态
                            </label>
                            <label class="music-acc-auto-field"
                                title="续期间隔下限（天）。实际间隔在 [下限, 上限] 之间随机抽取，所以不是固定星期几；账号之间会自动错开，至少隔 4 小时">
                                续期间隔最短（天）
-                               <input type="number" id="kglite-refresh-min" min="1" max="30" step="1" oninput="app.refreshKugouLiteAutoSummary()">
+                               <input type="number" id="kglite-refresh-min" min="1" max="30" step="1" oninput="app.refreshKugouLiteAutoSummary()" onchange="app.onKugouLiteTokenRefreshChange()">
                            </label>
                            <label class="music-acc-auto-field" title="续期间隔上限（天）">
                                续期间隔最长（天）
-                               <input type="number" id="kglite-refresh-max" min="1" max="60" step="1" oninput="app.refreshKugouLiteAutoSummary()">
+                               <input type="number" id="kglite-refresh-max" min="1" max="60" step="1" oninput="app.refreshKugouLiteAutoSummary()" onchange="app.onKugouLiteTokenRefreshChange()">
                            </label>
                        </div>
                        <div class="music-acc-auto-actions">
+                           <button type="button" class="btn-primary" onclick="app.saveKugouLiteAutoClaim(this)">保存设置</button>
                            <button type="button" class="btn-secondary" onclick="app.refreshKugouLiteTokenNow(this)">立即续期登录态</button>
                        </div>
                        <div class="music-acc-auto-tip" id="kglite-refresh-state"></div>
@@ -6632,6 +6633,30 @@ class App {
         const benEnabled = benEnabledEl ? benEnabledEl.checked : (this._wyBenefits?.enabled !== false);
         const overrides = (this._wyListening && this._wyListening.accountOverrides) || {};
         const manual = (data && data.neteaseBenefitsState) || this._wyBenefitsManual || {};
+        const lstManual = (data && data.neteaseListeningState) || this._wyListeningManual || {};
+        this._wyListeningManual = lstManual;
+        // 后台异步听歌进行中：每 15 秒自动拉一次状态刷新卡片（跑完自动停轮询）
+        if (lstManual.running && !this._wyListeningPollTimer) {
+            this._wyListeningPollTimer = setTimeout(async () => {
+                this._wyListeningPollTimer = null;
+                try {
+                    const r = await this.request('/api/music/accounts/netease/listening/state');
+                    const st = (r && r.data) || {};
+                    this._wyListeningManual = st;
+                    const stEl = document.getElementById('wy-listening-state');
+                    if (stEl && st.running) stEl.textContent = st.current || '后台正在播放…';
+                    if (this._lastAccountData) {
+                        const mergedReport = st.report || this._lastAccountData.neteaseListeningReport;
+                        this.renderNeteaseAccountGains({ ...this._lastAccountData, neteaseListeningReport: mergedReport, neteaseListeningState: st });
+                    }
+                } catch (_) {}
+                if (this._wyListeningManual && this._wyListeningManual.running) {
+                    this._wyListeningPollTimer = setTimeout(() => { this._wyListeningPollTimer = null; this.renderNeteaseAccountGains(this._lastAccountData || {}); }, 15000);
+                } else {
+                    this.refreshAccounts && this.refreshAccounts().catch(() => {});
+                }
+            }, 15000);
+        }
 
         document.querySelectorAll('.music-acc-item[data-platform="wy"] .music-acc-acct').forEach(row => {
             if (!row.dataset || !row.dataset.itemId) return;
@@ -6653,12 +6678,16 @@ class App {
             if (manual.running) {
                 // 听歌任务与福利任务相互独立，手动福利期间不影响听歌文案
             }
+            const accTarget = Number((lToday[id] || lYesterday[id] || {}).target || ov.dailyTarget || target) || target;
             if (!lstEnabled) {
                 parts.push(this._taskChipHtml('本号不参与', 'skip'));
+            } else if (lstManual.running) {
+                const p = (lToday[id] && Number(lToday[id].played)) || 0;
+                parts.push(this._taskChipHtml(`今日 ${p}/${accTarget} 首（${p > 0 ? '后台播放中' : '后台排队/续跑中'}）`, 'warn'));
             } else if (lHit) {
                 const p = Number(lHit.played) || 0;
-                const st = p >= target && target > 0 ? 'ok' : (p > 0 ? 'warn' : 'info');
-                parts.push(this._taskChipHtml(`今日 ${p}/${target} 首`, st));
+                const st = p >= accTarget && accTarget > 0 ? 'ok' : (p > 0 ? 'warn' : 'info');
+                parts.push(this._taskChipHtml(`今日 ${p}/${accTarget} 首`, st));
             } else {
                 parts.push(this._taskChipHtml(this._wyListening?.enabled === true ? '今日未跑' : '自动听歌未开启', 'skip'));
             }
@@ -6716,9 +6745,11 @@ class App {
                 }
             }
 
-            const lSummary = lHit
-                ? `${lToday[id] ? '今日' : '昨日'}已计入 ${Number(lHit.played) || 0} 首（目标 ${target} 首）`
-                : (this._wyListening?.enabled === true ? '今天还没有听歌记录（可能尚未到开始时间，或账号未满级跳过逻辑判定中）' : '自动听歌未开启；开启后每天按设定首数模拟真实播放并上报');
+            const lSummary = lstManual.running && !lToday[id]
+                ? '后台任务正在运行：各账号按顺序串行播放，轮到本号或播放满一首计入后会自动更新此处的首数。'
+                : (lHit
+                    ? `${lToday[id] ? '今日' : '昨日'}已计入 ${Number(lHit.played) || 0} 首（目标 ${accTarget} 首）`
+                    : (this._wyListening?.enabled === true ? '今天还没有听歌记录（可能尚未到开始时间，或账号未满级跳过逻辑判定中）' : '自动听歌未开启；开启后每天按设定首数模拟真实播放并上报'));
             const lHtml = `<div class="music-acc-task-detail-row"><span class="k">自动听歌</span><span class="v">${this.escapeHtml(lSummary)}</span></div>`;
             lineEl.innerHTML = parts.join('') + `<span class="music-acc-task-more">明细 ›</span>`;
             detEl.innerHTML = lHtml + detailHtml.join('');
@@ -7370,7 +7401,7 @@ class App {
             const cfg = (res && res.data && res.data.neteaseListening) || {};
             this._wyListening = cfg;
             this.applyBenefitsOverrideState();
-            if (this._lastAccountData) this.renderNeteaseAccountGains({ ...this._lastAccountData, neteaseBenefitsState: this._wyBenefitsManual });
+            if (this._lastAccountData) this.renderNeteaseAccountGains({ ...this._lastAccountData, neteaseListeningReport: cfg && cfg.dailyTarget ? { ...(this._lastAccountData.neteaseListeningReport || {}), dailyTarget: cfg.dailyTarget, accountTargets: Object.fromEntries(Object.entries(cfg.accountOverrides || {}).map(([k, v]) => [k, (v && v.dailyTarget) || cfg.dailyTarget])) } : this._lastAccountData.neteaseListeningReport, neteaseBenefitsState: this._wyBenefitsManual });
             const summaryEl = document.getElementById('wy-listening-summary');
             if (summaryEl) {
                 summaryEl.textContent = this._wyListeningSummaryText(cfg);
@@ -7384,24 +7415,42 @@ class App {
         }
     }
 
-    /** 立即跑一轮（force 无视开关与账本；测试/手动兜底用） */
+    /** 立即跑一轮：后端后台异步执行，本方法只负责触发并轮询进度到结束（关闭页面不影响后端播放） */
     async runNeteaseListeningNow(btn) {
         if (btn && btn.disabled) return;
         const old = btn ? btn.textContent : '';
-        if (btn) { btn.disabled = true; btn.textContent = '运行中…'; }
         const stateEl = document.getElementById('wy-listening-state');
-        if (stateEl) stateEl.textContent = '已开始，跑一轮需要一段时间（每首真实等待+上报）…';
         try {
             const res = await this.request('/api/music/accounts/netease/listening/run', { method: 'POST' });
             const d = (res && res.data) || {};
-            const lines = (d.accounts || []).map(a => {
-                if (a.skipped) return `${a.label}：跳过（${a.reason || '—'}）`;
-                return `${a.label}：${a.played} 首（${(a.songs || []).filter(s => s.ok).length} 成功）`;
-            });
-            if (stateEl) stateEl.textContent = lines.length ? lines.join('；') : (d.halted || '本轮结束');
-            // 持久化：刷新页面后仍能看到上次结果（之前一刷新就丢）
-            try { localStorage.setItem('wy-listening-last-run', JSON.stringify({ at: Date.now(), text: stateEl ? stateEl.textContent : '' })); } catch (e) { /* localStorage 不可用时静默 */ }
-            showSuccess('本轮自动听歌已结束');
+            if (!d.started && d.message) {
+                showSuccess(d.message);
+            } else {
+                showSuccess('已在后台开始执行自动听歌，关闭本页也会继续跑完');
+            }
+            if (btn) { btn.disabled = true; btn.textContent = '后台运行中…'; }
+            if (stateEl) stateEl.textContent = d.message || '后台准备中…';
+            this._wyListeningManual = { running: true };
+            // 每 15 秒查一次状态，跑完为止（最多轮询 3 小时防页面常驻空转）
+            const deadline = Date.now() + 3 * 3600 * 1000;
+            while (Date.now() < deadline) {
+                await new Promise(r => setTimeout(r, 15000));
+                let st = {};
+                try {
+                    const r = await this.request('/api/music/accounts/netease/listening/state');
+                    st = (r && r.data) || {};
+                } catch (e) { continue; }
+                this._wyListeningManual = st;
+                if (stateEl) stateEl.textContent = st.running ? (st.current || '后台正在播放…') : (st.lastSummary || '本轮结束');
+                if (this._lastAccountData && st.report) {
+                    this.renderNeteaseAccountGains({ ...this._lastAccountData, neteaseListeningReport: st.report, neteaseListeningState: st });
+                }
+                if (!st.running) {
+                    try { localStorage.setItem('wy-listening-last-run', JSON.stringify({ at: Date.now(), text: stateEl ? stateEl.textContent : '' })); } catch (e) { }
+                    showSuccess('本轮自动听歌已结束');
+                    break;
+                }
+            }
         } catch (e) {
             if (stateEl) stateEl.textContent = `运行失败：${e.message}`;
             showError(`运行失败：${e.message}`);
@@ -7578,6 +7627,66 @@ class App {
             showError(`续期失败：${e.message}`);
         } finally {
             if (btn) { btn.disabled = false; btn.textContent = text || '立即续期登录态'; }
+        }
+    }
+
+    /**
+     * 登录态续期勾选 / 续期天数改动后立即自动保存（无需再去点上方「保存设置」）。
+     * 失败时重新拉取服务端配置回滚勾选状态，避免界面显示已勾但服务端未生效。
+     */
+    async onKugouLiteTokenRefreshChange() {
+        this.refreshKugouLiteAutoSummary();
+        if (this._kgliteTokenRefreshSaving) {
+            // 上一次还没存完，标记一次结束后按最新表单再存
+            this._kgliteTokenRefreshDirty = true;
+            return;
+        }
+        this._kgliteTokenRefreshSaving = true;
+        try {
+            do {
+                this._kgliteTokenRefreshDirty = false;
+                const trEl = document.getElementById('kglite-token-refresh');
+                const trMinEl = document.getElementById('kglite-refresh-min');
+                const trMaxEl = document.getElementById('kglite-refresh-max');
+                const prev = this._kgliteTokenRefresh || {};
+                const numInRange = (el, fallback, lo, hi) => {
+                    if (!el || String(el.value).trim() === '') return fallback;
+                    const n = Number(el.value);
+                    return Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.floor(n))) : fallback;
+                };
+                let minDays = numInRange(trMinEl, prev.minDays ?? 6, 1, 30);
+                let maxDays = numInRange(trMaxEl, prev.maxDays ?? 8, 1, 60);
+                if (minDays > maxDays) {
+                    [minDays, maxDays] = [maxDays, minDays];
+                    if (trMinEl) trMinEl.value = minDays;
+                    if (trMaxEl) trMaxEl.value = maxDays;
+                }
+                const res = await this.request('/api/music/accounts/config', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        kgliteTokenRefresh: trEl ? trEl.checked : undefined,
+                        kgliteTokenRefreshMinDays: minDays,
+                        kgliteTokenRefreshMaxDays: maxDays,
+                    })
+                });
+                const d = res?.data || {};
+                this._kgliteTokenRefresh = {
+                    enabled: d.kgliteTokenRefresh !== false,
+                    minDays: typeof d.kgliteTokenRefreshMinDays === 'number' ? d.kgliteTokenRefreshMinDays : minDays,
+                    maxDays: typeof d.kgliteTokenRefreshMaxDays === 'number' ? d.kgliteTokenRefreshMaxDays : maxDays,
+                };
+                if (trEl) trEl.checked = this._kgliteTokenRefresh.enabled;
+                if (trMinEl) trMinEl.value = this._kgliteTokenRefresh.minDays;
+                if (trMaxEl) trMaxEl.value = this._kgliteTokenRefresh.maxDays;
+                // 重排状态文字（下次各账号续期时间），不整页刷新以免打断输入
+                await this.loadKugouLiteVip();
+                showSuccess('已自动保存');
+            } while (this._kgliteTokenRefreshDirty);
+        } catch (e) {
+            showError(`自动保存失败：${e.message}`);
+            try { await this.loadKugouLiteVip(); } catch (_) {}
+        } finally {
+            this._kgliteTokenRefreshSaving = false;
         }
     }
 

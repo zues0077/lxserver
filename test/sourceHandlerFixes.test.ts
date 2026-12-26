@@ -151,6 +151,20 @@ test('4. handleDelete trashedBy=replace 写回收站 reason', async () => {
     assert.ok(content.includes('同名替换删除'), '回收站元数据应包含替换删除原因：' + content)
 })
 
+test('5. handleToggle 源不存在返回 400 JSON，异常返回 200 JSON success:false（前端可直接展示中文原因）', async () => {
+    const rMissing = mockReqRes({ id: 'not-exist-xyz-123', enabled: true }, { 'x-frontend-auth': 'admin123' })
+    await handleToggle(rMissing.req, rMissing.res)
+    assert.equal(rMissing.res.statusCode, 400)
+    const jm = rMissing.read()
+    assert.equal(jm.success, false)
+    assert.ok(jm.message && jm.error)
+
+    const rNoId = mockReqRes({ enabled: true }, { 'x-frontend-auth': 'admin123' })
+    await handleToggle(rNoId.req, rNoId.res)
+    assert.equal(rNoId.res.statusCode, 400)
+    assert.equal(rNoId.read().success, false)
+})
+
 test.after(() => {
     process.env.DATA_PATH = prevDataPath
     g.lx = prevLx

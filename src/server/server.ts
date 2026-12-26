@@ -9279,6 +9279,14 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           res.end('[]')
         }
         if (!name) { empty(); return }
+        if (source === 'bili') {
+          // B站联想走 s.search.bilibili.com/main/suggest（不依赖 musicSdk，自建带 10min 缓存）
+          extraSources.bilibiliTips(name).then(tips => {
+            res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+            res.end(JSON.stringify(tips))
+          }).catch(() => empty())
+          return
+        }
         const providers = resolveTipProviders(source)
         if (providers.length === 0) { empty(); return }
         // 超限时快速失败：快速打字的旧请求本就该被前端 AbortController 丢弃，
@@ -9922,7 +9930,8 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           return
         }
         try {
-          const groups = await getCategoryRecommend(category, req)
+          const onlySource = urlObj.searchParams.get('source') === 'bili' ? 'bili' : undefined
+          const groups = await getCategoryRecommend(category, req, onlySource)
           sendJson(req, res, 200, { groups, category })
           audiobookStats.recordRequest('/category-recommend', Date.now() - t0, true, undefined, { empty: !Object.values(groups).some((v: any) => v?.length) })
         } catch (err: any) {
@@ -12569,6 +12578,25 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         }
         return
       }
+      // B站多P真实页数批量查询：视频搜索返回字段不含分P数，前端拿到列表后批量回填「多P」角标
+      if (pathname === '/api/music/bili/multipart-counts' && req.method === 'POST') {
+        void readBody(req).then(async (body) => {
+          let bvids: string[] = []
+          try {
+            const parsed = JSON.parse(body || '{}')
+            if (Array.isArray(parsed?.bvids)) bvids = parsed.bvids.map((v: any) => String(v || '')).slice(0, 50)
+          } catch { /* 非法 JSON 按空列表处理 */ }
+          try {
+            const counts = bvids.length ? await biliExtra.fetchMultipartCounts(bvids) : {}
+            sendJson(req, res, 200, { counts })
+          } catch (err: any) {
+            sendJson(req, res, 200, { counts: {}, error: err?.message || '探测失败' })
+          }
+        }).catch(() => {
+          if (!res.writableEnded) sendJson(req, res, 200, { counts: {} })
+        })
+        return
+      }
       // [新增] 歌单详情 API
       if (pathname === '/api/music/songList/detail' && req.method === 'GET') {
         const source = urlObj.searchParams.get('source') || 'wy'
@@ -14877,6 +14905,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             // 网易云账号悬停提示：听歌刷等级 / 每日签到的账本视图（只读，供账号行气泡用）。
             // 数据来自各自账本文件，不发任何外部请求；无记录时对应字段为 null。
             neteaseListeningReport: musicAccount.getNeteaseListeningReport(),
+            neteaseListeningState: musicAccount.getNeteaseListeningManualState(),
             neteaseBenefitsReport: musicAccount.getNeteaseBenefitsReport(),
             neteaseBenefitsState: musicAccount.getNeteaseBenefitsManualState(),
             // 播放层听歌时长上报（一期 wy）：面板回填 + 当天计数
@@ -15571,7 +15600,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         return
       }
 
-      // 网易云自动听歌刷等级：立即跑一轮（force 无视开关与账本；测试/手动兜底用）
+      // 网易云自动听歌刷等级：后台异步跑一轮 + 查询进度（避免 20~30 首 × 数分钟挂在 HTTP 上被反代掐断）
       if (pathname === '/api/music/accounts/netease/listening/run' && req.method === 'POST') {
         const auth = req.headers['x-frontend-auth']
         if (auth !== global.lx.config['admin.password']) {
@@ -15579,13 +15608,25 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
           return
         }
-        void musicAccount.runNeteaseListening({ force: true }).then(data => {
-          res.writeHead(200, { 'Content-Type': 'application/json' })
-          res.end(JSON.stringify({ success: true, data }))
-        }).catch((e: any) => {
+        try {
+          const r = musicAccount.startNeteaseListeningManual()
+          res.writeHead(r.started ? 202 : 200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: true, data: r }))
+        } catch (e: any) {
           res.writeHead(500, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ success: false, error: e?.message || String(e) }))
-        })
+        }
+        return
+      }
+      if (pathname === '/api/music/accounts/netease/listening/state' && req.method === 'GET') {
+        const auth = req.headers['x-frontend-auth']
+        if (auth !== global.lx.config['admin.password']) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ success: true, data: musicAccount.getNeteaseListeningManualState() }))
         return
       }
 

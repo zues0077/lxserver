@@ -56,7 +56,8 @@ export function readCookie(source: string): string {
 }
 
 const SEARCHERS: Record<string, (keyword: string, page: number, pageSize: number, cookie: string) => Promise<{ list: any[]; total: number; allPage: number }>> = {
-  bili: (keyword, page, pageSize) => bilibili.searchSongs(keyword, page, pageSize),
+  // B站官方只认 page_size=20（传其它值会被静默降级），这里固定传 20
+  bili: (keyword, page) => bilibili.searchSongs(keyword, page, 20),
   // 汽水 2026-11-22 起 Android 搜索被判空；2026-11-23 起改走 PC Web（匿名可用）。
   // 搜索不再依赖账号 Cookie，匿名兜底这一档传空也没有行为差异。
   soda: (keyword, page, pageSize, cookie) => soda.searchSongs(keyword, page, pageSize, cookie),
@@ -168,6 +169,10 @@ export function displayName(source: string): string {
  * `cookie` 参数保留是为了兼容调用方；汽水搜索 2026-11-23 起已完全匿名，
  * 内部会把 Cookie 丢掉，不再交给签名器。结果按 5 分钟缓存，减少重复签名。
  */
+export async function bilibiliTips(term: string): Promise<string[]> {
+  return bilibili.searchTips(term)
+}
+
 export async function searchSongs(
   source: string,
   keyword: string,
@@ -179,6 +184,17 @@ export async function searchSongs(
   if (!id) throw new Error(`额外音源不支持：${source}`)
   const searcher = SEARCHERS[id]
   if (!searcher) throw new Error(`额外音源不支持：${source}`)
+  // B站支持直接粘贴 BV / AV 号（或含 BV 的视频链接）精准定位稿件，不走关键词模糊匹配
+  if (id === 'bili') {
+    const direct = bilibili.parseBiliDirectInput(keyword)
+    if (direct) {
+      if (Math.max(1, page) > 1) return { list: [], total: 0, allPage: 1 }
+      const item = direct.kind === 'bvid'
+        ? await bilibili.searchByBvid(direct.value)
+        : await bilibili.searchByAid(direct.value)
+      return { list: item ? [item] : [], total: item ? 1 : 0, allPage: 1 }
+    }
+  }
   // 搜索已完全匿名：不读 Cookie、不把 Cookie 写进缓存键，避免账号有无导致缓存分叉。
   void cookie
   const cacheKey = searchCacheKey(id, 'song', keyword, page, pageSize, '')
