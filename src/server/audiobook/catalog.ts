@@ -265,7 +265,7 @@ async function kwSearchPages(kw: string, pages: number, candidates: Array<{ id: 
       for (const it of rawList) {
         candidates.push({
           id: it.id,
-          title: String(it.name || ''),
+          title: String(it.name || '').replace(/&nbsp;/g, ' ').replace(/\s{2,}/g, ' ').trim(),
           author: String(it.artistName || ''),
           cover: String(it.picUrl || ''),
           chaptersCount: Number(it.size) || 0,
@@ -532,12 +532,15 @@ export async function wyShelf(nodeId: string): Promise<CatalogShelf[]> {
   else if (firstQueryType === '2') firstQueryType = 'secCategory'
   if (!['tag', 'secCategory', 'category'].includes(firstQueryType)) firstQueryType = isPodcast ? 'secCategory' : 'tag'
   if (!firstQueryId) return []
-  const url = `${WY_API}/api/dj/radio/category/indep/radio/list?limit=20&sortType=rcmd&firstQueryId=${encodeURIComponent(firstQueryId)}&firstQueryType=${encodeURIComponent(firstQueryType)}&secQueryId=&secQueryType=&fromRN=1`
+  // 播客大类全集官方参数（2026-12-26 实测）：firstQueryType=category 需配 secQueryId=000，否则上游退化为推荐流
+  const secQueryId = firstQueryType === 'category' ? '&secQueryId=000&secQueryType=tag' : '&secQueryId=&secQueryType='
+  const url = `${WY_API}/api/dj/radio/category/indep/radio/list?limit=20&sortType=rcmd&firstQueryId=${encodeURIComponent(firstQueryId)}&firstQueryType=${encodeURIComponent(firstQueryType)}${secQueryId}&fromRN=1`
   const data = await getJson(url, { headers })
+  const cleanEntity = (s: string): string => String(s || '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/\s{2,}/g, ' ').trim()
   const books: Audiobook[] = uniqBooks((data?.data?.radioList || [])
     .map((it: any): Audiobook => ({
       id: String(it.id || ''),
-      title: String(it.name || ''),
+      title: cleanEntity(it.name),
       author: String(it.desc || ''),
       cover: String(it.picUrl || ''),
       chaptersCount: Number(it.programCount || 0) || 0,
