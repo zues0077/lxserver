@@ -161,7 +161,7 @@ export async function kwShelf(nodeId: string): Promise<CatalogShelf[]> {
   const label = kwNodeNames.get(`kw:${raw}`) || KW_CLASSIFY_NAMES[raw] || ''
   if (!label) return []
   const list = await kwShelfByKeyword(label)
-  return list.length ? [{ title: label, books: list }] : []
+  return list.length ? [{ title: label, books: list }] : [{ title: label, books: [] }]
 }
 
 const kwNodeNames = new Map<string, string>()
@@ -491,7 +491,9 @@ export async function getAudiobookShelf(source: string, nodeId: string): Promise
         abThrottle.clearFailure('shelf', source, nodeId)
         setBoundedCache(shelfCache, key, { at: Date.now(), shelves })
       } else {
-        abThrottle.recordFailure('shelf', source, nodeId, '分类书单为空')
+        // 「分类下暂时没有书」是正常业务结果，不是上游故障：不记负缓存，避免点一次空分类被封 45s
+        // 只返回空书架给前端展示「该分类暂无书籍」；有短 TTL 缓存需求时也仅存空数组防穿透
+        abThrottle.clearFailure('shelf', source, nodeId)
       }
       return shelves
     } catch (e) {

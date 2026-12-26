@@ -96,6 +96,8 @@
         catalog: null,           // 真实分类树（/catalog）
         catalogPlatform: '',     // 当前选中的平台 source
         catalogNode: null,       // 当前选中的分类节点（或 null=平台下全部分类）
+        catalogExpanded: false,  // 分类卡片是否展开全部组矩阵（默认收起）
+        catalogGroup: '',        // 收起态下当前展开的一级组名（'' = 全部）
     }
 
     const $ = (id) => document.getElementById(id)
@@ -346,11 +348,14 @@
         const curSrc = currentSource()
         const isAll = curSrc === 'all'
         const isBili = curSrc === 'bili'
-        // 单源原生分类（酷我/咪咕/QQ音乐/网易云）：源下拉已锁定平台，分类树常驻、平台按钮行隐藏
-        const nativePlatform = isAll || isBili || curSrc === 'gateway' || String(curSrc).startsWith('gateway:') ? '' : curSrc
+        // 单源分类（酷我/咪咕/QQ音乐/网易云/B站）：源下拉已锁定平台，分类卡片常驻、平台按钮行隐藏
+        const nativePlatform = isAll || curSrc === 'gateway' || String(curSrc).startsWith('gateway:') ? '' : curSrc
         const showCatalog = nativePlatform !== '' || (isAll && state.viewMode === 'catalog')
         if (nativePlatform) state.catalogPlatform = nativePlatform
-        if (catBox) catBox.classList.toggle('hidden', hide || !showCatalog)
+        if (catBox) {
+            catBox.classList.toggle('hidden', hide || !showCatalog)
+            catBox.classList.toggle('flex', !hide && showCatalog)
+        }
         if (showCatalog && !hide) {
             box.innerHTML = ''
             renderCatalogTree()
@@ -371,72 +376,228 @@
         }
     }
 
+    // 分类展平（纯函数便于契约测试）：
+    // 1) 只按「分类 id」去重，绝不按名称删不同 id 的真实分类；
+    // 2) 按钮名与组名相同也保留（组名只是文字导航，按钮才是真实分类入口）；
+    // 3) 有 children 的父节点作分组名；无 children 的叶子若带 group 字段按 group 归组（QQ），
+    //    完全无 group 的平级标签归入 '' 组（B站平铺展示，不生成空组名列）；
+    // 4) 同一 id 跨组重复挂载时优先放在非「热门推荐」的具体业务组（如「广播剧」）。
     function catalogNodesOf(platform) {
-        // G8-5/6：按 group 分组渲染，同时按 id 去重（避免重复 id 双高亮）
-        const groups = []
-        const byGroup = new Map()
-        const seen = new Set()
-        for (const g of (platform?.nodes || [])) {
-            const children = (g.children && g.children.length) ? g.children : [g]
-            for (const c of children) {
-                if (!c || !c.id || seen.has(c.id)) continue
-                seen.add(c.id)
-                const gn = g.children && g.children.length ? (g.name || '其他') : (c.group || g.name || '全部分类')
-                let arr = byGroup.get(gn)
-                if (!arr) { arr = []; byGroup.set(gn, arr); groups.push(gn) }
-                arr.push({ ...c, group: gn })
+        const nodes = (platform && platform.nodes) || []
+        const parentCandidates = []
+        const loose = []
+        for (const n of nodes) {
+            if (!n) continue
+            if (n.children && n.children.length) {
+                const gn = n.name || '其他'
+                for (const c of n.children) {
+                    if (c && c.id) parentCandidates.push({ gn, item: c })
+                }
+            } else if (n.id) {
+                loose.push(n)
             }
         }
-        return { groups, byGroup, all: [...byGroup.values()].flat() }
+        // 先排非「热门推荐」候选，保证同 id 优先落到具体业务组，同时保持其余相对顺序稳定
+        const orderedCandidates = [
+            ...parentCandidates.filter((x) => x.gn !== '热门推荐'),
+            ...parentCandidates.filter((x) => x.gn === '热门推荐'),
+        ]
+        const byGroup = new Map()
+        const order = []
+        const seenIds = new Set()
+        const ensureGroup = (gn) => {
+            if (!byGroup.has(gn)) { byGroup.set(gn, []); order.push(gn) }
+        }
+        for (const { gn, item } of orderedCandidates) {
+            if (seenIds.has(item.id)) continue
+            seenIds.add(item.id)
+            ensureGroup(gn)
+            byGroup.get(gn).push({ ...item, group: gn })
+        }
+        // 保留原始父分组出现顺序（上面按优先级入 Map 后 order 顺序可能变了，重排一次）
+        const firstSeenGroupOrder = []
+        for (const { gn } of parentCandidates) {
+            if (!firstSeenGroupOrder.includes(gn) && byGroup.has(gn)) firstSeenGroupOrder.push(gn)
+        }
+        const looseHasGroup = loose.some((n) => !!n.group)
+        const looseOrder = []
+        if (looseHasGroup) {
+            for (const n of loose) {
+                const gn = n.group || '其他'
+                if (!looseOrder.includes(gn)) looseOrder.push(gn)
+            }
+        }
+        const finalOrder = [...firstSeenGroupOrder]
+        for (const gn of looseOrder) if (!finalOrder.includes(gn)) finalOrder.push(gn)
+        for (const n of loose) {
+            if (!n || !n.id || seenIds.has(n.id)) continue
+            seenIds.add(n.id)
+            const gn = looseHasGroup ? (n.group || '其他') : ''
+            ensureGroup(gn)
+            byGroup.get(gn).push({ ...n, group: gn })
+        }
+        // order 仅保留有效分组；无组名的 '' 组若有（B站）放在最前或最后不影响（每组独立渲染）
+        const groups = [...new Set([...finalOrder, ...order])].filter((g) => (byGroup.get(g) || []).length > 0)
+        if (byGroup.has('') && !groups.includes('')) groups.push('')
+        const groupObjs = groups.map((name) => ({ name, items: byGroup.get(name) || [] }))
+        return { groups, groupObjs, byGroup, all: groupObjs.reduce((acc, g) => acc.concat(g.items), []) }
+    }
+
+    function shortCatalogRankName(name) {
+        const s = String(name || '').trim()
+        const m = s.match(/^([^：:]{2,6})[：:](.+)$/)
+        if (m) return m[1].trim()
+        return s.replace(/^免费/, '')
+    }
+
+    const CATALOG_TAG_ACTIVE = 'background-color:#10b981;color:#ffffff;border-color:#10b981;font-weight:500;'
+    const CATALOG_TAG_IDLE = ''
+    const CATALOG_RESET_ACTIVE = 'background-color:#059669;color:#ffffff;border-color:#059669;font-weight:500;'
+    const CATALOG_RESET_IDLE = 'background-color:rgba(16,185,129,0.10);color:#10b981;border-color:rgba(16,185,129,0.35);'
+
+    function catalogTagHtml(id, label, activeId, title, isReset) {
+        const style = isReset ? (activeId ? CATALOG_RESET_ACTIVE : CATALOG_RESET_IDLE) : (activeId ? CATALOG_TAG_ACTIVE : CATALOG_TAG_IDLE)
+        const cls = isReset ? '' : (activeId ? '' : 't-bg-main t-text-main')
+        return `<button type="button" onclick="window.AudiobookManager.selectCatalogNode('${esc(id)}')"
+            class="px-3 rounded-md text-[13px] whitespace-nowrap border t-border-main transition-colors ${cls}"
+            style="height:30px;line-height:28px;max-width:100%;overflow:hidden;text-overflow:ellipsis;${style}"
+            title="${esc(title || label)}">${esc(label)}</button>`
+    }
+
+    function toggleCatalogExpanded() {
+        state.catalogExpanded = !state.catalogExpanded
+        if (state.catalogExpanded) state.catalogGroup = ''
+        renderCatalogTree()
+    }
+
+    function selectCatalogGroup(name) {
+        if (!name) {
+            state.catalogGroup = ''
+            state.catalogExpanded = true
+        } else {
+            const collapsing = state.catalogGroup === name && !state.catalogExpanded
+            state.catalogGroup = collapsing ? '' : name
+            state.catalogExpanded = false
+        }
+        renderCatalogTree()
     }
 
     function renderCatalogTree() {
+        const hBox = $('ab-catalog-head')
         const pBox = $('ab-catalog-platforms')
         const nBox = $('ab-catalog-nodes')
-        if (!pBox || !nBox) return
+        if (!nBox) return
+        if (hBox) hBox.innerHTML = ''
         const platforms = (state.catalog || []).filter((p) => (p.nodes || []).length)
         if (!platforms.length) {
-            pBox.innerHTML = '<span class="text-xs t-text-muted">真实分类加载中…</span>'
+            if (pBox) pBox.innerHTML = '<span class="text-xs t-text-muted">分类加载中…</span>'
             nBox.innerHTML = ''
             return
         }
         const isAll = currentSource() === 'all'
         // 平台按钮行只在「全部 + 真实分类」跨源浏览时显示；选中单源时隐藏，避免两个平台选择器打架
         if (!isAll) {
-            pBox.innerHTML = ''
+            if (pBox) { pBox.innerHTML = ''; pBox.style.display = 'none' }
         } else {
             if (!state.catalogPlatform || !platforms.some((p) => p.source === state.catalogPlatform)) state.catalogPlatform = platforms[0].source
-            pBox.innerHTML = platforms.map((p) => `<button onclick="window.AudiobookManager.selectCatalogPlatform('${esc(p.source)}')"
-                class="px-3 py-1.5 rounded-lg text-xs whitespace-nowrap transition-colors ${state.catalogPlatform === p.source ? 'bg-sky-500 text-white' : 't-bg-main t-text-muted hover:t-bg-page'}">${esc(p.name)}</button>`).join('')
+            if (pBox) {
+                pBox.style.display = 'flex'
+                pBox.innerHTML = platforms.map((p) => `<button type="button" onclick="window.AudiobookManager.selectCatalogPlatform('${esc(p.source)}')"
+                    class="px-3 py-1.5 rounded-lg text-xs whitespace-nowrap border transition-colors ${state.catalogPlatform === p.source ? 'bg-emerald-500 text-white border-emerald-500' : 't-bg-main t-text-main t-border-main'}">${esc(p.name)}</button>`).join('')
+            }
         }
         const curSrc = isAll ? state.catalogPlatform : currentSource()
         const cur = platforms.find((p) => p.source === curSrc)
         let nodes = cur ? cur.nodes : []
         const isWy = curSrc === 'wy'
-        // 网易云双树：听书真实分类 / 播客分类并列，节点 branch 区分
-        let branchSwitch = ''
-        if (isWy) {
-            const hasPod = nodes.some((n) => n.branch === 'podcast')
-            if (hasPod) {
-                nodes = nodes.filter((n) => n.branch === state.wyBranch)
-                branchSwitch = `<div class="flex items-center gap-1 ml-auto">
-                    <button onclick="window.AudiobookManager.setWyBranch('book')"
-                        class="px-2.5 py-1 rounded text-xs whitespace-nowrap border t-border-main ${state.wyBranch === 'book' ? 'bg-emerald-600/80 text-white' : 't-bg-main t-text-muted'}">听书真实分类</button>
-                    <button onclick="window.AudiobookManager.setWyBranch('podcast')"
-                        class="px-2.5 py-1 rounded text-xs whitespace-nowrap border t-border-main ${state.wyBranch === 'podcast' ? 'bg-purple-600/80 text-white' : 't-bg-main t-text-muted'}">播客分类</button>
+        const isBili = curSrc === 'bili'
+        const isMg = curSrc === 'mg'
+        const activeId = state.catalogNode ? state.catalogNode.id : ''
+
+        // 卡片头：标题 + 网易云「听书 | 播客」分段切换 + 右侧展开/收起
+        if (hBox) {
+            let left = ''
+            if (isBili) {
+                left = `<span class="text-sm font-semibold t-text-main">题材分类</span>
+                    <span class="text-xs t-text-muted">B站无官方分类树，以下为题材关键词标签</span>`
+            } else if (isMg) {
+                left = `<span class="text-sm font-semibold t-text-main">榜单精选</span>
+                    <span class="text-xs t-text-muted">咪咕提供的是榜单/专题，非题材分类</span>`
+            } else {
+                let seg = ''
+                if (isWy && nodes.some((n) => n.branch === 'podcast')) {
+                    const bookCnt = nodes.filter((n) => n.branch === 'book' || !n.branch).length
+                    const podCnt = nodes.filter((n) => n.branch === 'podcast').length
+                    seg = `<div class="inline-flex items-center gap-1 rounded-lg p-0.5 t-bg-page" style="padding:2px">
+                        <button type="button" onclick="window.AudiobookManager.setWyBranch('book')"
+                            class="px-3 py-1 rounded-md text-xs transition-colors ${state.wyBranch === 'book' ? 'bg-emerald-500 text-white font-semibold' : 't-text-muted'}">听书 <span class="opacity-75">${bookCnt}</span></button>
+                        <button type="button" onclick="window.AudiobookManager.setWyBranch('podcast')"
+                            class="px-3 py-1 rounded-md text-xs transition-colors ${state.wyBranch === 'podcast' ? 'bg-emerald-500 text-white font-semibold' : 't-text-muted'}">播客 <span class="opacity-75">${podCnt}</span></button>
+                    </div>`
+                }
+                left = `<span class="text-sm font-semibold t-text-main">分类浏览</span>${seg}`
+            }
+            const right = isBili ? ''
+                : (isMg
+                    ? `<button type="button" onclick="window.AudiobookManager.selectCatalogNode('')" class="px-2.5 py-1 rounded-md text-xs border t-border-main t-text-main">重置为推荐</button>`
+                    : `<button type="button" onclick="window.AudiobookManager.toggleCatalogExpanded()" class="px-2.5 py-1 rounded-md text-xs border t-border-main t-text-main">${state.catalogExpanded ? '收起 ▴' : '展开全部 ▾'}</button>`)
+            hBox.innerHTML = `<div class="flex items-center gap-3 flex-wrap">${left}</div>${right}`
+        }
+
+        if (isWy) nodes = nodes.filter((n) => n.branch === state.wyBranch)
+
+        // 咪咕：榜单短名胶囊条（悬停看全称），无一级组行
+        if (isMg) {
+            nBox.innerHTML = `<div class="flex flex-wrap items-center gap-2 pt-1">
+                ${catalogTagHtml('', '热门推荐', activeId === '', '', true)}
+                ${nodes.map((n) => catalogTagHtml(n.id, shortCatalogRankName(n.name), activeId === n.id, n.name, false)).join('')}
+            </div>
+            <div class="text-xs t-text-muted mt-2">提示：胶囊显示简短榜名，鼠标悬停可见完整标题。</div>`
+            return
+        }
+
+        const { groupObjs } = catalogNodesOf({ nodes })
+
+        // B站：平级题材关键词标签直接平铺，不走父子分组、无左侧组名列
+        if (isBili) {
+            const items = groupObjs.length ? groupObjs[0].items : []
+            nBox.innerHTML = `<div class="flex flex-wrap items-center gap-2 pt-1">
+                ${catalogTagHtml('', '热门', activeId === '', '', true)}
+                ${items.map((n) => catalogTagHtml(n.id, n.name, activeId === n.id, n.name, false)).join('')}
+            </div>`
+            return
+        }
+
+        // 网易云 / 酷我 / QQ音乐：一级胶囊行 + 左侧组名 & 右侧按钮矩阵
+        const namedGroups = groupObjs.filter((g) => g.name)
+        let html = `<div class="flex flex-wrap items-center gap-2 py-1.5">
+            <button type="button" onclick="window.AudiobookManager.selectCatalogGroup('')"
+                class="px-3.5 py-1 rounded-full text-[13px] border transition-colors ${state.catalogGroup === '' && state.catalogExpanded ? 'bg-emerald-500 text-white border-emerald-500 font-medium' : 't-bg-main t-text-main t-border-main'}" style="${state.catalogGroup === '' && state.catalogExpanded ? CATALOG_TAG_ACTIVE : ''}">全部</button>
+            ${namedGroups.map((g) => {
+                const on = state.catalogGroup === g.name && !state.catalogExpanded
+                return `<button type="button" onclick="window.AudiobookManager.selectCatalogGroup('${esc(g.name)}')"
+                    class="px-3.5 py-1 rounded-full text-[13px] border transition-colors t-text-main ${on ? '' : 't-bg-main t-border-main'}" style="${on ? CATALOG_TAG_ACTIVE : 'border-color:rgba(107,114,128,0.25)'}">${esc(g.name)}</button>`
+            }).join('')}
+        </div>`
+
+        let visibleGroups = []
+        if (state.catalogExpanded) visibleGroups = state.catalogGroup ? namedGroups.filter((g) => g.name === state.catalogGroup) : namedGroups
+        else if (state.catalogGroup) visibleGroups = namedGroups.filter((g) => g.name === state.catalogGroup)
+        else if (state.catalogNode) visibleGroups = namedGroups.filter((g) => g.items.some((n) => n.id === activeId)).slice(0, 2)
+
+        if (visibleGroups.length) {
+            html += `<div class="pt-2 border-t t-border-main" style="display:flex;flex-direction:column;gap:10px">
+                <div class="flex items-center gap-3 flex-wrap">
+                    ${catalogTagHtml('', '全部分类', activeId === '', '重置为平台推荐书墙', true)}
+                    ${state.catalogNode ? `<span class="text-xs t-text-muted">当前已选：<b class="text-emerald-500">${esc(state.catalogNode.name)}</b></span>` : ''}
+                </div>`
+            for (const g of visibleGroups) {
+                html += `<div class="grid items-start gap-3" style="grid-template-columns:84px minmax(0,1fr)">
+                    <div class="text-xs font-semibold t-text-muted truncate" style="line-height:30px" title="${esc(g.name)}">${esc(g.name)}</div>
+                    <div class="flex flex-wrap gap-2">${g.items.map((n) => catalogTagHtml(n.id, n.name, activeId === n.id, `${g.name} · ${n.name}`, false)).join('')}</div>
                 </div>`
             }
-        }
-        const { groups, byGroup } = catalogNodesOf({ nodes })
-        const activeId = state.catalogNode ? state.catalogNode.id : ''
-        // G8-6：「全部分类」仅作重置按钮，不静默落首节点；未选时显示全平台热门推荐
-        let html = `<div class="flex items-center gap-2 flex-wrap mb-1"><button onclick="window.AudiobookManager.selectCatalogNode('')"
-            class="px-2.5 py-1 rounded text-xs whitespace-nowrap border t-border-main ${!activeId ? 'bg-emerald-600/80 text-white' : 't-bg-main t-text-muted'}">全部分类</button>${branchSwitch}</div>`
-        for (const gn of groups) {
-            html += `<span class="col-span-full text-[10px] font-semibold t-text-muted mt-2 mb-0.5">${esc(gn)}${isWy ? `<span class="ml-1 text-[10px] ${state.wyBranch === 'podcast' ? 'text-purple-500' : 'text-sky-500'}">${state.wyBranch === 'podcast' ? '播客' : '听书'}</span>` : ''}</span>`
-            html += (byGroup.get(gn) || []).map(n => `<button onclick="window.AudiobookManager.selectCatalogNode('${esc(n.id)}')"
-                class="px-2.5 py-1 rounded text-xs whitespace-nowrap border t-border-main ${activeId === n.id ? 'bg-emerald-600/80 text-white' : 't-bg-main t-text-muted hover:t-bg-page'}"
-                title="${esc(n.group || '')}">${esc(n.name)}</button>`).join('')
+            html += `</div>`
         }
         nBox.innerHTML = html
     }
@@ -486,8 +647,18 @@
         state.books = flat
         state.bookAllPage = 1
         recommendLoaded = true
-        if (grid) grid.innerHTML = html || '<div class="col-span-full p-8 text-center t-text-muted">该分类暂无书籍</div>'
-        if (empty && !flat.length) { grid && (grid.innerHTML = ''); empty.classList.remove('hidden'); empty.classList.add('flex') }
+        if (flat.length) {
+            if (grid) grid.innerHTML = html
+            if (empty) { empty.classList.add('hidden'); empty.classList.remove('flex') }
+        } else {
+            const label = state.catalogNode ? state.catalogNode.name : '当前'
+            if (grid) grid.innerHTML = `<div class="col-span-full py-12 px-6 rounded-xl border border-dashed t-border-main text-center">
+                <div class="text-3xl mb-2 opacity-50">📚</div>
+                <div class="text-sm t-text-main mb-1">「${esc(label)}」分类下暂无书籍</div>
+                <div class="text-xs t-text-muted">可点击上方「全部分类」或换个分类看看</div>
+            </div>`
+            if (empty) { empty.classList.add('hidden'); empty.classList.remove('flex') }
+        }
     }
 
     async function selectCatalogPlatform(source) {
@@ -495,13 +666,18 @@
         state.catalogPlatform = source
         state.catalogNode = null
         state.wyBranch = 'book'
+        state.catalogGroup = ''
+        state.catalogExpanded = false
         renderCatalogTree()
         await loadCatalogShelf()
     }
 
     function setWyBranch(branch) {
+        if (branch !== 'book' && branch !== 'podcast') return
         state.wyBranch = branch
         state.catalogNode = null
+        state.catalogGroup = ''
+        state.catalogExpanded = false
         renderCatalogTree()
         loadCatalogShelf()
     }
@@ -513,6 +689,7 @@
         const nodes = cur ? (cur.nodes || []).filter((n) => curSrc !== 'wy' || n.branch === state.wyBranch) : []
         const { all } = catalogNodesOf({ nodes })
         state.catalogNode = nodeId ? (all.find((n) => n.id === nodeId) || null) : null
+        if (!state.catalogNode) { state.catalogGroup = ''; state.catalogExpanded = false }
         renderCatalogTree()
         await loadCatalogShelf()
     }
@@ -524,8 +701,10 @@
         const sel = currentCatalogNode()
         // G8-6：「全部分类」= 当前平台的推荐书墙，不再静默落首节点
         if (!sel || !sel.node) {
+            state.viewMode = 'recommend'
+            state.category = ''
             const shown = await loadRecommend()
-            if (sel && sel.native && shown) {
+            if (sel && sel.native && state.source !== 'bili' && shown) {
                 const only = shown[sel.platform.source]
                 if (only && only.length) renderCatalogShelves([{ title: `${sourceLabelOf(sel.platform.source) || sel.platform.name}热门推荐`, books: only }])
             }
@@ -757,11 +936,19 @@
         state.catalogPlatform = ''
         state.catalogNode = null
         state.wyBranch = 'book'
+        state.catalogGroup = ''
+        state.catalogExpanded = false
         renderCategories()
-        const nativePlatform = !['all', 'bili', 'tingreader', 'gateway'].includes(state.source) && !String(state.source).startsWith('gateway:')
+        const nativePlatform = !['all', 'tingreader', 'gateway'].includes(state.source) && !String(state.source).startsWith('gateway:')
         if (nativePlatform) {
             await loadCatalog()
-            await loadCatalogShelf()
+            if (state.source === 'bili') {
+                // B站未选具体题材标签时仍展示原热门推荐；选了标签后走 loadCatalogShelf → biliShelf
+                renderCategories()
+                loadRecommend()
+            } else {
+                await loadCatalogShelf()
+            }
             return
         }
         const nasSel = $('ab-nas-select')
@@ -1384,7 +1571,7 @@
     }
 
     window.AudiobookManager = {
-        init, changeSource, changeNas, search, selectCategory, renderCategories, selectCatalogPlatform, selectCatalogNode, setWyBranch, openDetail, closeDetail, playChapter, playAll, playSeries, toggleOrder, loadMore, loadMoreBooks,
+        init, changeSource, changeNas, search, selectCategory, renderCategories, selectCatalogPlatform, selectCatalogNode, setWyBranch, toggleCatalogExpanded, selectCatalogGroup, catalogNodesOf, openDetail, closeDetail, playChapter, playAll, playSeries, toggleOrder, loadMore, loadMoreBooks,
         continuePlay, reportProgress, markChapterFailed, openDetailById, getState: () => state, ensureProgress, onCoverError,
         openOfflineCache, cacheOfflineChapter,
     }

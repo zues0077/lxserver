@@ -1408,10 +1408,11 @@
                     </div>
                     <!-- 分类条（关键词分类：全部/有声小说/评书/儿童/相声 + 真实分类） -->
                     <div id="ab-categories" class="flex-shrink-0 flex items-center gap-2 overflow-x-auto hide-scrollbar pb-2 mb-2"></div>
-                    <!-- 真实分类树与书单（平台 App 接口，匿名可用） -->
-                    <div id="ab-catalog" class="hidden flex-shrink-0 flex-col gap-2 pb-2 mb-2 max-h-[55%] overflow-y-auto">
-                        <div id="ab-catalog-platforms" class="flex items-center gap-2 flex-wrap"></div>
-                        <div id="ab-catalog-nodes" class="flex items-center gap-2 flex-wrap"></div>
+                    <!-- 真实分类树与书单（平台 App 接口，匿名可用）：卡片式分组矩阵，组名与按钮分离 -->
+                    <div id="ab-catalog" class="hidden flex-shrink-0 flex-col t-bg-main border t-border-main rounded-xl mb-3 max-h-[62%] overflow-hidden">
+                        <div id="ab-catalog-head" class="flex-shrink-0 flex items-center justify-between px-4 py-2.5 border-b t-border-main gap-3 flex-wrap"></div>
+                        <div id="ab-catalog-platforms" class="flex-shrink-0 px-4 pt-2 flex items-center gap-2 flex-wrap"></div>
+                        <div id="ab-catalog-nodes" class="overflow-y-auto px-4 pb-3 pt-1"></div>
                     </div>
                     <!-- 书籍列表（网格） -->
                     <div id="ab-book-list" class="flex-1 overflow-y-auto">
