@@ -781,7 +781,10 @@ export async function handleToggle(req: IncomingMessage, res: ServerResponse) {
         }
 
         if (!target) {
-            throw new Error('源不存在')
+            const msg = targetId ? '源不存在（可能已被删除或属于其他用户）' : '缺少源 ID（id 或 sourceId）'
+            res.writeHead(400, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ success: false, enabled: false, error: msg, message: msg }))
+            return
         }
 
         // 核心安全逻辑：
@@ -979,9 +982,10 @@ export async function handleToggle(req: IncomingMessage, res: ServerResponse) {
             throw e
         }
     } catch (err: any) {
-        console.error('[自定义源] 状态切换异常:', err)
-        res.writeHead(500)
-        res.end(err.message)
+        console.warn('[自定义源] 状态切换异常:', err?.message || err)
+        const msg = err?.message || String(err)
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ success: false, enabled: false, error: msg, message: '操作失败：' + msg }))
     }
 }
 
