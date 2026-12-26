@@ -2,6 +2,7 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import { isBiliAudiobookResult, BILI_CATEGORY_SPECS, formatBiliTotalDuration } from '../src/server/audiobook/index.ts'
 
 const root = path.resolve(__dirname, '..')
 const readSrc = (rel: string) => fs.readFileSync(path.join(root, rel), 'utf8')
@@ -30,8 +31,7 @@ describe('B站三处坑修复契约', () => {
     assert.match(fn, /searchTypeRequest\(params\)/)
   })
 
-  it('坑2：有声书搜索不再用不存在的 meta.videos 伪造集数，chaptersCount 未知写 0 且带时长文案', async () => {
-    const { formatBiliTotalDuration } = await import('../src/server/audiobook/index.ts')
+  it('坑2：有声书搜索不再用不存在的 meta.videos 伪造集数，chaptersCount 未知写 0 且带时长文案', () => {
     assert.equal(formatBiliTotalDuration(280800), '78小时')
     const conv = idxSrc.slice(idxSrc.indexOf('function biliSearchResultToBook'), idxSrc.indexOf('const biliSearchCache'))
     assert.doesNotMatch(conv, /\|\|\s*1\)\s*\|\|\s*1/, '不能再回退 1 集')
@@ -64,6 +64,15 @@ describe('B站三处坑修复契约', () => {
     assert.ok(!mgrJs.includes('const items = groupObjs.length ? groupObjs[0].items : []'))
     assert.ok(mgrJs.includes('（B站按关键词与时长/分区筛选）'))
     assert.match(mgrJs, /const BILI_CATEGORY_TABS = \['', '广播剧', '评书', '相声', '悬疑', '玄幻仙侠', '科幻', '名著悦读', '儿童故事', '民间故事', '鬼故事'\]/)
+    // 小品与鬼故事品类判据（120 实机实测：默认判据下小品被筛成 0 条）
+
+    assert.equal(isBiliAudiobookResult({ name: '赵本山经典小品【高清修复合集】', interval: '196:21', tag: '小品,经典小品' }, '小品 合集', { kind: 'sketch' }), true)
+    assert.equal(isBiliAudiobookResult({ name: '豫剧小品合集 随时更新', interval: '175:25', tag: '戏曲,小品' }, '小品 合集', { kind: 'sketch' }), false)
+    assert.equal(isBiliAudiobookResult({ name: '小品：五十块钱', interval: '05:00' }, '小品', { kind: 'sketch' }), false)
+    assert.equal(isBiliAudiobookResult({ name: '第114集 皮尸', interval: '26:33', tag: '民间故事会,灵异故事,鬼故事' }, '鬼故事 怪谈', { kind: 'story', extraHints: ['鬼故事', '灵异'] }), true)
+    assert.equal(isBiliAudiobookResult({ name: '三分钟鬼故事混剪', interval: '3:00', tag: '鬼故事' }, '鬼故事 怪谈', { kind: 'story', extraHints: ['鬼故事'] }), false)
+    const xp = BILI_CATEGORY_SPECS.find((s: any) => s.name === '小品')
+    assert.equal(xp.kind, 'sketch')
     // 前后端 tab 对齐 BILI_CATEGORIES + ''
     assert.match(idxSrc, /export const BILI_CATEGORIES = \['广播剧', '评书', '相声', '悬疑', '玄幻仙侠', '科幻', '名著悦读', '儿童故事', '民间故事', '鬼故事'\] as const/)
   })

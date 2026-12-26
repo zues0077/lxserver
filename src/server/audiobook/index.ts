@@ -215,8 +215,8 @@ export interface BiliSearchStrategy {
   duration?: number
   /** B站分区 tid */
   tids?: number
-  /** 判据模式：opera 走戏曲品类判据，story 放宽民间/怪谈/国学故事词 */
-  kind?: 'default' | 'opera' | 'story' | 'classic'
+  /** 判据模式：opera 走戏曲品类判据，sketch 走小品类目，story/classic 按 extraHints 额外放行 */
+  kind?: 'default' | 'opera' | 'story' | 'classic' | 'sketch'
   /** 额外标题特征词（命中且时长>=300s 即放行） */
   extraHints?: string[]
 }
@@ -253,7 +253,18 @@ export function isBiliAudiobookResult(m: any, keyword: string, strategy?: Partia
     if (BILI_OPERA_NOISE.some(n => title.includes(n))) return false
     return sec >= 300 && (BILI_OPERA_HINTS.some(h => title.includes(h)) || BILI_OPERA_HINTS.some(h => meta.includes(h) && sec >= 1200))
   }
-  if (Array.isArray(strategy?.extraHints) && strategy.extraHints.some(h => title.includes(h)) && sec >= 300) return true
+  // 小品判据：小品属于曲艺而非有声书，标题/tag 含「小品」且时长≥10分钟即可；
+  // 剔除豫剧/黄梅戏戏曲小品与「一口气看完」剪辑。
+  if (kind === 'sketch') {
+    if ((title.includes('一口气看完') || title.includes('沙雕动画')) || BILI_NOISE_HINTS.some(n => title.toLowerCase().includes(n))) return false
+    if (['豫剧小品', '戏曲小品', '黄梅戏小品', '越剧小品'].some(h => title.includes(h))) return false
+    return sec >= 600 && (title.includes('小品') || meta.includes('小品'))
+  }
+  // 故事/民俗/怪谈/国学判据：标题命中特征词 ≥5 分钟；tag/简介命中特征词 ≥15 分钟（且不带「一口气看完」噪声）
+  if (Array.isArray(strategy?.extraHints)) {
+    if (strategy.extraHints.some(h => title.includes(h)) && sec >= 300) return true
+    if (sec >= 900 && strategy.extraHints.some(h => meta.includes(h))) return true
+  }
   if (BILI_AUDIO_HINTS.some(h => title.includes(h)) && sec >= 300) return true
   if (typeid === 195 && sec >= 600) return true // 广播剧/音频剧分区
   if (BILI_AUDIO_HINTS.some(h => meta.includes(h)) && sec >= 1800) return true
@@ -377,7 +388,7 @@ export const BILI_CATEGORY_SPECS: BiliCategorySpec[] = [
   // 相声曲艺（6）
   { key: 'xiangsheng-all', name: '相声全集', group: '相声曲艺', keyword: '相声 全集', duration: 4 },
   { key: 'deyunshe', name: '德云社', group: '相声曲艺', keyword: '德云社 相声' },
-  { key: 'xiaopin', name: '小品', group: '相声曲艺', keyword: '小品 合集', duration: 4 },
+  { key: 'xiaopin', name: '小品', group: '相声曲艺', keyword: '小品 合集', duration: 4, kind: 'sketch' },
   { key: 'pingshu-all', name: '评书总汇', group: '相声曲艺', keyword: '评书 全集' },
   { key: 'yuan-kuocheng', name: '袁阔成', group: '相声曲艺', keyword: '评书 袁阔成', extraHints: ['袁阔成'] },
   { key: 'tian-lianyuan', name: '田连元', group: '相声曲艺', keyword: '评书 田连元', extraHints: ['田连元'] },
@@ -388,7 +399,7 @@ export const BILI_CATEGORY_SPECS: BiliCategorySpec[] = [
   { key: 'opera-mix', name: '戏曲综合', group: '戏曲文艺', keyword: '戏曲 名段 合集', duration: 3, kind: 'opera' },
   // 故事·民俗·助眠（4）
   { key: 'folk-story', name: '民间故事', group: '故事·民俗·助眠', keyword: '民间故事 全集', kind: 'story', extraHints: ['民间故事', '民俗', '奇闻'] },
-  { key: 'ghost-story', name: '鬼故事怪谈', group: '故事·民俗·助眠', keyword: '鬼故事 怪谈', kind: 'story', extraHints: ['鬼故事', '怪谈', '灵异', '恐怖故事'] },
+  { key: 'ghost-story', name: '鬼故事怪谈', group: '故事·民俗·助眠', keyword: '鬼故事 怪谈', duration: 2, kind: 'story', extraHints: ['鬼故事', '怪谈', '灵异', '恐怖故事', '诡异', '恐怖故事', '细思极恐'] },
   { key: 'romance-drama', name: '纯爱言情广播剧', group: '故事·民俗·助眠', keyword: '言情 广播剧', tids: 195 },
   { key: 'multi-voice', name: '多人有声剧', group: '故事·民俗·助眠', keyword: '多人有声剧', tids: 195 },
   // 儿童·国学·名著（6）
@@ -833,7 +844,7 @@ const BILI_CATEGORY_STRATEGY: Record<string, Partial<BiliSearchStrategy>> = {
   名著悦读: { keyword: '世界名著 朗读' },
   儿童故事: { keyword: '儿童睡前故事' },
   民间故事: { keyword: '民间故事 全集', kind: 'story', extraHints: ['民间故事', '民俗', '奇闻'] },
-  鬼故事: { keyword: '鬼故事 怪谈', kind: 'story', extraHints: ['鬼故事', '怪谈', '灵异', '恐怖故事'] },
+  鬼故事: { keyword: '鬼故事 怪谈', duration: 2, kind: 'story', extraHints: ['鬼故事', '怪谈', '灵异', '恐怖故事', '诡异', '细思极恐'] },
 }
 
 /** 分类是否合法（公共 4 分类 + B站专属 10 组） */
