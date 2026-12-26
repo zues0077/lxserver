@@ -5,8 +5,9 @@
  *      → data.items[].longAudio.{albumId,title,singer,imgItems,totalCount}
  *   2. 章节：GET https://app.c.nf.migu.cn/MIGUM3.0/resource/album/song/v2.0?albumId=<id>&pageNo=<n>
  *      → data.songList[]（每页 50，data.totalCount 总集数）
- *   3. 取链：GET https://app.c.nf.migu.cn/MIGUM2.0/strategy/download-url/by-songid/v1.0?formatType=PQ&songId=<songId>
- *      → data.url（明文 mp3，直链短时效，取链时现算）
+ *   3. 取链（2026-12-26 更新）：旧接口 download-url/by-songid 已被上游废弃（统一返 870001 内部错误），
+ *      改用官方试听策略接口 GET /MIGUM3.0/strategy/pc/listen/v1.0?songId=<songId>&resourceType=2&toneFlag=PQ
+ *      （请求头 channel=014X031）→ data.url（明文 mp3，直链短时效，取链时现算）。
  * 参考：Domdkw/miguMusic-api-enhanced src/modules/search_long.ts / album_song.ts。
  */
 import type { Audiobook, AudiobookChapter, AudiobookDetail } from './index'
@@ -79,10 +80,26 @@ export async function detailMigu(bookId: string, page = 1): Promise<AudiobookDet
   return { book, chapters, total, allPage: Math.max(1, Math.ceil(total / PAGE_SIZE)) }
 }
 
-/** 取明文 mp3 直链（短时效，不缓存，播放时现算） */
+/** 取明文 mp3 直链（短时效，不缓存，播放时现算），仅依赖服务端 detail 生成的 songId。 */
 export async function miguAudiobookUrl(songId: string): Promise<string> {
-  const data = await miguJson(`/MIGUM2.0/strategy/download-url/by-songid/v1.0?formatType=PQ&songId=${encodeURIComponent(songId)}`)
+  const id = String(songId || '').trim()
+  if (!id) throw new Error('咪咕有声书取链缺少 songId')
+  const data = await miguJsonWithHeaders(
+    `/MIGUM3.0/strategy/pc/listen/v1.0?songId=${encodeURIComponent(id)}&resourceType=2&toneFlag=PQ`,
+    { channel: '014X031' }
+  )
   const url = String(data?.data?.url || '')
-  if (!url) throw new Error('咪咕有声书取链为空')
+  if (!url.startsWith('http')) {
+    throw new Error(`咪咕有声书取链失败（${data?.info || data?.message || data?.code || '空'}）`)
+  }
   return url
+}
+
+async function miguJsonWithHeaders(path: string, extraHeaders: Record<string, string>): Promise<any> {
+  const resp = await fetch(`${MIGU_API}${path}`, {
+    headers: { ...MIGU_HEADERS, ...extraHeaders },
+    signal: AbortSignal.timeout(12000),
+  })
+  if (!resp.ok) throw new Error(`请求失败 ${resp.status}`)
+  return resp.json()
 }
