@@ -498,12 +498,16 @@ export async function wyPodcastCatalog(): Promise<CatalogNode[]> {
   for (const p of parents) {
     const pid = String(p.id || '')
     if (!pid) continue
+    const parentIds = new Set(parents.map((x: any) => String(x.id || '')))
     const children: CatalogNode[] = (p.subCategoryVO || [])
       .map((c: any) => {
         const id = String(c.id || '')
         // 「000」= 全部，不作为独立分类节点（父大类本身在下方补一个「全部」入口）
         if (!id || id === '000') return null
-        return { id: `wypod:${id}|secCategory`, name: String(c.name || ''), group: String(p.name || '') }
+        // 若子项 ID 本身就是播客大类 ID（如「精品播客」下的 情感3/知识11 等快捷跳转），用 category 枚举才出数据；
+        // 特例：id=6「生活」在精品播客快捷位实测为 tag 标签，secCategory/category 均为空。
+        const qType = parentIds.has(id) ? 'category' : (id === '6' && pid === '0020141111' ? 'tag' : 'secCategory')
+        return { id: `wypod:${id}|${qType}`, name: String(c.name || ''), group: String(p.name || '') }
       })
       .filter((n: CatalogNode | null): n is CatalogNode => !!n && !!n.name)
     // 父大类入口（firstQueryType=category）：如「精品播客」0020141111 是纯虚拟聚合父类（实测返回 0 本），不生成；
