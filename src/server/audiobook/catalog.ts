@@ -4,7 +4,8 @@
  * 与旧的「分类=关键词搜索」不同，这里直接对接各平台 App 的分类/榜单接口，
  * 只收匿名实测 200 的接口（依据 E:/AI/Deva/lxserver/平板已登录App接口资料库-有声书分类.md）：
  *   - 酷我：GET https://www.kuwo.cn/openapi/v1/radio/classify/getRadioInfo?type=tiaopinE...
- *     → 7 大类 87 子类，带 classifyId/categoryId；书单走 /openapi/v1/tingshu/feedData/dataListByTab?id=<classifyId>&tabId=all
+ *     → 7 大类 87 子类，带 classifyId/categoryId；书单以多页关键词搜索（过滤 startype='专辑'）为主、
+ *     原生精选 /openapi/v1/tingshu/feedData/dataListByTab?id=<classifyId>&tabId=all 中 route.type='album' 项兜底。
  *   - 咪咕：无独立九宫格，GET /bmw/page-info/v2.0?pageId=6a4b387ffda9f1204bf8e1fb
  *     + POST /bmw/page-datasource/v3.0 → 榜单/频道运营位书单（真实书籍）
  *   - QQ：从 M-Encoding:m1 请求体解出 module/method 后改投明文通道
@@ -148,32 +149,145 @@ export async function kwCatalog(): Promise<CatalogNode[]> {
 function rememberKwNodeNames(nodes: CatalogNode[]): void {
   for (const n of nodes) {
     if (n.children?.length) {
-      for (const c of n.children) kwNodeNames.set(c.id, c.name)
+      for (const c of n.children) {
+        kwNodeNames.set(c.id, c.name)
+        kwNodeMeta.set(c.id, { name: c.name, groupName: n.name })
+      }
     }
     kwNodeNames.set(n.id, n.name)
+    kwNodeMeta.set(n.id, { name: n.name })
   }
 }
 
 export async function kwShelf(nodeId: string): Promise<CatalogShelf[]> {
-  // 旧实现把分类 classifyId 传给 dataListByTab——该接口实为「单专辑分集列表」，
-  // 结果把碰巧同 ID 的专辑分集当成分类书单返回（张冠李戴）。改为按分类名走已验证的有声书专辑搜索。
+  // kwShelf 策略（2026-12-26 实测修正）：
+  // 1. dataListByTab?id=<classifyId>&tabId=all 返回的是分类页「精选 feed 卡片」（如 1546 都市传说只有 1 本），不是全量列表，不能单独用；
+  // 2. 关键词搜索 r.s?ft=album 前 20 条常被音乐专辑（startype='专辑'）占满，只搜第 1 页会被过滤成「假空」（都市传说第 1 页 20 条全为音乐，第 2~3 页才有 31 本有声小说）；
+  // 3. 因此采用「多页拉取（最多 3 页，串行）+ 剔除 startype='专辑' + 按 startype/所属组优先级排序」为主，
+  //    不足 10 本时用 dataListByTab 中 route.type==='album' 的原生精选专辑兜底合并。
   const raw = String(nodeId || '').replace(/^kw:/, '')
-  const label = kwNodeNames.get(`kw:${raw}`) || KW_CLASSIFY_NAMES[raw] || ''
+  const meta = kwNodeMeta.get(`kw:${raw}`)
+  const label = meta?.name || kwNodeNames.get(`kw:${raw}`) || KW_CLASSIFY_NAMES[raw] || ''
   if (!label) return []
-  const list = await kwShelfByKeyword(label)
-  return list.length ? [{ title: label, books: list }] : [{ title: label, books: [] }]
+  const list = await kwShelfByCategory(raw, label, meta?.groupName || '')
+  return [{ title: label, books: list }]
 }
 
 const kwNodeNames = new Map<string, string>()
+const kwNodeMeta = new Map<string, { name: string; groupName?: string }>()
 const KW_CLASSIFY_NAMES: Record<string, string> = {
   '1546': '都市传说', '1547': '文学名著', '1549': '武侠仙侠',
   '4': '儿童故事', '12': '英语启蒙', '20': '儿歌童谣',
   '1223': '小品', '1224': '戏曲综艺',
 }
-async function kwShelfByKeyword(keyword: string): Promise<Audiobook[]> {
-  const { searchAudiobooks } = require('./index')
-  const r = await searchAudiobooks('kw', keyword, 1)
-  return (r.list || []).slice(0, 40)
+
+const KW_NON_MUSIC_KINDS = new Set(['有声小说', '历史人文', '儿童', '相声曲艺', '听书', '广播剧', '脱口秀', '助眠解压', '二次元', '戏曲', '评书'])
+
+/**
+ * 酷我搜索候选项优先级打分（纯函数，便于单测）：
+ * 音乐专辑 startype='专辑' 或空标签直接淘汰；其余按与分类名/所属大类的贴合度排序。
+ */
+export function kwItemScore(item: { startype?: string }, label: string, groupName: string): number {
+  const st = String(item.startype || '').trim()
+  if (!st || st === '专辑') return -1
+  let score = KW_NON_MUSIC_KINDS.has(st) ? 20 : 10
+  if (label && st.includes(label)) score += 60
+  if (groupName && st === groupName) score += 50
+  // 有声小说大类下优先有声小说；历史人文大类下的国学经典也允许历史人文高分
+  if (groupName === '有声小说' && st === '有声小说') score += 40
+  return score
+}
+
+export function rankKwShelfItems(
+  items: Array<{ id: string | number; title: string; author?: string; cover?: string; chaptersCount?: number; startype?: string }>,
+  label: string,
+  groupName: string,
+): Audiobook[] {
+  const scored = items
+    .map((it, idx) => ({ it, idx, score: kwItemScore(it, label, groupName) }))
+    .filter((x) => x.score >= 0 && x.it.id != null && x.it.title)
+    .sort((a, b) => (b.score - a.score) || (a.idx - b.idx))
+  const seen = new Set<string>()
+  const out: Audiobook[] = []
+  for (const { it } of scored) {
+    const id = String(it.id)
+    if (seen.has(id)) continue
+    seen.add(id)
+    out.push({
+      id,
+      title: it.title,
+      author: it.author || '',
+      cover: it.cover || '',
+      chaptersCount: Number(it.chaptersCount) || 0,
+      source: 'kw',
+    })
+  }
+  return out
+}
+
+/** 从原生 dataListByTab 返回结构中提取 route.type === 'album' 的真实听书专辑（纯函数） */
+export function pickKwNativeAlbums(dataList: any[]): Audiobook[] {
+  const out: Audiobook[] = []
+  for (const x of Array.isArray(dataList) ? dataList : []) {
+    if ((x?.route?.type || x?.type) !== 'album') continue
+    const id = x?.route?.params?.albumId || x?.url || ''
+    if (!id || !x?.name) continue
+    out.push({
+      id: String(id),
+      title: String(x.name),
+      author: String(x.subtitle || ''),
+      cover: String(x.imgUrl || ''),
+      chaptersCount: Number(x.songNum) || 0,
+      source: 'kw',
+    })
+  }
+  return out
+}
+
+const sleepMs = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+
+async function kwShelfByCategory(classifyId: string, label: string, groupName: string): Promise<Audiobook[]> {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const kwSdk = require('../../modules/utils/musicSdk/kw').default || require('../../modules/utils/musicSdk/kw')
+  const candidates: Array<{ id: string | number; title: string; author?: string; cover?: string; chaptersCount?: number; startype?: string }> = []
+  // 最多拉 3 页（每页 30 条），串行且页间 300ms 间隔，避免上游限流
+  for (let page = 1; page <= 3; page++) {
+    if (page > 1) await sleepMs(300)
+    try {
+      const data = await kwSdk.extendSearch.searchAlbum(label, page, 30)
+      const rawList: any[] = data?.list || []
+      for (const it of rawList) {
+        candidates.push({
+          id: it.id,
+          title: String(it.name || ''),
+          author: String(it.artistName || ''),
+          cover: String(it.picUrl || ''),
+          chaptersCount: Number(it.size) || 0,
+          startype: String(it.startype || ''),
+        })
+      }
+      if (!rawList.length || page >= (Number(data.allPage) || 1)) break
+    } catch {
+      break
+    }
+  }
+  const ranked = rankKwShelfItems(candidates, label, groupName)
+  // 不足 10 本时用原生分类精选 feed 的真实专辑兜底补充
+  if (ranked.length < 10 && classifyId) {
+    try {
+      const fd = await getJson(`${KW_API}/openapi/v1/tingshu/feedData/dataListByTab?id=${encodeURIComponent(classifyId)}&tabId=all&pn=1&rn=20`, { headers: KW_HEADERS })
+      const nativeList = pickKwNativeAlbums(fd?.data?.data)
+      const seen = new Set(ranked.map((x) => x.id))
+      for (const b of nativeList) {
+        if (seen.has(b.id)) continue
+        seen.add(b.id)
+        ranked.push(b)
+      }
+    } catch {
+      // 精选 feed 失败不影响已搜到的真实听书书单
+    }
+  }
+  return ranked.slice(0, 40)
 }
 
 // ---------------- 咪咕 ----------------

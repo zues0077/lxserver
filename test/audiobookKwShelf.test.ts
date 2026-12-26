@@ -1,0 +1,58 @@
+/**
+ * 酷我分类书单修复契约测试（2026-12-26）：
+ * 1. startype='专辑'（音乐）一律剔除，但非音乐的有声小说/历史人文/儿童/听书等保留；
+ * 2. 同名不同 ID 分类（kw:2 儿童/国学经典 vs kw:1304 历史人文/国学经典）按所属大类优先排序，结果不再雷同；
+ * 3. dataListByTab 原生精选兜底只提取 route.type==='album' 的专辑，不把排行榜/轮播卡片当书；
+ * 4. 空书单仍不调 recordFailure（不触发 45s 负缓存）。
+ */
+import test from 'node:test'
+import assert from 'node:assert'
+import fs from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { rankKwShelfItems, pickKwNativeAlbums } from '../src/server/audiobook/catalog'
+
+test('酷我分类过滤：音乐专辑（startype=专辑/空）剔除，有声小说/历史人文保留', () => {
+  const items = [
+    { id: 'm1', title: '都市传说-流行曲', startype: '专辑' },
+    { id: 'b1', title: '午夜诡谈', startype: '有声小说' },
+    { id: 'm2', title: '纯音乐氛围', startype: '' },
+    { id: 'b2', title: '民间异闻录', startype: '历史人文' },
+  ]
+  const out = rankKwShelfItems(items, '都市传说', '有声小说')
+  assert.deepStrictEqual(out.map((x) => x.id), ['b1', 'b2'], '音乐专辑与空标签必须剔除，有声小说优先')
+  assert.ok(out.every((x) => x.source === 'kw' && x.id))
+})
+
+test('酷我同名不同分类：国学经典在儿童组与历史人文组下排序不同', () => {
+  const items = [
+    { id: 'h1', title: '资治通鉴精讲', startype: '历史人文' },
+    { id: 'c1', title: '儿童弟子规故事', startype: '儿童' },
+    { id: 'h2', title: '百家讲坛国学', startype: '历史人文' },
+  ]
+  const child = rankKwShelfItems(items, '国学经典', '儿童').map((x) => x.id)
+  const history = rankKwShelfItems(items, '国学经典', '历史人文').map((x) => x.id)
+  assert.strictEqual(child[0], 'c1', '儿童组下的国学经典应优先儿童 startype')
+  assert.strictEqual(history[0], 'h1', '历史人文组下的国学经典应优先历史人文 startype')
+  assert.notDeepStrictEqual(child, history)
+})
+
+test('酷我原生精选兜底：只取 route.type=album 的专辑，忽略排行榜/轮播/分类卡片', () => {
+  const arr = [
+    { name: '排行榜', route: { type: 'customRank', params: {} } },
+    { name: '国学历史', route: { type: 'classify', params: {} } },
+    { name: '凰权', url: '7890784', songNum: 19, imgUrl: 'http://img', route: { type: 'album', params: { albumId: '7890784' } } },
+  ]
+  const out = pickKwNativeAlbums(arr)
+  assert.strictEqual(out.length, 1)
+  assert.strictEqual(out[0].id, '7890784')
+  assert.strictEqual(out[0].title, '凰权')
+  assert.strictEqual(out[0].chaptersCount, 19)
+})
+
+test('空书单熔断契约：空结果分支不调用 recordFailure（仅异常 catch 才记录）', () => {
+  const src = fs.readFileSync(fileURLToPath(new URL('../src/server/audiobook/catalog.ts', import.meta.url)), 'utf8')
+  const start = src.indexOf("export async function getAudiobookShelf(")
+  const block = src.slice(start, src.indexOf('  } catch (e) {', start))
+  assert.ok(block.includes('不记负缓存'), '空结果分支应走不记负缓存逻辑')
+  assert.ok(!block.includes("recordFailure('shelf'"), '空结果分支内不允许调用 recordFailure')
+})
