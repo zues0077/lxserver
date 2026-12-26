@@ -53,7 +53,8 @@ export function validateSearchBody(body: any): { items: any[]; issues: ContractI
     const title = it.title ?? it.bookTitle
     if (!id || typeof id !== 'string' && typeof id !== 'number') { issues.push({ code: 'SEARCH_MISSING_ID', detail: `books[${i}] 缺少 id` }); continue }
     if (!title || typeof title !== 'string') { issues.push({ code: 'SEARCH_MISSING_TITLE', detail: `books[${i}] 缺少 title/bookTitle` }); continue }
-    if (/[\\/\r\n\0]/.test(String(id))) { issues.push({ code: 'SEARCH_BAD_ID', detail: `books[${i}] id 含非法字符` }); continue }
+    // 网关 ID 是不透明字符串（legado 协议用「hash:http://...」URL 作 id），仅拦截换行/回车/空字符/反斜杠与超长，不禁止正斜杠
+    if (/[\\\r\n\0]/.test(String(id)) || String(id).length > 512) { issues.push({ code: 'SEARCH_BAD_ID', detail: `books[${i}] id 含非法字符或超长` }); continue }
     items.push(it)
   }
   return { items, issues }

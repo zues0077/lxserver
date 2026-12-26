@@ -38,6 +38,15 @@ describe('120 交叉互验安全与路由回归守卫', () => {
     assert.ok(kwFn.includes("searchAudiobooks('kw', keyword, 1)"))
   })
 
+  it('网关契约允许 legado URL 型不透明 id（不误报 SEARCH_BAD_ID），仍拦截换行与超长', async () => {
+    const { validateSearchBody } = await import('../src/server/audiobook/gatewayContract.ts')
+    const ok = validateSearchBody({ books: [{ id: 'legado:4b37dcd8:http://example.com/a/1/2', title: '测试' }] })
+    assert.equal(ok.issues.length, 0)
+    assert.equal(ok.items.length, 1)
+    const bad = validateSearchBody({ books: [{ id: 'bad\nid', title: 'x' }, { id: 'a'.repeat(600), title: 'y' }] })
+    assert.equal(bad.issues.length, 2)
+  })
+
   it('非法分类 source 直接 400，不计入上游失败统计', () => {
     const shelfBlock = serverSrc.slice(
       serverSrc.indexOf("if (pathname === '/api/music/audiobook/catalog/shelf'"),
