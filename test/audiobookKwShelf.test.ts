@@ -56,3 +56,11 @@ test('空书单熔断契约：空结果分支不调用 recordFailure（仅异常
   assert.ok(block.includes('不记负缓存'), '空结果分支应走不记负缓存逻辑')
   assert.ok(!block.includes("recordFailure('shelf'"), '空结果分支内不允许调用 recordFailure')
 })
+
+test('网易云 firstQueryType 枚举：传字符串 tag/secCategory/category，旧数字 1/2 映射后不再直传上游', () => {
+  const src = fs.readFileSync(fileURLToPath(new URL('../src/server/audiobook/catalog.ts', import.meta.url)), 'utf8')
+  assert.ok(src.includes("const queryType = t.resourceType === 'secCategory' ? 'secCategory' : 'tag'"), '听书树必须生成字符串枚举')
+  assert.ok(src.includes("if (firstQueryType === '1') firstQueryType = 'tag'"), '兼容旧节点 id |1 后缀并转为 tag')
+  const urlLine = src.split('\n').find((l) => l.includes('/api/dj/radio/category/indep/radio/list?') && l.includes('encodeURIComponent(firstQueryType)')) || ''
+  assert.ok(urlLine && !urlLine.includes('firstQueryType=1&'), 'URL 不得再把 1 直接作为 firstQueryType')
+})

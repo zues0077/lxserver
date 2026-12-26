@@ -75,8 +75,7 @@ export interface CatalogNode {
 export const ALLOW_KINDS: ContentKind[] = ['audiobook', 'xiangsheng', 'opera', 'radio-drama', 'unknown']
 export const EXCLUDE_KINDS: ContentKind[] = ['podcast', 'music-news']
 export const NODE_POLICY: Record<string, { contentKind?: ContentKind; blockReason?: string; rename?: string }> = {
-  'kw:1219': { contentKind: 'unknown', blockReason: 'content-mismatch-zero-chapters' },
-  'kw:1217': { contentKind: 'unknown', blockReason: 'content-mismatch-zero-chapters' },
+  // 注：kw:1217(相声)/kw:1219(评书) 早年因旧接口误用被误标 zero-chapters，2026-12-26 实测均为上百集真实专辑，已解封
   'kw:1548': { contentKind: 'unknown', blockReason: 'thin-or-misnamed' },
   'kw:42': { contentKind: 'unknown', blockReason: 'thin-or-misnamed', rename: '听书焦点' },
   'qq:168': { contentKind: 'podcast', blockReason: 'podcast-not-in-audiobook' },
@@ -120,8 +119,8 @@ export async function kwCatalog(): Promise<CatalogNode[]> {
   const url = `${KW_API}/openapi/v1/radio/classify/getRadioInfo?kweexVersion=1.3.4&feiyan=1&apiv=3&type=tiaopinE&f=web`
   const data = await getJson(url, { headers: KW_HEADERS })
   const roots = (data?.data?.child || []).find((x: any) => x.type === 'all_radio_classify')?.child || []
-  // 内容边界黑名单（维持 D5/D6 策略节点过滤）
-  const BLOCKED_KW = ['1219', '1217', '1548', '42']
+  // 内容边界黑名单（维持 D5/D6 策略节点过滤；1217/1219 已实测解封）
+  const BLOCKED_KW = ['1548', '42']
   const blocked = (n: CatalogNode): boolean => BLOCKED_KW.includes(n.nativeId || '') || !!NODE_POLICY[n.id]?.blockReason
   const list = roots.map((g: any) => {
     const p = g?.route?.params?.url?.params || {}
@@ -244,17 +243,24 @@ export function pickKwNativeAlbums(dataList: any[]): Audiobook[] {
   return out
 }
 
+// 薄分类补搜词（实测「现代言情」「儿歌童谣」原词前 90 条几乎全是音乐，加后缀词后第 1 页就有 12~28 本有声书）
+const KW_FALLBACK_KEYWORDS: Record<string, string[]> = {
+  '1554': ['校园言情小说'],
+  '1561': ['现代言情小说'],
+  '20': ['儿歌'],
+  '1639': ['黄梅戏经典'],
+  '1661': ['佛经'],
+}
+
 const sleepMs = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
-async function kwShelfByCategory(classifyId: string, label: string, groupName: string): Promise<Audiobook[]> {
+async function kwSearchPages(kw: string, pages: number, candidates: Array<{ id: string | number; title: string; author?: string; cover?: string; chaptersCount?: number; startype?: string }>): Promise<void> {
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const kwSdk = require('../../modules/utils/musicSdk/kw').default || require('../../modules/utils/musicSdk/kw')
-  const candidates: Array<{ id: string | number; title: string; author?: string; cover?: string; chaptersCount?: number; startype?: string }> = []
-  // 最多拉 3 页（每页 30 条），串行且页间 300ms 间隔，避免上游限流
-  for (let page = 1; page <= 3; page++) {
+  for (let page = 1; page <= pages; page++) {
     if (page > 1) await sleepMs(300)
     try {
-      const data = await kwSdk.extendSearch.searchAlbum(label, page, 30)
+      const data = await kwSdk.extendSearch.searchAlbum(kw, page, 30)
       const rawList: any[] = data?.list || []
       for (const it of rawList) {
         candidates.push({
@@ -271,7 +277,21 @@ async function kwShelfByCategory(classifyId: string, label: string, groupName: s
       break
     }
   }
-  const ranked = rankKwShelfItems(candidates, label, groupName)
+}
+
+async function kwShelfByCategory(classifyId: string, label: string, groupName: string): Promise<Audiobook[]> {
+  const candidates: Array<{ id: string | number; title: string; author?: string; cover?: string; chaptersCount?: number; startype?: string }> = []
+  // 最多拉 3 页（每页 30 条），串行且页间 300ms 间隔，避免上游限流
+  await kwSearchPages(label, 3, candidates)
+  let ranked = rankKwShelfItems(candidates, label, groupName)
+  // 仍不足 8 本时，串行补搜更精准的非音乐关键词（过滤音乐后合并去重）
+  const extraKws = KW_FALLBACK_KEYWORDS[classifyId] || []
+  for (const kw of extraKws) {
+    if (ranked.length >= 8) break
+    await sleepMs(300)
+    await kwSearchPages(kw, 2, candidates)
+    ranked = rankKwShelfItems(candidates, label, groupName)
+  }
   // 不足 10 本时用原生分类精选 feed 的真实专辑兜底补充
   if (ranked.length < 10 && classifyId) {
     try {
@@ -338,7 +358,7 @@ export async function mgShelf(dataId: string): Promise<CatalogShelf[]> {
       source: 'mg',
       description: it.txt2 ? String(it.txt2) : undefined,
     }))
-  return [{ title: '榜单书单', books }]
+  return [{ title: '榜单书单', books: uniqBooks(books) }]
 }
 
 // ---------------- QQ ----------------
@@ -416,7 +436,7 @@ export async function qqShelf(classId = '218'): Promise<CatalogShelf[]> {
       })))
     if (bs.length) shelves.push({ title, books: bs })
   }
-  return shelves.length ? shelves : [{ title: String(d.ClassHeadInfo?.Title || '分类书单'), books }]
+  return shelves.length ? shelves : [{ title: String(d.ClassHeadInfo?.Title || '分类书单'), books: uniqBooks(books) }]
 }
 
 // ---------------- 网易云 ----------------
@@ -448,8 +468,9 @@ export async function wyCatalog(): Promise<CatalogNode[]> {
       .map((c: any) => {
         const t = c.categoryTag || c
         const id = String(t.resourceId || '')
-        // 按实测 resourceType 编码 tag=1 / secCategory=2；书单接口 firstQueryType 须与之一致
-        const queryType = t.resourceType === 'secCategory' ? '2' : '1'
+        // 2026-12-26 实测真机抓包（APM /xeapi/dj/radio/category/indep/radio/list）：
+        // 上游 firstQueryType 接收字符串 'tag' / 'secCategory'；旧代码传 '1'/'2' 被上游忽略，返回全站随机推荐池（200条）。
+        const queryType = t.resourceType === 'secCategory' ? 'secCategory' : 'tag'
         return id ? { id: `wy:${id}|${queryType}`, name: String(t.resourceName || '') } : null
       })
       .filter((n: CatalogNode | null): n is CatalogNode => !!n && !!n.name)
@@ -480,12 +501,19 @@ export async function wyPodcastCatalog(): Promise<CatalogNode[]> {
     const children: CatalogNode[] = (p.subCategoryVO || [])
       .map((c: any) => {
         const id = String(c.id || '')
-        // 「000」= 全部，按分组标题渲染，不作为独立分类节点
+        // 「000」= 全部，不作为独立分类节点（父大类本身在下方补一个「全部」入口）
         if (!id || id === '000') return null
-        return { id: `wypod:${id}|1`, name: String(c.name || ''), group: String(p.name || '') }
+        return { id: `wypod:${id}|secCategory`, name: String(c.name || ''), group: String(p.name || '') }
       })
       .filter((n: CatalogNode | null): n is CatalogNode => !!n && !!n.name)
-    if (children.length) out.push({ id: `wypod:${pid}`, name: String(p.name || ''), group: String(p.name || ''), children })
+    // 父大类入口（firstQueryType=category）：如「精品播客」0020141111 是纯虚拟聚合父类（实测返回 0 本），不生成；
+    // 普通大类（如 情感 id=3、知识 id=11）以「<大类名>·全部」形式提供大类全集入口
+    const parentEntries: CatalogNode[] = pid && pid !== '0020141111'
+      ? [{ id: `wypod:${pid}|category`, name: `${p.name || ''}·全部`, group: String(p.name || '') }]
+      : []
+    if (children.length || parentEntries.length) {
+      out.push({ id: `wypod:${pid}`, name: String(p.name || ''), group: String(p.name || ''), children: [...parentEntries, ...children] })
+    }
   }
   return out
 }
@@ -497,11 +525,16 @@ export async function wyShelf(nodeId: string): Promise<CatalogShelf[]> {
   const raw = isPodcast ? nodeId.slice(6) : (nodeId.startsWith('wy:') ? nodeId.slice(3) : nodeId)
   const tag = raw.split('|')
   const firstQueryId = tag[0]
-  const firstQueryType = tag[1] || '1'
+  // firstQueryType 枚举实测：听书 tag='tag'、二级分类 'secCategory'；播客大类='category'、播客二级标签='secCategory'
+  // 兼容旧格式数字 '1'/'2'：旧链接/缓存里的 |1 一律按 'tag' 处理、|2 按 'secCategory' 处理（不可再传给上游 '1'/'2'）
+  let firstQueryType = tag[1] || 'tag'
+  if (firstQueryType === '1') firstQueryType = 'tag'
+  else if (firstQueryType === '2') firstQueryType = 'secCategory'
+  if (!['tag', 'secCategory', 'category'].includes(firstQueryType)) firstQueryType = isPodcast ? 'secCategory' : 'tag'
   if (!firstQueryId) return []
   const url = `${WY_API}/api/dj/radio/category/indep/radio/list?limit=20&sortType=rcmd&firstQueryId=${encodeURIComponent(firstQueryId)}&firstQueryType=${encodeURIComponent(firstQueryType)}&secQueryId=&secQueryType=&fromRN=1`
   const data = await getJson(url, { headers })
-  const books: Audiobook[] = (data?.data?.radioList || [])
+  const books: Audiobook[] = uniqBooks((data?.data?.radioList || [])
     .map((it: any): Audiobook => ({
       id: String(it.id || ''),
       title: String(it.name || ''),
@@ -511,6 +544,7 @@ export async function wyShelf(nodeId: string): Promise<CatalogShelf[]> {
       source: 'wy' as const,
     }))
     .filter((b: Audiobook) => b.id && b.title)
+  )
   return books.length ? [{ title: '分类书单', books }] : []
 }
 
