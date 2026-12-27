@@ -596,7 +596,7 @@
         if (isMg) {
             nBox.innerHTML = `<div class="flex items-center gap-2 overflow-x-auto hide-scrollbar pt-1">
                 ${catalogTagHtml('', '热门推荐', activeId === '', '', true)}
-                ${nodes.map((n) => catalogTagHtml(n.id, shortCatalogRankName(n.name), activeId === n.id, n.name, false)).join('')}
+                ${nodes.filter((n) => n.name && !/^\(榜单 \d+\)$/.test(n.name.trim())).map((n) => catalogTagHtml(n.id, shortCatalogRankName(n.name), activeId === n.id, n.name, false)).join('')}
             </div>
             <div class="text-xs t-text-muted mt-2">提示：胶囊显示简短榜名，鼠标悬停可见完整标题。</div>`
             return
@@ -622,6 +622,25 @@
         else if (state.catalogGroup) visibleGroups = namedGroups.filter((g) => g.name === state.catalogGroup)
         else if (state.catalogNode) visibleGroups = namedGroups.filter((g) => g.items.some((n) => n.id === activeId)).slice(0, 2)
         else if (isBili) visibleGroups = namedGroups
+        else visibleGroups = namedGroups
+
+        // G5-1：按 title+sourceLabel 去重（热门 176→164、qq:192 217→199），
+        // 避免同一分类在不同组重复挂载导致双高亮；保留首个具体业务组条目。
+        // 互审修正：key 带 group，允许「同名不同组」保留（如酷我两个「国学经典」），
+        // 只消掉同一组内的重复挂载。
+        const dedupVisibleGroups = []
+        const seenTitleId = new Set()
+        for (const g of visibleGroups) {
+            const items = []
+            for (const n of g.items) {
+                const key = `${curSrc}|${g.name}|${n.name || ''}|${sourceLabelOf(curSrc)}`
+                if (seenTitleId.has(key)) continue
+                seenTitleId.add(key)
+                items.push(n)
+            }
+            if (items.length) dedupVisibleGroups.push({ ...g, items })
+        }
+        visibleGroups = dedupVisibleGroups
 
         if (visibleGroups.length) {
             html += `<div class="pt-2 border-t t-border-main" style="display:flex;flex-direction:column;gap:10px">
@@ -826,7 +845,7 @@
             const visible = list.filter((s) => !isLocked(s))
             state.lockedSources = list.filter(isLocked)
             const lockedNote = $('ab-account-locked')
-            if (lockedNote) {
+            if (lockedNote && lockedNote.dataset.lockKind !== 'expired' && lockedNote.dataset.lockKind !== 'bind') {
                 if (state.lockedSources.length) {
                     lockedNote.classList.remove('hidden')
                     lockedNote.textContent = `${state.lockedSources.length} 个有声书源需要绑定平台账号后使用`
@@ -1281,8 +1300,9 @@
     function payNotice(c) {
         const cap = state.sourceCaps && (state.sourceCaps[c.source] || state.sourceCaps[state.detail?.source] || state.sourceCaps[state.source])
         const expired = cap && cap.expired
+        const healthStatus = cap && cap.account ? (cap.health === true && !expired) : null
         const bound = cap && cap.account && cap.member
-        const msg = expired
+        const msg = expired || healthStatus === false
             ? `平台账号登录态已失效，请重新导入/扫码后再试「${payLabelOfChapter(c)}」权益`
             : bound
                 ? `该章节需「${payLabelOfChapter(c)}」或单独购买，当前账号权益可能不含本专辑`
@@ -1293,7 +1313,8 @@
         const btn = $('ab-account-locked')
         if (btn) {
             btn.classList.remove('hidden')
-            btn.textContent = expired ? '去平台账号页重登' : '去平台账号页绑定'
+            btn.dataset.lockKind = (expired || healthStatus === false) ? 'expired' : 'bind'
+            btn.textContent = (expired || healthStatus === false) ? '去平台账号页重登' : '去平台账号页绑定'
         }
     }
 

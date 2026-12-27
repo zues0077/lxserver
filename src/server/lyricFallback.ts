@@ -23,6 +23,7 @@ import { getTrackLyric as getSodaTrackLyric } from './extraSources/soda'
 import { fetchSubtitleLyric } from './extraSources/bilibili'
 import { durationSeconds, lyricCacheKey, pickBest, plainToLrc, scoreCandidate } from '@/utils/lyricMatch'
 import { resolveMatchTarget } from './xiaoai/musicMatch'
+import { fetchKugouLyric } from './kugouLyric'
 
 const musicSdk: any = musicSdkRaw as any
 
@@ -206,6 +207,16 @@ async function biliSubtitleLyric(target: LyricTarget): Promise<LyricPayload | nu
 async function kgliteLyric(target: LyricTarget): Promise<LyricPayload | null> {
   const hash = String(target.hash || target.songmid || '').trim()
   if (!hash) return null
+  // G4-2：先走 lyrics.kugou.com 两步明文链路（hash 精确匹配 + 短时效 accesskey + KRC→LRC）
+  const direct = await withTimeout(
+    fetchKugouLyric(hash, {
+      albumAudioId: (target as any).albumAudioId,
+      durationSec: durationSeconds(target.interval) || undefined,
+      keyword: target.name ? `${target.name}${target.singer ? `-${target.singer}` : ''}` : undefined,
+    }),
+    PER_SOURCE_MS,
+  )
+  if (direct) return { lyric: direct.lyric, tlyric: direct.tlyric, rlyric: direct.rlyric, lxlyric: direct.lxlyric, _fallbackFrom: 'kugou:lyrics' }
   const data = await withTimeout(
     callSdkLyric('kg', {
       name: target.name,

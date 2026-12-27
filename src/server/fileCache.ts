@@ -740,6 +740,12 @@ const safeRenameSync = (src: string, dst: string) => {
 export const normalizeSongId = (songInfo: any): string => {
     let id = String(songInfo.songmid || songInfo.songId || songInfo.id || '')
     const source = songInfo.source || 'unknown'
+    // G5-2：有声书章节的纯数字 ID 在 mg/qq/wy 跨书会碰撞；缓存/队列身份用
+    // `${source}:${scope}:${bookId}:${id}` 隔离，进度键 `${source}:${bookId}` 完全不变。
+    const ab = songInfo._abProgress
+    if (ab && ab.source && ab.bookId && id) {
+        return `${ab.source}:audiobook:${ab.bookId}:${id}`
+    }
     if (id && !id.includes('_') && source !== 'unknown') {
         id = `${source}_${id}`
     }

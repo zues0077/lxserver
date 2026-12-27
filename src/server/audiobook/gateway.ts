@@ -14,6 +14,10 @@ import { validateSearchBody, validateChaptersBody, validateAudioBody } from './g
 import * as abThrottle from './throttle'
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36'
+/** G6-1：默认校验证书；仅显式设 0/false 才放松（自建自签环境逃生舱） */
+const TLS_VERIFY = !/^(0|false|no)$/i.test(String(process.env.AUDIOBOOK_GATEWAY_TLS_VERIFY ?? 'true'))
+/** G6-1：网关响应体 10MB 上限，防异常大包打爆内存 */
+const GATEWAY_MAX_BODY = 10 * 1024 * 1024
 
 /**
  * 网关配置：后台「平台账号」页保存的值优先，未配置时回退容器环境变量（兼容既有部署）。
@@ -38,10 +42,18 @@ function gwRequest(pathAndQuery: string, timeoutMs = 12000): Promise<GwResult> {
         headers.Authorization = 'Basic ' + Buffer.from(`${cfg.user}:${cfg.pass}`).toString('base64')
       }
       const req = mod.request(url, {
-        method: 'GET', headers, rejectUnauthorized: false, timeout: timeoutMs,
+        method: 'GET', headers, rejectUnauthorized: TLS_VERIFY, timeout: timeoutMs,
       }, (res) => {
         const chunks: Buffer[] = []
-        res.on('data', (c: Buffer) => chunks.push(Buffer.from(c)))
+        let total = 0
+        res.on('data', (c: Buffer) => {
+          total += c.length
+          if (total > GATEWAY_MAX_BODY) {
+            req.destroy(new Error('网关响应超过 10MB 上限'))
+            return
+          }
+          chunks.push(Buffer.from(c))
+        })
         res.on('end', () => {
           const raw = Buffer.concat(chunks).toString('utf-8')
           let body: any = null

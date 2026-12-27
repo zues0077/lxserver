@@ -102,10 +102,13 @@ function applyNodePolicy(node: CatalogNode): CatalogNode {
     blockReason: pol.blockReason,
   }
 }
+// G5-1：contentKind 在代码层执行内容边界（有声书 ≠ 播客/音乐专辑/歌单）；
+// EXCLUDE_KINDS 只作用于 QQ 节点，独立播客树（wy:podcast/wypod:、kw:podcast）按 branch 放行。
 function isNodeAllowed(node: CatalogNode): boolean {
-  const pol = NODE_POLICY[node.id]
-  if (pol?.blockReason) return false
-  if (pol?.contentKind && EXCLUDE_KINDS.includes(pol.contentKind)) return false
+  if (node.blockReason) return false
+  if (node.branch === 'podcast') return true
+  const kind = NODE_POLICY[node.id]?.contentKind || node.contentKind
+  if (kind && EXCLUDE_KINDS.includes(kind) && node.id.startsWith('qq:')) return false
   return true
 }
 export interface CatalogPlatform { source: string; name: string; nodes: CatalogNode[] }
@@ -638,7 +641,7 @@ export async function wyShelf(nodeId: string): Promise<CatalogShelf[]> {
 
 // ---------------- 统一出口 ----------------
 let catalogCache: { at: number; data: CatalogPlatform[] } | null = null
-const CATALOG_TTL = 30 * 60 * 1000
+const CATALOG_TTL = 6 * 60 * 60 * 1000
 const shelfInflight = new Map<string, Promise<CatalogShelf[]>>()
 function setBoundedCache(map: Map<string, { at: number; shelves: CatalogShelf[] }>, key: string, value: { at: number; shelves: CatalogShelf[] }, limit = 200) {
   if (map.size >= limit) {
@@ -689,13 +692,20 @@ export async function getAudiobookCatalog(): Promise<CatalogPlatform[]> {
   if (neg.blocked) throw new Error(`分类树上游暂不可用（${Math.ceil(neg.retryAfterMs / 1000)}s 后重试）: ${neg.message}`)
   try {
     return await abThrottle.dedupe('catalog:all', async () => {
-      const [kw, mg, wy, wyPod, bili] = await Promise.all([
-        kwCatalog().catch(() => [] as CatalogNode[]),
-        mgCatalog().catch(() => [] as CatalogNode[]),
-        wyCatalog().catch(() => [] as CatalogNode[]),
-        wyPodcastCatalog().catch(() => [] as CatalogNode[]),
-        biliCatalog().catch(() => [] as CatalogNode[]),
-      ])
+      // G5-2：分类树 5 个上游按 400ms 串行闸门依次拉取（不再 Promise.all 并发打风控）
+      const tasks: Array<() => Promise<CatalogNode[]>> = [
+        () => kwCatalog().catch(() => [] as CatalogNode[]),
+        () => mgCatalog().catch(() => [] as CatalogNode[]),
+        () => wyCatalog().catch(() => [] as CatalogNode[]),
+        () => wyPodcastCatalog().catch(() => [] as CatalogNode[]),
+        () => biliCatalog().catch(() => [] as CatalogNode[]),
+      ]
+      const results: CatalogNode[][] = []
+      for (let i = 0; i < tasks.length; i++) {
+        if (i > 0) await abThrottle.throttle('catalog', 400)
+        results.push(await tasks[i]())
+      }
+      const [kw, mg, wy, wyPod, bili] = results
       const platforms: CatalogPlatform[] = [
         { source: 'kw', name: '酷我', nodes: kw.filter(isNodeAllowed).map((n) => ({ ...n, branch: n.branch || 'book' })) },
         { source: 'bili', name: 'B站', nodes: bili.filter(isNodeAllowed) },

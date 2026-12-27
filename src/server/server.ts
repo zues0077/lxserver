@@ -12115,9 +12115,11 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             // 不产 purchase，付费统一归 vip + 保守文案；取链后结构化错误码区分 VIP_REQUIRED/UNAVAILABLE。
             const isAbChapter = !!_abNoCrossBookSwitch
             const abReason = isAbChapter
-              ? (reason === 'VIP_REQUIRED' || /104003|needPay|buy_key|VIP/i.test(errText)
-                ? 'VIP_REQUIRED'
-                : 'UNAVAILABLE')
+              ? (reason === 'VIP_REQUIRED' || reason === 'UNAVAILABLE'
+                ? reason
+                : /104003|needPay|buy_key|VIP/i.test(errText)
+                  ? 'VIP_REQUIRED'
+                  : 'UNAVAILABLE')
               : ''
             // G9-1：有声书章节取链失败回填统计（不新增上游请求）
             if (abReason) audiobookStats.recordUrlFail(abReason)

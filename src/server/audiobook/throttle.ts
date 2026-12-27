@@ -11,14 +11,14 @@ const inflight = new Map<string, Promise<any>>()
 
 const NEG_TTL_MS = 45 * 1000
 const SOURCE_MIN_GAP_MS: Record<string, number> = {
-  bili: 1800,
+  bili: 1500,
   'gateway:fanqie': 400,
   'gateway:qtfm': 400,
   'gateway:bookan': 400,
   'gateway:lizhi': 400,
   tingreader: 150,
 }
-const DEFAULT_GAP_MS = 250
+const DEFAULT_GAP_MS = 300
 
 export function failureKey(scope: string, source: string, key = ''): string {
   return `${scope}|${source}|${key}`
@@ -44,8 +44,8 @@ export function clearFailure(scope: string, source: string, key = ''): void {
   failures.delete(failureKey(scope, source, key))
 }
 
-export async function throttle(source: string): Promise<void> {
-  const gap = SOURCE_MIN_GAP_MS[source] ?? DEFAULT_GAP_MS
+export async function throttle(source: string, minGapMs?: number): Promise<void> {
+  const gap = minGapMs ?? SOURCE_MIN_GAP_MS[source] ?? DEFAULT_GAP_MS
   const last = lastAt.get(source) || 0
   const wait = gap - (Date.now() - last)
   if (wait > 0) await new Promise(r => setTimeout(r, wait))

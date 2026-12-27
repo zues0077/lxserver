@@ -25,6 +25,7 @@
 
 import crypto from 'crypto'
 import { request, withTimeout, extFromUrl } from '../http'
+import { classifyKugouPrivilege, pickKugouCdnUrls, toAudiobookReason } from '../kugouPrivilege'
 import type { AccountResolveResult, AccountInfo } from '../types'
 
 const PC_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36'
@@ -145,10 +146,20 @@ async function tryGatewayOnce(
   })
 
   const body: any = resp.body || {}
-  const urls: any = body?.url
-  if (typeof urls === 'string' && urls) return urls
-  if (Array.isArray(urls)) {
-    for (const u of urls) if (typeof u === 'string' && u) return u
+  const urls = pickKugouCdnUrls(body)
+  if (urls.length) return urls[0]
+  // G2-2：统一映射酷狗 tracker 失败归因，供 /api/music/url 结构化错误码使用
+  const code = classifyKugouPrivilege(body, quality)
+  const reason = toAudiobookReason(code)
+  if (reason) {
+    const err: any = new Error(`酷狗取链受限（${reason}${code ? `:${code}` : ''}）`)
+    err.reason = reason
+    err.kugouReason = code
+    throw err
+  }
+  // 失败响应没有可识别的权益码时，只记日志、不抛 reason（避免误判 UNAVAILABLE 回填单章）
+  if (Number(body?.status ?? 0) !== 1 && process.env.LX_KG_DEBUG) {
+    console.warn(`[KG] tracker 失败未归类：status=${body.status ?? '-'} error_code=${body.error_code ?? '-'}`)
   }
   return ''
 }
@@ -206,6 +217,7 @@ export async function resolve(songInfo: any, quality: string, cookie: string): P
   if (!hash) return { ok: false, error: '歌曲缺少酷狗 hash，无法用账号取链' }
 
   // 1) 登录取流（网关 v5/url，带登录态 + 安卓客户端签名）
+  let kugouReason = ''
   try {
     // 按请求音质从高到低尝试；默认 128 保证免费曲出链
     const chain = quality === '128k' ? [128] : [320, 128]
@@ -223,7 +235,10 @@ export async function resolve(songInfo: any, quality: string, cookie: string): P
     if (url) {
       return { ok: true, url, quality, isVip: true, via: 'gateway:v5/url', ext: extFromUrl(url) }
     }
-  } catch { /* 登录取流不可用，继续兜底 */ }
+  } catch (e: any) {
+    if (e?.reason) kugouReason = String(e.reason)
+    else console.warn(`[KG] 登录取流异常，转匿名兜底：${e?.message || e}`)
+  }
 
   // 2) 匿名兜底
   try {
@@ -235,5 +250,10 @@ export async function resolve(songInfo: any, quality: string, cookie: string): P
     return { ok: false, error: `酷狗取链失败：${e.message}` }
   }
 
+  if (kugouReason) {
+    const err: any = new Error(`酷狗未返回可用链接（${kugouReason}）`)
+    err.reason = kugouReason
+    throw err
+  }
   return { ok: false, error: '酷狗未返回可用链接（多为付费曲目，或 Cookie 缺 t/KugooID、已过期）' }
 }

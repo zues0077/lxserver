@@ -45,6 +45,10 @@ test('账号显隐：能力位只回布尔且 /sources 暴露 capabilities', () 
   assert.ok(mgrSrc.includes('state.sourceCaps'), '前端未消费能力位')
   assert.ok(mgrSrc.includes('state.lockedSources'), '前端未分组锁定源')
   assert.ok(htmlSrc.includes('id="ab-account-locked"'), '缺账号页入口按钮')
+  assert.ok(accountSrc.includes('health?: boolean'), '能力位缺只读 health 布尔')
+  assert.ok(accountSrc.includes('health: account && !platformHealthExpired(p.id)'), '平台能力位未回填 health')
+  assert.ok(mgrSrc.includes('cap.health === true && !expired'), 'payNotice 未消费 health 布尔')
+  assert.ok(mgrSrc.includes("btn.dataset.lockKind"), '#ab-account-locked 未标独立锁定态，易被重渲染覆盖')
 })
 
 test('统一权限提示：free/vip/preview/unavailable 四态与平台文案', () => {

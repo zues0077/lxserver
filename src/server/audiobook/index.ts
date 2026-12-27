@@ -508,6 +508,11 @@ async function wyBookMeta(bookId: string, fallback: Audiobook): Promise<Audioboo
         }
       }
     }
+    // G4-1：搜索缓存只读回填（只认非空字段，绝不把空值固化进缓存）
+    for (const [, entry] of wySearchMeta) {
+      const b = entry.book
+      if (b.source === 'wy' && String(b.id) === id && (b.title || b.cover || b.author)) return b
+    }
     // 按书名反查 searchRadio；书名为空时直接用 bookId 搜（cloudsearch type=1009 接受纯数字 rid）
     const keyword = fallback.title || id
     if (!keyword) return null
@@ -534,7 +539,8 @@ async function searchWy(keyword: string, page: number): Promise<{ list: Audioboo
   const data = await wySdk.djRadio.searchRadio(keyword, page, 20)
   for (const it of data.list || []) {
     const b = normalizeAudiobook(it, 'wy')
-    wySearchMeta.set(b.id, { at: Date.now(), book: b })
+    // G4-1 互审：只缓存非空元数据，避免空标题/空封面固化进搜索缓存
+    if (b.title || b.cover || b.author) wySearchMeta.set(b.id, { at: Date.now(), book: b })
   }
   if (wySearchMeta.size > 500) {
     for (const k of wySearchMeta.keys()) {
