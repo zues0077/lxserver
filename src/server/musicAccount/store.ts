@@ -105,8 +105,8 @@ export interface StoredAccountItem {
   keepaliveFailCount?: number
   /**
    * QQ 音乐 App 长期凭证（独立于上方取链 Cookie cookie 字段，AES-256-GCM 加密 JSON）。
-   * 结构：{ openid, access_token, refresh_token, musicid, disabled?: boolean, disabledReason?: string, updatedAt?: number }
-   * 只有导入长期 token 成功校验后才写入；网页取链 Cookie 更新/重扫时绝不被覆盖或清空。
+   * 结构：{ openid, access_token, refresh_token, musicid, oauthCookie?, disabled?: boolean, disabledReason?: string, updatedAt?: number }
+   * 由 QQ 扫码换票（oauthCookie 存 p_skey 自续）或手工导入长期 token 校验后写入；网页取链 Cookie 更新/重扫时绝不被覆盖或清空。
    */
   appSessionEnc?: string
 }
@@ -158,6 +158,7 @@ export interface AccountItemView {
     updatedAt: number | null
     disabled: boolean
     disabledReason: string | null
+    source: 'qr' | 'token'
   }
 }
 
@@ -425,6 +426,7 @@ export function listAccounts(): Array<{
             updatedAt: appSess.updatedAt || null,
             disabled: appSess.disabled === true,
             disabledReason: appSess.disabledReason || null,
+            source: (appSess.oauthCookie ? 'qr' : 'token') as 'qr' | 'token',
           },
         } : {}),
       }
@@ -920,6 +922,8 @@ export interface QqAppSessionPayload {
   access_token: string
   refresh_token: string
   musicid: string
+  /** QQ 扫码登录得到的完整 OAuth Cookie（含长期有效的 p_skey），用于服务端自 mint code 换 159 位 App musickey */
+  oauthCookie?: string
   disabled?: boolean
   disabledReason?: string
   updatedAt?: number
@@ -935,6 +939,7 @@ function readAppSessionPayload(enc: string | undefined): QqAppSessionPayload | n
       access_token: String(parsed.access_token),
       refresh_token: String(parsed.refresh_token),
       musicid: String(parsed.musicid),
+      ...(parsed.oauthCookie ? { oauthCookie: String(parsed.oauthCookie) } : {}),
       disabled: parsed.disabled === true,
       disabledReason: parsed.disabledReason ? String(parsed.disabledReason) : undefined,
       updatedAt: Number(parsed.updatedAt || 0) || undefined,

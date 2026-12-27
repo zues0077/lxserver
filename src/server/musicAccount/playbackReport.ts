@@ -13,8 +13,9 @@
  *   - mg：咪咕畅听点亮 /user/record/api/listen-freely/report/v1.0（V005 签名），见 miguListenFreelyReport。
  *     只在咪咕畅听模式内触发，按场景 sceneId 累计点亮；默认关。
  *   - tx：QQ 音乐，成对发 ListeningMusicReport（richFlag.listening）+ ReportPlayRecentlyInfo（最近播放），
- *     凭证用独立的 App 长期 token（appSession）自换 App musickey，与网页取链 Cookie 完全解耦，见 qqListeningReport.ts。
- *     默认关（需先在面板导入 App 凭证再开启）；微信登录号平台硬拒（405 wx login）会自动关闭该号上报。
+ *     凭证用独立的 App 会话（appSession：QQ 扫码后靠 p_skey 自动 mint code 换 159 位 musickey，也兼容手工 token），
+ *     与网页取链 Cookie 完全解耦，见 qqListeningReport.ts。
+ *     默认关（需先在面板扫码或导入 App 凭证再开启）；微信登录号平台硬拒（405 wx login）会自动关闭该号上报。
  *
  * 判定口径（用户 2026-12-23 定稿）：
  *   - 只有「账号取链」成功的播放才报：/api/music/url 返回 sourceId === 'account:<source>'；

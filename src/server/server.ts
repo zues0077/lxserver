@@ -15485,6 +15485,62 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         return
       }
 
+      // QQ 听歌上报 App 凭证扫码（独立会话，绝不写网页取链 Cookie）：start / poll / close
+      if (pathname === '/api/music/accounts/qq-app-qr/start' && req.method === 'POST') {
+        const auth = req.headers['x-frontend-auth']
+        if (auth !== global.lx.config['admin.password']) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        musicAccount.startQqAppQrLogin().then(payload => {
+          res.writeHead(payload.ok ? 200 : 400, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+          res.end(JSON.stringify({ success: payload.ok, data: payload, error: payload.error }))
+        }).catch(e => {
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, error: e?.message || String(e) }))
+        })
+        return
+      }
+
+      if (pathname === '/api/music/accounts/qq-app-qr/poll' && req.method === 'GET') {
+        const auth = req.headers['x-frontend-auth']
+        if (auth !== global.lx.config['admin.password']) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        const session = new URL(req.url || '', 'http://localhost').searchParams.get('session') || ''
+        musicAccount.pollQqAppQrLogin(session).then(payload => {
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+          res.end(JSON.stringify({ success: true, data: payload }))
+        }).catch(e => {
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: true, data: { ok: false, status: 'failed', message: e?.message || String(e) } }))
+        })
+        return
+      }
+
+      if (pathname === '/api/music/accounts/qq-app-qr/close' && req.method === 'POST') {
+        const auth = req.headers['x-frontend-auth']
+        if (auth !== global.lx.config['admin.password']) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        void readBody(req).then(body => {
+          try {
+            const { session } = JSON.parse(body || '{}')
+            res.writeHead(200, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify(musicAccount.closeQqAppQrLogin(String(session || ''))))
+          } catch {
+            res.writeHead(200, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ success: true }))
+          }
+        })
+        return
+      }
+
       // 手机验证码登录：取图形验证码（咪咕这类每次都要答算术题的平台）
       if (pathname === '/api/music/accounts/sms/captcha' && req.method === 'POST') {
         const auth = req.headers['x-frontend-auth']
