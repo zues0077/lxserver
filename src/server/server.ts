@@ -14909,7 +14909,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             neteaseBenefitsReport: musicAccount.getNeteaseBenefitsReport(),
             neteaseBenefitsState: musicAccount.getNeteaseBenefitsManualState(),
             // 播放层听歌时长上报（一期 wy）：面板回填 + 当天计数
-            playbackReport: musicAccount.getPlaybackReportConfig(),
+            playbackReport: { ...musicAccount.getPlaybackReportConfig(), txKeepaliveHours: musicAccount.getQqKeepaliveIntervalHours() },
             playbackReportSummary: musicAccount.getPlaybackReportSummary(),
             // QQ 音乐 App 长期凭证状态（脱敏，不发请求）
             qqAppSession: musicAccount.getQqAppSessionStatus(),
@@ -15297,6 +15297,10 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                 global.lx.config['musicAccount.kglite.tokenRefreshMaxDays'] = lo
               }
             }
+            if (typeof patch.qqKeepaliveHours === 'number' && Number.isFinite(patch.qqKeepaliveHours)) {
+              global.lx.config['musicAccount.tx.keepaliveHours'] = Math.min(720, Math.max(1, Math.round(patch.qqKeepaliveHours)))
+              musicAccount.rescheduleAccountKeepalive()
+            }
             if (refreshDirty) musicAccount.rescheduleKugouLiteTokenRefresh()
             if (kgliteDirty) musicAccount.rescheduleKugouLiteVipAutoClaim()
             // 网易云每日签到领奖：开关/开始时间/账号间隔，改完立即重排
@@ -15401,6 +15405,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               playbackReportEnabled: global.lx.config['musicAccount.playbackReport.enabled'] !== false,
               playbackReportMinSeconds: musicAccount.getPlaybackReportConfig().minSeconds,
               playbackReportSources: musicAccount.getPlaybackReportConfig().sources,
+              txKeepaliveHours: musicAccount.getQqKeepaliveIntervalHours(),
               autoSwitch: global.lx.config['musicAccount.autoSwitch'] || {},
               healthCheck: musicAccount.getHealthCheckState(),
             } }))

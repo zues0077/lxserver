@@ -1031,10 +1031,23 @@ export function startAccountHealthCheck(): void {
 //   - 不受「启用账号取链」开关影响 —— 关掉它只是「不用账号去取链」，
 //     不等于想让账号掉线；
 //   - 不受「定时巡检」开关影响 —— 巡检是探测（可以等 72h），保活是维生（2h 的票等不了）。
+const DEFAULT_TX_KEEPALIVE_HOURS = 48
+/** QQ 网页票保活间隔（小时，1~720，默认 48）：可在 QQ 音乐卡片手动设置，改完立即重排定时器 */
+export function getQqKeepaliveIntervalHours(): number {
+  const raw = Number(config()['musicAccount.tx.keepaliveHours'])
+  if (!Number.isFinite(raw) || raw <= 0) return DEFAULT_TX_KEEPALIVE_HOURS
+  return Math.min(720, Math.max(1, Math.round(raw)))
+}
+
 const KEEPALIVE_PLAN: Array<{ id: string; intervalMs: number; why: string }> = [
   { id: 'mg', intervalMs: 60 * 60_000, why: 'pacmtoken 仅约 2 小时有效，平台每次响应续一张' },
-  { id: 'tx', intervalMs: 48 * 60 * 60_000, why: '网页 qm_keyst 实测 60 天以上长效（不换票），48h 一次轻量搜索请求维持会话活跃即可' },
+  { id: 'tx', intervalMs: 0, why: '网页 qm_keyst 实测 60 天以上长效（不换票），按设定间隔一次轻量搜索请求维持会话活跃即可' },
 ]
+
+function planIntervalMs(plan: { id: string; intervalMs: number }): number {
+  if (plan.id === 'tx') return getQqKeepaliveIntervalHours() * 60 * 60_000
+  return plan.intervalMs
+}
 
 let keepaliveTimer: ReturnType<typeof setTimeout> | null = null
 const keepaliveLastAt = new Map<string, number>()
@@ -1043,11 +1056,11 @@ export function startAccountKeepalive(): void {
   if (keepaliveTimer) return
   const entries = KEEPALIVE_PLAN.filter(p => !!RESOLVERS[p.id]?.keepalive)
   if (!entries.length) return
-  const minMs = Math.min(...entries.map(p => p.intervalMs))
   const tick = (): void => {
     void runAccountKeepalive()
       .catch(e => console.log(`[平台账号] 短期凭证保温心跳出错（忽略）：${e?.message || e}`))
       .finally(() => {
+        const minMs = Math.min(...entries.map(p => planIntervalMs(p)))
         keepaliveTimer = setTimeout(tick, minMs)
         if (keepaliveTimer && typeof keepaliveTimer.unref === 'function') keepaliveTimer.unref()
       })
@@ -1056,9 +1069,15 @@ export function startAccountKeepalive(): void {
   keepaliveTimer = setTimeout(tick, 2 * 60_000)
   if (keepaliveTimer && typeof keepaliveTimer.unref === 'function') keepaliveTimer.unref()
   const desc = entries
-    .map(p => `${getPlatform(p.id)?.name ?? p.id} 每 ${Math.round(p.intervalMs / 60_000)} 分钟（${p.why}）`)
+    .map(p => `${getPlatform(p.id)?.name ?? p.id} 每 ${Math.round(planIntervalMs(p) / 60_000)} 分钟（${p.why}）`)
     .join('、')
   console.log(`[平台账号] 短期凭证主动保温已排程：${desc}一次轻量心跳（独立于 72h 巡检）`)
+}
+
+/** 改完 QQ 保活间隔后调用：立即清掉旧定时器重排，不等原周期走完 */
+export function rescheduleAccountKeepalive(): void {
+  if (keepaliveTimer) { clearTimeout(keepaliveTimer); keepaliveTimer = null }
+  startAccountKeepalive()
 }
 
 async function runAccountKeepalive(): Promise<void> {
@@ -1069,8 +1088,8 @@ async function runAccountKeepalive(): Promise<void> {
     if (!RESOLVERS[plan.id]?.keepalive) continue
     const row = rows.find(a => a.id === plan.id)
     if (!row || !row.configured) continue
-    // 单一定时器按最小间隔走，各平台用自己的间隔节流
-    if (now - (keepaliveLastAt.get(plan.id) ?? 0) < plan.intervalMs) continue
+    // 单一定时器按最小间隔走，各平台用自己的间隔节流（QQ 支持手动设置间隔）
+    if (now - (keepaliveLastAt.get(plan.id) ?? 0) < planIntervalMs(plan)) continue
     keepaliveLastAt.set(plan.id, now)
     await keepaliveOne(plan.id)
     for (const it of row.accounts) {

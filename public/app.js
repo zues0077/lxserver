@@ -6063,9 +6063,13 @@ class App {
                                <input type="checkbox" id="wy-playback-source-tx" ${prTxOn ? 'checked' : ''}
                                    onchange="app.saveNeteasePlaybackReport()"> 同步 QQ 听歌上报与最近播放
                            </label>
+                           <label class="music-acc-auto-field" title="取链网页 Cookie 轻量保活间隔（小时，1~720，默认 48）。到期只发一次轻量网页搜索养会话活跃，不换票、不调登录接口">
+                               取链保活间隔（小时）
+                               <input type="number" id="tx-keepalive-hours" min="1" max="720" step="1" value="${typeof prCfg.txKeepaliveHours === 'number' ? prCfg.txKeepaliveHours : 48}" onchange="app.saveQqKeepaliveHours()">
+                           </label>
                        </div>
                        <div class="music-acc-auto-tip">当前状态：<span id="qq-app-session-status">${txSessStatus}</span></div>
-                       <div class="music-acc-auto-tip">用手机 QQ 点卡片上方「QQ 扫码」扫一扫授权一次：同时更新取链网页 Cookie 并绑定 App 上报票。取链票每 48 小时轻量保活维持活跃（网页 qm_keyst 实测寿命超 60 天），App 上报票缓存 48 小时、到期自动换出（不需要平板、不会顶掉平板登录）。<b>边界提示：ListeningMusicReport 属勋章点亮域，具体涨听歌报告时长、勋章进度还是绿钻任务请以 App 页面数字为准。</b></div>
+                       <div class="music-acc-auto-tip">用手机 QQ 点卡片上方「QQ 扫码」扫一扫授权一次：同时更新取链网页 Cookie 并绑定 App 上报票。取链票按上方间隔做一次轻量保活（网页 qm_keyst 实测寿命超 60 天，改完间隔立即生效），App 上报票缓存 48 小时、到期自动换出（不需要平板、不会顶掉平板登录）。<b>边界提示：ListeningMusicReport 属勋章点亮域，具体涨听歌报告时长、勋章进度还是绿钻任务请以 App 页面数字为准。</b></div>
                    </div>`
                 : '';
 
@@ -7262,6 +7266,25 @@ class App {
     }
 
     /** 折叠 / 展开设置区 */
+    async saveQqKeepaliveHours() {
+        const el = document.getElementById('tx-keepalive-hours');
+        if (!el) return;
+        const n = Math.min(720, Math.max(1, Math.round(Number(el.value) || 48)));
+        el.value = n;
+        try {
+            const res = await this.request('/api/music/accounts/config', {
+                method: 'POST',
+                body: JSON.stringify({ qqKeepaliveHours: n })
+            });
+            const saved = Number(res?.data?.txKeepaliveHours ?? n);
+            el.value = saved;
+            if (this._playbackReport) this._playbackReport.txKeepaliveHours = saved;
+            showSuccess(`QQ 取链保活间隔已保存为 ${saved} 小时（立即生效）`);
+        } catch (e) {
+            showError(`保存保活间隔失败：${e.message || e}`);
+        }
+    }
+
     toggleNeteasePlaybackReport() {
         this._prOpen = !this._prOpen;
         const body = document.getElementById('wy-playback-body');
@@ -7337,6 +7360,8 @@ class App {
                 if (prLiteEl) prLiteEl.checked = !!(pr.sources && pr.sources.kglite === true);
                 if (prMgEl) prMgEl.checked = !!(pr.sources && pr.sources.mg === true);
                 if (prTxEl) prTxEl.checked = !!(pr.sources && pr.sources.tx === true);
+                const txKaEl = document.getElementById('tx-keepalive-hours');
+                if (txKaEl && typeof pr.txKeepaliveHours === 'number') txKaEl.value = pr.txKeepaliveHours;
                 const prSum = document.getElementById('wy-playback-summary');
                 if (prSum) prSum.textContent = this._playbackReportSummaryText(pr);
             }

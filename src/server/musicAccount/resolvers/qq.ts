@@ -224,7 +224,7 @@ export async function getAccountInfo(cookie: string): Promise<AccountInfo> {
 }
 
 /**
- * QQ 网页取链票轻量保活（6 小时一次，由 index.ts KEEPALIVE_PLAN 统一调度）：
+ * QQ 网页取链票轻量保活（默认 48 小时一次、可在卡片手动设置，由 index.ts KEEPALIVE_PLAN 统一调度）：
  * 只发一个最轻量的网页 vkey 请求维持会话活跃并接住 Set-Cookie（若有），
  * 绝不调 QQLogin / OAuth 换票接口（不顶号、不触发 OAuth 风控）。
  */
