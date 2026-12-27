@@ -1033,7 +1033,7 @@ export function startAccountHealthCheck(): void {
 //   - 不受「定时巡检」开关影响 —— 巡检是探测（可以等 72h），保活是维生（2h 的票等不了）。
 const KEEPALIVE_PLAN: Array<{ id: string; intervalMs: number; why: string }> = [
   { id: 'mg', intervalMs: 60 * 60_000, why: 'pacmtoken 仅约 2 小时有效，平台每次响应续一张' },
-  { id: 'tx', intervalMs: 6 * 60 * 60_000, why: '网页 qm_keyst 靠会话活跃维持，6h 轻量请求续活跃并接 Set-Cookie，不换票不顶号' },
+  { id: 'tx', intervalMs: 48 * 60 * 60_000, why: '网页 qm_keyst 实测 60 天以上长效（不换票），48h 一次轻量搜索请求维持会话活跃即可' },
 ]
 
 let keepaliveTimer: ReturnType<typeof setTimeout> | null = null

@@ -231,10 +231,23 @@ export async function getAccountInfo(cookie: string): Promise<AccountInfo> {
 export async function keepalive(cookie: string): Promise<{ renewed: boolean; cookie: string; online?: boolean }> {
   const cls = classifyQqCookie(cookie)
   if (cls.kind !== 'web') return { renewed: false, cookie }
-  const r = await probeWebLogin(cookie)
-  if (r.state === 'online') return { renewed: r.cookie !== cookie, cookie: r.cookie, online: true }
-  if (r.state === 'expired') return { renewed: false, cookie, online: false }
-  return { renewed: false, cookie } // 网络异常等问不出来：online 缺省不记掉线失败
+  try {
+    // 用普通网页搜索做轻量活跃心跳（不打 UrlGetVkey 取链模块，不碰任何登录/换票接口），并接住可能下发的 Set-Cookie
+    const rot = await withCookieRotation(cookie, 'y.qq.com', () =>
+      musicuPost('music.search.SearchCgiService', 'DoSearchForQQMusicDesktop', {
+        num: 1, page: 1, query: 'a', search_type: 0,
+      }, { cookie, ua: QQ_WEB_UA, timeoutMs: 10000, comm: { ct: 24, cv: 0, platform: 'yqq' } }),
+    )
+    const r = rot.result
+    if (r.statusCode !== 200) return { renewed: false, cookie }
+    if (r.reqCode === 0) return { renewed: rot.cookie !== cookie, cookie: rot.cookie, online: true }
+    if (/invalidq|未登录|请先登录/i.test(String(r.message || '')) || r.reqCode === 1000) {
+      return { renewed: false, cookie, online: false }
+    }
+    return { renewed: false, cookie }
+  } catch {
+    return { renewed: false, cookie }
+  }
 }
 
 export async function resolve(songInfo: any, quality: string, cookie: string): Promise<AccountResolveResult> {

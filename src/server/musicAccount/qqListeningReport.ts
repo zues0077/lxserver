@@ -36,9 +36,10 @@ import type { QqAppSessionPayload } from './store'
 
 const APP_COMM = { ct: 11, cv: 21000708, platform: 'yqq.json' }
 const OAUTH_APP_COMM = { g_tk: 5381, platform: 'qqmusic', ct: 19, cv: 21000708, format: 'json' }
-const KEY_CACHE_TTL_MS = 4 * 60 * 60 * 1000
-/** 扫码通道（QQLogin ct:19）换出的 App musickey 寿命 3 天（keyExpiresIn=259200），缓存 24 小时滚动重换 */
-const QR_KEY_CACHE_TTL_MS = 24 * 60 * 60 * 1000
+// 统一缓存 48h（KEY_CACHE_TTL_MS 兼容保留给外部引用，内部缓存上限均用 QR_KEY_CACHE_TTL_MS）
+const KEY_CACHE_TTL_MS = 48 * 60 * 60 * 1000
+/** App musickey 寿命为 3 天（keyExpiresIn=259200）：缓存 48 小时，留足 24 小时安全余量，减少换票频次 */
+const QR_KEY_CACHE_TTL_MS = 48 * 60 * 60 * 1000
 const FAIL_THRESHOLD = 3
 const CIRCUIT_COOLDOWN_MS = 10 * 60 * 1000
 
@@ -232,18 +233,19 @@ async function exchangeViaAppToken(itemId: string, sess: QqAppSessionPayload): P
   const expiredAtMs = Number(r.data.expired_at || 0) > 1e11
     ? Number(r.data.expired_at)
     : Number(r.data.expired_at || 0) > 0 ? Number(r.data.expired_at) * 1000 : 0
-  const cap = Date.now() + KEY_CACHE_TTL_MS
+  // App musickey 实际寿命 keyExpiresIn=259200s（3 天），refresh_token 实测可复用换票，缓存 48h 最稳
+  const cap = Date.now() + QR_KEY_CACHE_TTL_MS
   const expiresAt = expiredAtMs > Date.now() + 15 * 60_000 ? Math.min(expiredAtMs - 10 * 60_000, cap) : cap
   return { musickey: mk, musicuin, expiresAt }
 }
 
 async function doExchange(itemId: string, sess: QqAppSessionPayload): Promise<CachedKey | null> {
-  if (sess.oauthCookie) {
-    const k = await exchangeViaOAuthCookie(itemId, sess)
-    if (k) return k
-    // p_skey 失效等极端情况下，若 token 仍新鲜则兜底试一次（随后缓存期会再次重试 oauthCookie）
-  }
-  return exchangeViaAppToken(itemId, sess)
+  // 主通道：access_token + refresh_token（loginType:2）实测可反复换出 159 位票、不依赖短命的 p_skey；
+  // p_skey（约 1~2 天有效）退居兜底，失效不再拖累上报。
+  const kToken = await exchangeViaAppToken(itemId, sess)
+  if (kToken) return kToken
+  if (sess.oauthCookie) return exchangeViaOAuthCookie(itemId, sess)
+  return null
 }
 
 /** 拿该账号可用的 App musickey（命中缓存直接返回，否则单飞换取并记熔断） */

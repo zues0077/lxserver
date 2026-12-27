@@ -6065,7 +6065,7 @@ class App {
                            </label>
                        </div>
                        <div class="music-acc-auto-tip">当前状态：<span id="qq-app-session-status">${txSessStatus}</span></div>
-                       <div class="music-acc-auto-tip">用手机 QQ 点卡片上方「QQ 扫码」扫一扫授权一次：同时更新取链网页 Cookie 并绑定 App 上报票。取链票每 6 小时轻量保活维持活跃，App 上报票在缓存到期需要上报时由 p_skey 自动换出（不需要平板、不会顶掉平板登录）。<b>边界提示：ListeningMusicReport 属勋章点亮域，具体涨听歌报告时长、勋章进度还是绿钻任务请以 App 页面数字为准。</b></div>
+                       <div class="music-acc-auto-tip">用手机 QQ 点卡片上方「QQ 扫码」扫一扫授权一次：同时更新取链网页 Cookie 并绑定 App 上报票。取链票每 48 小时轻量保活维持活跃（网页 qm_keyst 实测寿命超 60 天），App 上报票缓存 48 小时、到期用 access_token/refresh_token 自动换出（不需要平板、不会顶掉平板登录）。<b>边界提示：ListeningMusicReport 属勋章点亮域，具体涨听歌报告时长、勋章进度还是绿钻任务请以 App 页面数字为准。</b></div>
                        <details style="margin-top:.3rem;">
                            <summary class="music-acc-auto-tip" style="cursor:pointer;">高级：手工导入 App token（备用）</summary>
                            <div class="music-acc-auto-actions" style="flex-wrap:wrap;gap:.4rem;margin-top:.35rem;">
