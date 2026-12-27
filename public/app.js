@@ -5606,11 +5606,17 @@ class App {
         const prOpen = !!this._prOpen;
         const prEnabled = prCfg.enabled !== false;
         const prSummary = this._playbackReportSummaryText(prCfg);
+        const prSrc = (prCfg.sources && typeof prCfg.sources === 'object') ? prCfg.sources : {};
+        const prChips = [['wy', '网易云'], ['kglite', '概念版'], ['mg', '咪咕'], ['tx', 'QQ']].map(([k, label]) => {
+            const on = prEnabled && (k === 'wy' ? prSrc.wy !== false : prSrc[k] === true);
+            return `<span class="music-acc-pr-chip${on ? '' : ' off'}">${label}</span>`;
+        }).join('');
         const playbackReportGlobalCard = `<div class="music-acc-item music-acc-global-card" data-platform="global-playback-report">
             <div class="music-acc-section">
-                <div class="music-acc-section-title">
-                    <span>听歌上报</span>
-                    <span class="music-acc-section-sub" id="wy-playback-summary"${prOpen ? ' style="display:none;"' : ''}>${prSummary}</span>
+                <div class="music-acc-section-title" style="gap:10px;flex-wrap:wrap;">
+                    <span style="font-weight:600;">听歌上报总闸</span>
+                    ${prChips}
+                    <span class="music-acc-section-sub" id="wy-playback-summary">${prSummary} · 满 30s 上报 · 同曲冷却 30 分钟</span>
                     <button type="button" class="music-acc-subtoggle" id="wy-playback-toggle"
                         onclick="app.toggleNeteasePlaybackReport()">${prOpen ? '收起 ▴' : '设置 ▾'}</button>
                 </div>
@@ -5622,7 +5628,7 @@ class App {
                                 onchange="app.saveNeteasePlaybackReport()"> 启用听歌上报
                         </label>
                     </div>
-                    <div class="music-acc-auto-tip">总闸控制所有平台的上报；具体报给哪几家，在下方对应平台卡片里单独开关。你自己正常听歌、且这次取链走的是对应平台的账号时，播放器会把真实已播秒数（至少 30 秒）报给服务端，服务端用账号凭据告诉平台「听过这首」。同歌 30 分钟内不重复、单账号每天最多 200 次；走自定义音源或试听片段的播放不报。</div>
+                    <div class="music-acc-auto-tip">总闸控制所有平台的上报；具体报给哪几家，在下方对应平台卡片的「设置」抽屉里单独开关。你自己正常听歌、且这次取链走的是对应平台的账号时，播放器会把真实已播秒数（至少 30 秒）报给服务端，服务端用账号凭据告诉平台「听过这首」。同歌 30 分钟内不重复、单账号每天最多 200 次；走自定义音源或试听片段的播放不报。</div>
                 </div>
                 <div class="music-acc-auto-tip" id="wy-playback-state"></div>
             </div>
@@ -5720,29 +5726,19 @@ class App {
                     : (a.ageHours < 24 ? `${a.ageHours} 小时前校验` : `${Math.round(a.ageHours / 24)} 天前校验`);
             }
 
-            const meta = a.configured
-                ? `已保存 ${a.cookieLength} 字符（${this.escapeHtml(a.cookiePreview)}）${ageText ? ` · ${ageText}` : ''}`
-                : '尚未填写 Cookie';
-            const verifyMsg = v.message ? `<br><span style="opacity:.85">${this.escapeHtml(v.message)}</span>` : '';
-
-            // 支持扫码的平台把扫码按钮放前面：这是最省事的登录方式，不该藏在「填写 Cookie」后面。
-            // 是否「追加为新账号」由卡片上的 data-append 决定（用户点了「＋ 添加账号」才有），
-            // 不按平台硬编码 —— 否则普通重登会悄悄多出一个不参与取链的冷备号。
-            const qrBtns = (a.qrLogins || []).map(q =>
-                `<button type="button" class="btn-secondary music-acc-qr-btn" onclick="app.startMusicAccountQR('${a.id}','${q.driver}')">${this.escapeHtml(q.label)}</button>`
-            ).join('');
-
-            // 概念版专属能力（领 VIP / 手机号登录）只挂在它自己的卡片上；
-            // 多账号列表则是**所有平台**通用 —— 存储层 items 本来就是通用的，
-            // 放开后每个平台都能存主号 + 若干冷备号（2026-10-29 起）。
             const isKglite = a.id === 'kglite';
             const isWy = a.id === 'wy';
             const isMg = a.id === 'mg';
             const isTx = a.id === 'tx';
             const items = Array.isArray(a.accounts) ? a.accounts : [];
 
-            // 逐账号健康徽章：口径跟平台级完全一致，全部读服务端 health，
-            // 前端不再自己拼判据，否则「超过 7 天待复查」这类规则会两处打架。
+            // 两层折叠状态（默认全收起）：切折叠只改 DOM 显示，不整卡重渲染，避免冲掉正在填的表单。
+            // 状态存在 this._accFold 里，刷新数据重渲染后仍保持用户当前展开状态。
+            if (!this._accFold) this._accFold = {};
+            const isFoldOpen = (key) => !!this._accFold[key];
+            const foldBodyStyle = (key) => isFoldOpen(key) ? '' : ' style="display:none;"';
+            const foldBarCls = (key) => 'music-acc-fold-bar' + (isFoldOpen(key) ? ' is-open' : '');
+
             const itemBadge = (it) => {
                 const h = it.health;
                 const v = it.lastVerify || {};
@@ -5751,91 +5747,84 @@ class App {
                 if (h === 'unchecked') return { cls: '', text: '未校验' };
                 if (h === 'structural') return { cls: '', text: it.healthText || '待确认' };
                 if (h === 'ok') {
-                    // 只做了结构校验的平台不标「已登录/会员」，避免给出没根据的绿色
-                    if (v.verified === 'structural') return { cls: 'ok', text: '结构校验通过' };
+                    if (v.verified === 'structural') {
+                        return { cls: 'ok', text: typeof v.isVip === 'boolean' ? (v.isVip ? '会员' : '正常') : '结构通过' };
+                    }
                     return { cls: v.isVip ? 'vip' : 'ok', text: v.isVip ? '会员' : '已登录' };
                 }
                 return { cls: '', text: '未配置' };
             };
 
-            // 多账号列表：主账号描边高亮。取链只走主账号，冷备号只参与定期校验
-            //
-            // 一行一个号：序号标签 + 备注名 + 状态徽章 + VIP 剩余 + [验证] [⋯]。
-            // 以前每个号是一个两行的小块（标题行 + 4 个按钮），4 个号就把卡片拉到 900px 高；
-            // 常用动作只留「验证」，其余（领取 VIP / 设为主账号 / 备注 / 删除）收进 ⋯ 菜单。
-            //
-            // 默认折叠：概念版常见 4~6 个号，全展开会把卡片拉到两三屏高，
-            // 同一行的其它平台也被顶着拉长，整页看着很乱。
-            // 所以默认只露主账号 + 1 个冷备，其余收在「展开其余 N 个」后面。
-            if (!this._accExpand) this._accExpand = {};
-            const expanded = !!this._accExpand[a.id];
-            const visibleItems = expanded ? items : items.slice(0, 2);
-            const hiddenCount = items.length - visibleItems.length;
+            const renderAcctRow = (it) => {
+                const b = itemBadge(it);
+                const roleTag = it.primary
+                    ? `<span class="music-acc-acct-tag is-primary" title="主账号：日常取链只走这个号">主</span>`
+                    : `<span class="music-acc-acct-tag is-backup" title="备号：平时静置不占在线，仅按任务计划与定期巡检短暂上线">备</span>`;
+                return `<div class="music-acc-acct${it.primary ? ' is-primary' : ''}" data-item-id="${it.id}">
+                    ${roleTag}
+                    <span class="music-acc-acct-name" title="${this.escapeHtml(it.label)}">${this.escapeHtml(it.label)}</span>
+                    <span class="music-acc-status ${b.cls}">${b.text}</span>
+                    ${isKglite ? `<span class="music-acc-acct-vip" id="music-acc-vip-${it.id}"></span>` : ''}
+                    <span class="music-acc-acct-ops">
+                        <button type="button" class="music-acc-mini-btn"
+                            onclick="app.verifyMusicAccount('${a.id}', false, '${it.id}')">验证</button>
+                        <button type="button" class="music-acc-mini-btn music-acc-more-btn" title="更多操作"
+                            onclick="app.openMusicAccountMenu(event, this, '${a.id}', '${it.id}')">⋯</button>
+                    </span>
+                    ${(isKglite || isWy) ? `<div class="music-acc-task-line" id="music-acc-task-line-${a.id}-${it.id}" onclick="app.toggleAccountTaskDetail('${a.id}', '${it.id}')" style="display:none;"></div>
+                    <div class="music-acc-task-detail" id="music-acc-task-detail-${a.id}-${it.id}"></div>` : ''}
+                </div>`;
+            };
 
-            const accountsSection = items.length
-                ? `<div class="music-acc-section">
-                       <div class="music-acc-section-title">
-                           <span>账号（${items.length}）</span>
-                           <span class="music-acc-section-sub" title="取链只走「主账号」；其余是冷备，只做定期校验，不参与播放">主账号取链</span>
-                           ${items.length > 2
-                               ? `<button type="button" class="music-acc-fold-btn" onclick="app.toggleMusicAccountList('${a.id}')">${expanded ? '收起 ▴' : `展开其余 ${items.length - 2} 个 ▾`}</button>`
-                               : ''}
-                       </div>
-                       <div class="music-acc-accounts">
-                           ${visibleItems.map(it => {
-                               const b = itemBadge(it);
-                               return `<div class="music-acc-acct${it.primary ? ' is-primary' : ''}" data-item-id="${it.id}">
-                                   <span class="music-acc-acct-tag${it.primary ? ' is-primary' : ''}"
-                                       title="${it.primary ? '主账号：取链只用这一个' : '冷备：只参与定期校验，不参与播放'}">${it.primary ? '主' : '冷'}</span>
-                                   <span class="music-acc-acct-name" title="${this.escapeHtml(it.label)}">${this.escapeHtml(it.label)}</span>
-                                   <span class="music-acc-status ${b.cls}">${b.text}</span>
-                                   ${isKglite ? `<span class="music-acc-acct-vip" id="music-acc-vip-${it.id}"></span>` : ''}
-                                   <span class="music-acc-acct-ops">
-                                       <button type="button" class="music-acc-mini-btn"
-                                           onclick="app.verifyMusicAccount('${a.id}', false, '${it.id}')">验证</button>
-                                       <button type="button" class="music-acc-mini-btn music-acc-more-btn" title="更多操作"
-                                           onclick="app.openMusicAccountMenu(event, this, '${a.id}', '${it.id}')">⋯</button>
-                                   </span>
-                                   ${(isKglite || isWy) ? `<div class="music-acc-task-line" id="music-acc-task-line-${a.id}-${it.id}" onclick="app.toggleAccountTaskDetail('${a.id}', '${it.id}')" style="display:none;"></div>
-                                   <div class="music-acc-task-detail" id="music-acc-task-detail-${a.id}-${it.id}"></div>` : ''}
-                               </div>`;
-                           }).join('')}
-                       </div>
-                       <div class="music-acc-section-foot">
-                           <button type="button" class="btn-secondary music-acc-add-btn"
-                               onclick="app.openMusicAccountAddMenu(event, this, '${a.id}')">＋ 账号 ▾</button>
-                       </div>
+            const primaryItems = items.filter(it => it.primary);
+            const backupItems = items.filter(it => !it.primary);
+            const primaryRow = primaryItems.length
+                ? `<div class="music-acc-primary-box">
+                       <div class="music-acc-accounts">${primaryItems.map(renderAcctRow).join('')}</div>
                    </div>`
                 : '';
 
-            // 主号失效自动切换：只有一个号时谈不上切换，不给这个开关免得误导。
-            // 默认关闭 —— 「自己动账号」的开关必须显式勾选。
-            // 压成一行：说明挪进 title，不再占三行高度（4 个号时卡片本来就长）
+            const backupKey = `backups_${a.id}`;
+            const backupSummary = this._backupFoldSummary(a, backupItems);
             const autoSwitchRow = items.length >= 2
-                ? `<label class="music-acc-autoswitch is-compact"
+                ? `<label class="music-acc-autoswitch is-compact" style="margin-top:6px;"
                        title="主号失效时自动切换到下一个可用账号。默认关闭；仅当确认主号登录态失效、且备号现场验证通过才切换，10 分钟内最多切一次">
                        <input type="checkbox" ${a.autoSwitch ? 'checked' : ''}
                            onchange="app.toggleMusicAccountAutoSwitch('${a.id}', this)">
                        <span class="music-acc-autoswitch-text">主号失效自动切换</span>
                    </label>`
                 : '';
+            const accountsSection = `<div class="music-acc-section" style="margin-top:0;padding-top:0;border-top:none;">
+                ${primaryRow}
+                <div class="${foldBarCls(backupKey)}" onclick="app.toggleAccFold('${backupKey}', this)">
+                    <span>备号（${backupItems.length}）${items.length ? '' : ' · 主号未配置'}</span>
+                    <span class="music-acc-fold-right">
+                        <span class="music-acc-fold-summary" title="备号平时不主动在线，只在跑每日任务（领VIP/福利/听歌）与定期巡检时短暂上线">${backupSummary}</span>
+                        <span class="music-acc-chev">▾</span>
+                    </span>
+                </div>
+                <div id="acc-fold-${backupKey}" class="music-acc-fold-body"${foldBodyStyle(backupKey)}>
+                    <div class="music-acc-fold-tip">主号取链、备号任务期上线。备号每天领 VIP / 福利 / 听歌均串行错峰；保活心跳号间随机隔 10~45 秒。</div>
+                    ${backupItems.length ? `<div class="music-acc-accounts">${backupItems.map(renderAcctRow).join('')}</div>` : ''}
+                    ${autoSwitchRow}
+                    <div class="music-acc-section-foot" style="margin-top:8px;">
+                        <button type="button" class="btn-secondary music-acc-add-btn"
+                            onclick="app.openMusicAccountAddMenu(event, this, '${a.id}')">＋ 添加备号 ▾</button>
+                    </div>
+                </div>
+            </div>`;
 
-            // 自动领会员：默认收起，标题行给出摘要（开始时间 / 轮数 / 轮间隔 / 账号间隔 / 补足阈值）。
-            // 展开后表单里这几项都是可见的，摘要会隐藏（见 toggleKugouLiteAuto），避免同屏说两遍。
-            // 表单常驻 DOM（只是 display:none），这样 loadKugouLiteVip 回填时元素一定在，
-            // 不用为了「展开后重新回填」再打一次接口。
+            // 概念版「自动领 VIP + 登录态续期」：外层统一由卡片「设置 ▾」抽屉收纳，
+            // 抽屉内部不再套一层小折叠，展开即所见，减少三层点击深度。
             const autoCfg = this._kgliteAuto || {};
-            const autoOpen = !!this._kgliteAutoOpen;
             const autoSummary = this._kgliteAutoSummaryText(autoCfg);
             const autoSection = isKglite
                 ? `<div class="music-acc-section">
                        <div class="music-acc-section-title">
-                           <span>自动领会员（做任务换 VIP）</span>
-                           <span class="music-acc-section-sub" id="kglite-auto-summary"${autoOpen ? ' style="display:none;"' : ''}>${autoSummary}</span>
-                           <button type="button" class="music-acc-subtoggle" id="kglite-auto-toggle"
-                               onclick="app.toggleKugouLiteAuto()">${autoOpen ? '收起 ▴' : '设置 ▾'}</button>
+                           <span>自动领会员与登录态续期</span>
+                           <span class="music-acc-section-sub" id="kglite-auto-summary" style="display:none;">${autoSummary}</span>
                        </div>
-                       <div class="music-acc-auto-body" id="kglite-auto-body"${autoOpen ? '' : ' style="display:none;"'}>
+                       <div class="music-acc-auto-body" id="kglite-auto-body">
                            <div class="music-acc-auto-grid">
                                <label class="music-acc-auto-field music-acc-auto-field--switch">
                                    <input type="checkbox" id="kglite-auto-claim" onchange="app.refreshKugouLiteAutoSummary()"> 每天自动领取
@@ -5887,8 +5876,10 @@ class App {
                        </div>
                        <div class="music-acc-auto-actions">
                            <button type="button" class="btn-primary" onclick="app.saveKugouLiteAutoClaim(this)">保存设置</button>
-                           <button type="button" class="btn-secondary" onclick="app.refreshKugouLiteTokenNow(this)">立即续期登录态</button>
+                           <button type="button" class="btn-secondary" title="按定时同口径续期所有已到期的账号（主号+备号）" onclick="app.refreshKugouLiteTokenNow(this, 'due')">续期到期账号</button>
+                           <button type="button" class="btn-secondary" title="忽略排程，给所有账号（含备号）各续一次，号间随机错峰" onclick="app.refreshKugouLiteTokenNow(this, 'all')">全部续期</button>
                        </div>
+                       <div class="music-acc-auto-tip">「续期到期账号」与定时任务同口径处理所有到期号（含备号）；「全部续期」对所有号立即续一次。单号续期可在该账号行「⋯」里操作。</div>
                        <div class="music-acc-auto-tip" id="kglite-refresh-state"></div>
                    </div>`
                 : '';
@@ -5935,11 +5926,9 @@ class App {
                 ? `<div class="music-acc-section">
                        <div class="music-acc-section-title">
                            <span>自动听歌刷等级</span>
-                           <span class="music-acc-section-sub" id="wy-listening-summary"${listeningOpen ? ' style="display:none;"' : ''}>${listeningSummary}</span>
-                           <button type="button" class="music-acc-subtoggle" id="wy-listening-toggle"
-                               onclick="app.toggleNeteaseListening()">${listeningOpen ? '收起 ▴' : '设置 ▾'}</button>
+                           <span class="music-acc-section-sub" id="wy-listening-summary">${listeningSummary}</span>
                        </div>
-                       <div class="music-acc-auto-body" id="wy-listening-body"${listeningOpen ? '' : ' style="display:none;"'}>
+                       <div class="music-acc-auto-body" id="wy-listening-body">
                            <div class="music-acc-auto-grid">
                                <label class="music-acc-auto-field music-acc-auto-field--switch"
                                    title="默认关：用账号 Cookie 模拟真实网页播放（取链→拉流→真实等待→weblog 双事件上报），能让周榜与等级 nowPlayCount +1。有风控风险，确认需要再开。">
@@ -6077,14 +6066,18 @@ class App {
                    </div>`
                 : '';
 
-            // 登录入口不再单列一行：概念版的「扫码 / 手机号」和「粘贴 Cookie」一起收进
-            // 「＋ 账号 ▾」菜单（见 openMusicAccountAddMenu），卡片少占两行大按钮。
-            const vipLine = (isKglite && !items.length)
-                ? `<div class="music-acc-vip" id="music-acc-vip-kglite">登录后可查看概念版会员</div>`
+            const meta = a.configured
+                ? `${ageText || '已保存 Cookie'}${isMg ? ' · 每小时自动保温' : (isTx ? ' · 定期轻量保活' : '')}`
+                : '尚未配置 Cookie';
+            const metaTitle = a.configured
+                ? `已保存 ${a.cookieLength} 字符（${this.escapeHtml(a.cookiePreview)}）${ageText ? ` · ${ageText}` : ''}`
+                : '尚未填写 Cookie';
+            const verifyMsg = v.message && (a.health === 'expired' || a.health === 'structural')
+                ? `<div class="music-acc-row-meta" style="color:#dc2626;">${this.escapeHtml(v.message)}</div>`
                 : '';
-            // 手机号登录面板：由平台数据驱动（a.smsLogin），不再只给概念版开。
-            // captcha=1 的平台（咪咕）每次发短信号前都要先答一道算术图形题，
-            // 所以多一行「图片 + 答案 + 换一张」，答案随发码一起提交。
+            const vipLine = isKglite
+                ? `<div class="music-acc-vip" id="music-acc-vip-kglite">${items.length ? '' : '登录后可查看概念版会员'}</div>`
+                : '';
             const smsOpt = a.smsLogin || null;
             const smsCaptchaRow = (smsOpt && smsOpt.captcha)
                 ? `<div class="music-acc-sms-row">
@@ -6095,9 +6088,9 @@ class App {
                 : '';
             const smsTip = (smsOpt && smsOpt.captcha)
                 ? `输入${this.escapeHtml(a.name)}绑定的手机号，先看图形验证码再收短信。咪咕会先验证图形码，填错了要换一张重来。
-                   登录成功后凭据自动保存，与手工粘贴 Cookie 等价；列表里已有这个号就直接更新那条，没见过的号才追加成冷备。`
+                   登录成功后凭据自动保存，与手工粘贴 Cookie 等价；列表里已有这个号就直接更新那条，没见过的号才追加成备号。`
                 : `输入酷狗账号绑定的手机号，短信验证码登录后凭据自动保存（与扫码等价）。
-                   列表里已有这个号就直接更新那一条；没见过的号才追加成冷备，不会顶掉主账号。`;
+                   列表里已有这个号就直接更新那一条；没见过的号才追加成备号，不会顶掉主账号。`;
             const smsPanel = smsOpt
                 ? `<div class="music-acc-editor" id="music-acc-sms-${a.id}" style="display:none;"
                        data-append="${items.length ? '1' : ''}" data-captcha="${smsOpt.captcha ? '1' : '0'}">
@@ -6115,49 +6108,68 @@ class App {
                    </div>`
                 : '';
 
-            // 零账号时卡片里没有任何「添加」入口 —— 「＋ 账号 ▾」这个按钮长在账号列表的
-            // section-foot 里，items 为空就整块不渲染。结果咪咕这类「必须先登录、再谈 Cookie」
-            // 的平台在全新状态下根本点不到「手机号登录」（2026-10-29 实测踩到）。
-            // 所以零账号时把登录入口直接铺在动作栏里：扫码（若有）+ 手机号（若有）。
-            const emptyLoginBtns = items.length
-                ? ''
-                : [
-                      ...(a.qrLogins || []).map(q =>
-                          `<button type="button" class="btn-secondary music-acc-qr-btn" onclick="app.startMusicAccountQR('${a.id}','${q.driver}')">${this.escapeHtml(q.label)}</button>`
-                      ),
-                      smsOpt
-                          ? `<button type="button" class="btn-secondary music-acc-sms-btn" onclick="app.editMusicAccountSms('${a.id}')">${this.escapeHtml(smsOpt.label || '手机号登录')}</button>`
-                          : '',
-                  ].join('')
-            const loginBtns = items.length ? (isKglite ? '' : qrBtns) : emptyLoginBtns
+            const footerLoginBtns = [
+                ...(a.qrLogins || []).map(q =>
+                    `<button type="button" class="btn-primary music-acc-qr-btn" onclick="app.startMusicAccountQR('${a.id}','${q.driver}')">${this.escapeHtml(q.label)}</button>`
+                ),
+                smsOpt
+                    ? `<button type="button" class="btn-secondary" onclick="app.toggleAccEditor('sms', '${a.id}')">${isKglite ? '短信登录' : this.escapeHtml(smsOpt.label || '手机号登录')}</button>`
+                    : '',
+            ].join('');
+
+            const settingsKey = `settings_${a.id}`;
+            const drawerTipMap = {
+                wy: '每日福利、自动听歌与网易云上报在此配置。备号同样默认参与福利/听歌，可在下方单账号差异化设置里按号关闭；听歌后续号错峰 8~15 分钟。',
+                kglite: '自动领 VIP 覆盖主号与全部备号（号间间隔见下方），登录态续期按每号 6~8 天随机错峰执行，多号至少隔 4 小时。',
+                tx: 'QQ 取链票按设定间隔做轻量搜索保活（所有号都保活，多号随机隔 10~45 秒）；App 上报票扫码一次自动换票。',
+                mg: '咪咕 pacmtoken 约 2 小时有效，系统每 60 分钟对所有主备号做一次主动保温（号间随机隔 10~45 秒）。',
+            };
+            const drawerTip = drawerTipMap[a.id] || '长期有效票平台：不做多余心跳（防风控），平台轮换新值时自动接住写回。';
+            const settingsInner = [
+                autoSection,
+                neteaseBenefitsSection,
+                neteaseListeningSection,
+                wyPlaybackSection,
+                kglitePlaybackSection,
+                miguPlaybackSection,
+                txPlaybackSection,
+            ].filter(Boolean).join('');
+            const settingsDrawer = settingsInner || a.configured ? `
+                <div class="${foldBarCls(settingsKey)}" id="acc-fold-bar-${settingsKey}" onclick="app.toggleAccFold('${settingsKey}', this)">
+                    <span>自动与保活设置</span>
+                    <span class="music-acc-fold-right">
+                        <span class="music-acc-fold-summary" id="acc-fold-summary-${settingsKey}">${this.escapeHtml(this._settingsShortSummary(a, prCfg))}</span>
+                        <span class="music-acc-chev">▾</span>
+                    </span>
+                </div>
+                <div id="acc-fold-${settingsKey}" class="music-acc-fold-body"${foldBodyStyle(settingsKey)}>
+                    <div class="music-acc-fold-tip">${this.escapeHtml(drawerTip)}</div>
+                    ${settingsInner}
+                    ${a.configured ? `<div style="margin-top:10px;padding-top:8px;border-top:1px dashed rgba(148,163,184,.18);display:flex;justify-content:flex-end;">
+                        <button type="button" class="btn-secondary" style="font-size:.76rem;color:#ef4444;" onclick="app.clearMusicAccount('${a.id}')">清除该平台全部账号</button>
+                    </div>` : ''}
+                </div>` : '';
 
             return `
             <div class="music-acc-item ${a.configured ? 'is-configured' : ''}" data-platform="${a.id}">
                 <div class="music-acc-item-head">
                     <span class="music-acc-dot" style="background:${a.configured ? a.color : '#9ca3af'}"></span>
                     <span class="music-acc-name">${this.escapeHtml(a.name)}</span>
-                    <span class="music-acc-status ${statusClass}">${statusText}</span>
-                    <button type="button" class="music-acc-guide-link" title="如何获取 ${this.escapeHtml(a.name)} 的 Cookie"
-                        onclick="app.openMusicAccountGuide('${a.id}')">?</button>
+                    ${items.length > 1 ? `<span class="music-acc-sub-pill">${items.length} 个号</span>` : ''}
+                    <span class="music-acc-head-right" title="${metaTitle}${meta ? ' · ' + this.escapeHtml(meta) : ''}">
+                        <span class="music-acc-status ${statusClass}">${statusText}</span>
+                    </span>
                 </div>
-                <div class="music-acc-meta">${meta}${verifyMsg}</div>
+                ${verifyMsg}
                 ${accountsSection}
-                ${autoSwitchRow}
+                ${settingsDrawer}
                 <div class="music-acc-actions music-acc-actions--main">
-                    ${loginBtns}
-                    <button type="button" class="btn-secondary" onclick="app.editMusicAccount('${a.id}')">填写 Cookie</button>
-                    <button type="button" class="music-acc-help-dot" title="这些按钮分别是什么意思"
-                        onclick="app.showMusicAccountActionsHelp(this)">ⓘ</button>
-                    ${isKglite ? '' : `<button type="button" class="btn-secondary" onclick="app.verifyMusicAccount('${a.id}')">验证</button>`}
-                    ${a.configured ? `<button type="button" class="btn-secondary" onclick="app.clearMusicAccount('${a.id}')">清除</button>` : ''}
+                    ${footerLoginBtns}
+                    <button type="button" class="btn-secondary" onclick="app.editMusicAccount('${a.id}')">填 Cookie</button>
+                    <button type="button" class="btn-secondary" onclick="app.toggleAccFold('${settingsKey}', document.getElementById('acc-fold-bar-${settingsKey}'))">设置 ▾</button>
+                    <button type="button" class="music-acc-help-dot music-acc-inline-help" title="按钮说明与 Cookie 获取帮助"
+                        onclick="app.showMusicAccountHelpMenu(this, '${a.id}')">?</button>
                 </div>
-                ${autoSection}
-                ${neteaseBenefitsSection}
-                ${neteaseListeningSection}
-                ${wyPlaybackSection}
-                ${kglitePlaybackSection}
-                ${miguPlaybackSection}
-                ${txPlaybackSection}
                 ${vipLine}
                 ${smsPanel}
                 <div class="music-acc-editor" id="music-acc-editor-${a.id}" style="display:none;" data-append="">
@@ -6186,6 +6198,123 @@ class App {
         // 网易云福利配置与自动听歌设置回填（无对应卡片时直接返回）
         void this.loadNeteaseBenefitsConfig();
         void this.loadNeteaseListening();
+        this._syncShortFoldSummaries();
+    }
+
+    /** 通用折叠抽屉开关：只切 display 与箭头状态，不触发整卡重渲染（防止未保存表单被冲掉） */
+    toggleAccFold(key, barEl) {
+        if (!this._accFold) this._accFold = {};
+        const open = !this._accFold[key];
+        this._accFold[key] = open;
+        const body = document.getElementById(`acc-fold-${key}`);
+        if (body) body.style.display = open ? '' : 'none';
+        const bar = barEl || document.getElementById(`acc-fold-bar-${key}`);
+        if (bar) bar.classList.toggle('is-open', open);
+    }
+
+    /** 卡片「自动与保活设置」折叠条上常驻的精简摘要（收起也能一眼看懂配置状态） */
+    _settingsShortSummary(a, prCfg) {
+        const onNames = { wy: '网易', kglite: '概念', mg: '咪咕', tx: 'QQ' };
+        const src = (prCfg && prCfg.sources) || {};
+        const prOn = prCfg && prCfg.enabled !== false && (a.id === 'wy' ? src.wy !== false : src[a.id] === true);
+        if (a.id === 'wy') {
+            const ben = this._wyBenefits || {};
+            const lst = this._wyListening || {};
+            return `福利${ben.enabled !== false ? '开' : '关'} · 听歌${lst.enabled === true ? '开' : '关'} · 上报${prOn ? '开' : '关'}`;
+        }
+        if (a.id === 'kglite') {
+            const auto = this._kgliteAuto || {};
+            const tr = this._kgliteTokenRefresh || {};
+            return `领VIP${auto.autoClaim === false ? '关' : '开'} · 续期${tr.enabled === false ? '关' : '开'} · 上报${prOn ? '开' : '关'}`;
+        }
+        if (a.id === 'tx') {
+            const h = (prCfg && prCfg.txKeepaliveHours) || 48;
+            return `保活 ${h}h · 上报${prOn ? '开' : '关'}`;
+        }
+        if (a.id === 'mg') return `1h 保温 · 畅听上报${prOn ? '开' : '关'}`;
+        return `${onNames[a.id] ? '' : ''}长效票 · 被动轮换接住`;
+    }
+
+    /** 备号折叠条上的常驻摘要：收起也能知道备号今日任务与异常状态 */
+    _backupFoldSummary(a, backupItems) {
+        if (!backupItems.length) return a.configured ? '暂无备号' : '可添加 1~多个备号';
+        const n = backupItems.length;
+        const bad = backupItems.filter(it => it.health === 'expired').length;
+        const stale = backupItems.filter(it => it.health === 'stale' || it.health === 'unchecked').length;
+        let taskPart = '';
+        if (a.id === 'wy') {
+            const data = this._lastAccountData || {};
+            const lToday = ((data.neteaseListeningReport || {}).today || {});
+            const lYesterday = ((data.neteaseListeningReport || {}).yesterday || {});
+            const target = Number(data.neteaseListening?.dailyTarget || this._wyListening?.dailyTarget || 20) || 20;
+            let done = 0, sumP = 0, sumT = 0;
+            backupItems.forEach(it => {
+                const h = lToday[it.id] || lYesterday[it.id];
+                const p = Number(h?.played) || 0;
+                const t = Number(h?.target) || target;
+                sumP += Math.min(p, t); sumT += t;
+                if (p >= t) done++;
+            });
+            const benToday = ((data.neteaseBenefitsReport || data.neteaseBenefitsState || {}).today || {});
+            const benOk = backupItems.filter(it => benToday[it.id] && benToday[it.id].results && !Object.values(benToday[it.id].details || {}).some(d => d.status === 'fail')).length;
+            taskPart = `听歌 ${sumP}/${sumT} · 福利 ${benOk}/${n}`;
+        } else if (a.id === 'kglite') {
+            const report = (this._kgliteLastVip && this._kgliteLastVip.claimReport) || {};
+            const tMap = {};
+            (((report.today || {}).accounts) || []).forEach(x => { if (x && x.id) tMap[x.id] = x; });
+            const full = backupItems.filter(it => tMap[it.id] && (tMap[it.id].adExhausted || Number(tMap[it.id].gainedHours) >= 24)).length;
+            taskPart = full === n ? `今日已领满（${full}/${n}）` : `今日领满 ${full}/${n}`;
+        } else {
+            taskPart = stale ? `${n - stale} 正常 · ${stale} 待复查` : (bad ? `${bad} 个已失效` : `${n} 个登录正常`);
+        }
+        if (bad) taskPart += ` · ${bad} 失效`;
+        return `${n} 个 · ${taskPart}`;
+    }
+
+    /** 同步所有卡片备号折叠条摘要（不重建卡片 DOM） */
+    _syncBackupFoldSummaries() {
+        (this._lastMusicAccounts?.accounts || []).forEach(a => {
+            if (!a.accounts || !a.accounts.length) return;
+            const bar = document.querySelector(`[data-platform="${a.id}"] .music-acc-fold-bar`);
+            if (!bar) return;
+            const sumEl = bar.querySelector('.music-acc-fold-summary');
+            if (sumEl) sumEl.textContent = this._backupFoldSummary(a, a.accounts.filter(it => !it.primary));
+        });
+    }
+
+    /** 卡片右上角帮助菜单：合并按钮说明与 Cookie 获取指南 */
+    showMusicAccountHelpMenu(btn, platform) {
+        if (btn) btn.blur();
+        this._openAccPop(btn, [
+            { plain: true, label: '底部按钮操作「主账号」：扫码/短信登录或填 Cookie 都是替换主号凭据；「设置 ▾」展开自动任务。' },
+            { plain: true, label: '账号行右侧「验证 / ⋯」只针对那一行账号；「⋯」里可设为主号、单独续期或删除。' },
+            { plain: true, label: '备号平时静置不占在线，跑任务与保温时短暂上线，号间自动错峰。' },
+            { label: `查看 ${platform} 如何获取 Cookie →`, onClick: () => this.openMusicAccountGuide(platform) },
+        ]);
+    }
+
+    /** 底部「短信登录 / 填 Cookie」展开编辑器（默认更新主账号，与主扫码按钮一致） */
+    toggleAccEditor(kind, platform) {
+        if (kind === 'sms') this.editMusicAccountSms(platform, '');
+        else this.editMusicAccount(platform, '');
+    }
+
+    /** 底部「连接与书库服务」合并面板展开/收起 */
+    toggleConnServices(forceOpen) {
+        const body = document.getElementById('conn-services-body');
+        const btn = document.getElementById('conn-services-toggle-btn');
+        if (!body) return;
+        const open = typeof forceOpen === 'boolean' ? forceOpen : body.style.display === 'none';
+        body.style.display = open ? '' : 'none';
+        if (btn) btn.textContent = open ? '收起 ▴' : '管理 ▾';
+        if (open && !(this._tingNasCache || []).length) void this.refreshTingNas();
+    }
+
+    /** 点「＋ 添加 NAS」或「编辑」才展开表单；平时隐藏 */
+    openTingNasAddForm() {
+        this.cancelTingNasEdit();
+        const box = document.getElementById('ting-nas-form-box');
+        if (box) box.style.display = '';
     }
 
     /** 账号列表折叠 / 展开（多号平台列表太长时用；状态存在内存里，重渲染后仍然保持） */
@@ -6220,7 +6349,7 @@ class App {
         // 收起时反过来，靠摘要一眼看配置，顺手按当前表单值刷一次，免得显示的是没保存前的旧值。
         const summaryEl = document.getElementById('kglite-auto-summary');
         if (summaryEl) {
-            summaryEl.style.display = this._kgliteAutoOpen ? 'none' : '';
+            summaryEl.style.display = '';
             if (!this._kgliteAutoOpen) this.refreshKugouLiteAutoSummary();
         }
     }
@@ -6304,6 +6433,7 @@ class App {
         const items = [];
         if (platform === 'kglite') {
             items.push({ label: '领取 VIP', onClick: () => this.claimKugouLiteVip(btn, itemId) });
+            items.push({ label: '续期这个号登录态', onClick: () => this.refreshSingleKugouLiteToken(btn, itemId, it.label) });
         }
         if (!it.primary) {
             items.push({ label: '设为主账号', onClick: () => this.setPrimaryMusicAccount(platform, itemId) });
@@ -6315,16 +6445,36 @@ class App {
         this._openAccPop(btn, items);
     }
 
+    /** 在账号「⋯」菜单里只续这一个账号的登录态（含备号） */
+    async refreshSingleKugouLiteToken(btn, itemId, label) {
+        if (!itemId) return;
+        showInfo(`正在续期「${label || '账号'}」的登录态…`);
+        try {
+            const res = await this.request('/api/music/accounts/kglite/refresh-token', {
+                method: 'POST',
+                body: JSON.stringify({ itemId })
+            });
+            const d = res?.data || {};
+            const list = d.accounts || [];
+            if (d.halted) showInfo(d.halted);
+            else list.forEach(x => x.ok ? showSuccess(`${x.label}：${x.message}`) : showError(`${x.label}：${x.message}`));
+            await this.loadKugouLiteVip();
+        } catch (e) {
+            showError(`续期失败：${e.message || e}`);
+        }
+    }
+
     /** 底部按钮行的「?」：解释这排按钮和「＋ 账号」的区别，防止操作错目标 */
     showMusicAccountActionsHelp(btn) {
         if (btn) { btn.blur(); }
         this._openAccPop(btn, [
-            { plain: true, label: '这一排按钮操作的是「当前主账号」：' },
-            { plain: true, label: '· 扫码/手机号登录 → 重新登录并替换主账号的 Cookie（号失效时用）' },
-            { plain: true, label: '· 填写 Cookie → 手工粘贴覆盖主账号的 Cookie' },
-            { plain: true, label: '· 验证 → 校验 Cookie 是否有效、是否会员' },
-            { plain: true, label: '· 清除 → 删除该平台账号，停止用它取链' },
-            { plain: true, label: '想再挂一个号（冷备/家人号）请用账号列表里的「＋ 账号」，不会动主账号。' },
+            { plain: true, label: '底部这一排按钮操作的是「当前主账号」：' },
+            { plain: true, label: '· 扫码/短信登录 → 重新登录并替换主账号 Cookie（号失效时用）' },
+            { plain: true, label: '· 填 Cookie → 手工粘贴覆盖主账号 Cookie' },
+            { plain: true, label: '· 设置 ▾ → 展开/收起本卡的自动任务与上报设置' },
+            { plain: true, label: '· 验证（账号行）→ 校验该账号是否有效、是否会员' },
+            { plain: true, label: '备号标签「备」：平时静置不占在线，跑每日任务、保温与巡检时短暂上线。' },
+            { plain: true, label: '想加新号请展开「备号（N）」折叠条点「＋ 添加备号」，不会动主号。' },
         ]);
     }
 
@@ -6530,7 +6680,7 @@ class App {
             return Number.isFinite(n) ? n : fallback;
         };
         const autoEl = document.getElementById('kglite-auto-claim');
-        el.textContent = this._kgliteAutoSummaryText({
+            el.textContent = this._kgliteAutoSummaryText({
             autoClaim: autoEl ? autoEl.checked : prev.autoClaim,
             startHour: numOf('kglite-start-hour', prev.startHour),
             rounds: numOf('kglite-rounds', prev.rounds),
@@ -6538,6 +6688,7 @@ class App {
             gapMaxSeconds: numOf('kglite-gap-max', prev.gapMaxSeconds),
             minRemainHours: numOf('kglite-min-remain', prev.minRemainHours),
         });
+        this._syncShortFoldSummaries();
     }
 
     /**
@@ -6792,10 +6943,8 @@ class App {
             if (lineEl.nextElementSibling === detEl) {
                 // 保持行内细节框始终在账号行内
             }
-            if (benEnabled && benAccountOn && !manual.running && !bToday[id] && !bYesterday[id] && manual.lastSummary) {
-                // 全局有上次结果但本号无记录（如被跳过），明细里已写「今日未执行」即可
-            }
         });
+        this._syncBackupFoldSummaries();
     }
 
     /** 概念版账号行内「今日领会员」常驻结论 + 最近一次领取明细卡（点击展开，不靠 hover） */
@@ -6888,6 +7037,7 @@ class App {
                 `<div class="music-acc-task-detail-row"><span class="k">${this.escapeHtml(k)}</span><span class="v ${st}">${this.escapeHtml(v)}</span></div>`).join('')
                 + (notes.length ? `<div class="music-acc-task-note">${this.escapeHtml(notes.join(' '))}</div>` : '');
         });
+        this._syncBackupFoldSummaries();
 
         // 卡片设置区下方：最近一次领取结果常驻卡（可展开逐号明细）
         const box = document.getElementById('kglite-last-round');
@@ -6938,7 +7088,7 @@ class App {
             if (summaryEl) {
                 summaryEl.textContent = this._kgliteAutoSummaryText(d);
                 // 展开时表单里四项都在，摘要纯重复 → 隐藏
-                summaryEl.style.display = this._kgliteAutoOpen ? 'none' : '';
+                summaryEl.style.display = '';
             }
             const autoEl = document.getElementById('kglite-auto-claim');
             if (autoEl) autoEl.checked = d.autoClaim !== false;
@@ -7066,6 +7216,7 @@ class App {
         const sumEl = document.getElementById('wy-benefits-summary');
         if (sumEl) sumEl.textContent = onEl.checked ? `${hourEl ? hourEl.value.padStart(2, '0') : '08'}:00 自动跑` : '自动已关闭';
         this.applyBenefitsOverrideState();
+        this._syncShortFoldSummaries();
     }
 
     applyBenefitsOverrideState() {
@@ -7103,7 +7254,24 @@ class App {
             sumEl.textContent = onEl.checked ? `${String(h).padStart(2, '0')}:00 自动跑` : '自动已关闭';
         }
         this.applyBenefitsOverrideState();
+        this._syncShortFoldSummaries();
         if (this._lastAccountData) this.renderNeteaseAccountGains({ ...this._lastAccountData, neteaseBenefitsState: this._wyBenefitsManual });
+    }
+
+    /** 同步各卡片「自动与保活设置」折叠条上的短摘要（不改 DOM 显隐，不打断输入） */
+    _syncShortFoldSummaries() {
+        const prCfg = this._playbackReport || {};
+        (this._lastMusicAccounts?.accounts || []).forEach(a => {
+            const el = document.getElementById(`acc-fold-summary-settings_${a.id}`);
+            if (el) el.textContent = this._settingsShortSummary(a, prCfg);
+        });
+        const gEl = document.getElementById('music-acc-global-summary');
+        if (gEl) {
+            const h = document.getElementById('music-acc-check-hours')?.value || '72';
+            const hh = document.getElementById('music-acc-check-hour')?.value || '3';
+            const enabled = document.getElementById('music-acc-check-enabled')?.checked !== false;
+            gEl.textContent = enabled ? `巡检每 ${h}h · 凌晨 ${String(hh).padStart(2, '0')} 点档` : '自动巡检已关闭';
+        }
     }
 
     async saveNeteaseBenefits(btn) {
@@ -7228,7 +7396,7 @@ class App {
         if (btn) btn.textContent = this._wyListeningOpen ? '收起 ▴' : '设置 ▾';
         const summaryEl = document.getElementById('wy-listening-summary');
         if (summaryEl) {
-            summaryEl.style.display = this._wyListeningOpen ? 'none' : '';
+            summaryEl.style.display = '';
             if (!this._wyListeningOpen) this.refreshNeteaseListeningSummary();
         }
     }
@@ -7254,6 +7422,7 @@ class App {
             gapMinSeconds: numOf('wy-listening-gap-min', prev.gapMinSeconds),
             gapMaxSeconds: numOf('wy-listening-gap-max', prev.gapMaxSeconds),
         });
+        this._syncShortFoldSummaries();
     }
 
     // ============================================================
@@ -7285,6 +7454,7 @@ class App {
             const saved = Number(res?.data?.txKeepaliveHours ?? n);
             el.value = saved;
             if (this._playbackReport) this._playbackReport.txKeepaliveHours = saved;
+            this._syncShortFoldSummaries();
             showSuccess(`QQ 取链保活间隔已保存为 ${saved} 小时（立即生效）`);
         } catch (e) {
             showError(`保存保活间隔失败：${e.message || e}`);
@@ -7329,7 +7499,8 @@ class App {
                 sources,
             };
             const summaryEl = document.getElementById('wy-playback-summary');
-            if (summaryEl) summaryEl.textContent = this._playbackReportSummaryText(this._playbackReport);
+            if (summaryEl) summaryEl.textContent = `${this._playbackReportSummaryText(this._playbackReport)} · 满 30s 上报 · 同曲冷却 30 分钟`;
+            this._syncShortFoldSummaries();
             const stateEl = document.getElementById('wy-playback-state');
             if (stateEl) stateEl.textContent = `已保存：${this._playbackReportSummaryText(this._playbackReport)}`;
         } catch (e) {
@@ -7369,8 +7540,9 @@ class App {
                 const txKaEl = document.getElementById('tx-keepalive-hours');
                 if (txKaEl && typeof pr.txKeepaliveHours === 'number') txKaEl.value = pr.txKeepaliveHours;
                 const prSum = document.getElementById('wy-playback-summary');
-                if (prSum) prSum.textContent = this._playbackReportSummaryText(pr);
+                if (prSum) prSum.textContent = `${this._playbackReportSummaryText(pr)} · 满 30s 上报 · 同曲冷却 30 分钟`;
             }
+            this._syncShortFoldSummaries();
             const fill = (id, val) => { const el = document.getElementById(id); if (el) el.value = val };
             const onEl = document.getElementById('wy-listening-enabled');
             if (onEl) onEl.checked = cfg.enabled === true;
@@ -7402,7 +7574,7 @@ class App {
             const summaryEl = document.getElementById('wy-listening-summary');
             if (summaryEl) {
                 summaryEl.textContent = this._wyListeningSummaryText(cfg);
-                summaryEl.style.display = this._wyListeningOpen ? 'none' : '';
+                summaryEl.style.display = '';
             }
             // 回填上次「立即跑一轮」的持久化结果（刷新后仍可见）
             const stateEl = document.getElementById('wy-listening-state');
@@ -7470,7 +7642,7 @@ class App {
             const summaryEl = document.getElementById('wy-listening-summary');
             if (summaryEl) {
                 summaryEl.textContent = this._wyListeningSummaryText(cfg);
-                summaryEl.style.display = this._wyListeningOpen ? 'none' : '';
+                summaryEl.style.display = '';
             }
             showSuccess('已保存网易云自动听歌设置');
         } catch (e) {
@@ -7659,39 +7831,52 @@ class App {
     }
 
     /**
-     * 手动续期一次登录态（主账号）。
-     *
-     * 自动续期是「每账号 6~8 天随机一次」，平时不需要点这个按钮。
-     * 它的用途是：刚重登完想确认续期链路通不通、或者面板提示「需要重新登录」时先探一探 token 到底死没死。
-     * 续期成功只会换 token（并写回存储），不影响正在播放的链接与会话。
+     * 手动续期登录态：
+     *   mode='due' → 与定时同口径，续所有已到期的账号（含备号）
+     *   mode='all' → 所有已配置账号各续一次（含未到期的备号，号间随机错峰）
      */
-    async refreshKugouLiteTokenNow(btn) {
+    async refreshKugouLiteTokenNow(btn, mode = 'due') {
         if (btn && btn.disabled) return;
         const text = btn ? btn.textContent : '';
         if (btn) { btn.disabled = true; btn.textContent = '续期中…'; }
+        if (mode === 'all') showInfo('开始全部续期：主号与备号将按随机间隔逐个续期，可能需要几分钟，期间不要重复点击…');
         try {
+            const body = mode === 'all' ? { all: true, async: true } : { due: true, async: true };
             const res = await this.request('/api/music/accounts/kglite/refresh-token', {
                 method: 'POST',
-                body: JSON.stringify({})
+                body: JSON.stringify(body)
             });
-            const d = res?.data || {};
-            const list = d.accounts || [];
-            if (d.halted) {
-                showInfo(d.halted);
-            } else if (!list.length) {
-                showInfo('没有需要续期的账号');
-            } else {
-                const okList = list.filter(a => a.ok);
-                const failList = list.filter(a => !a.ok);
-                if (okList.length) showSuccess(okList.map(a => `${a.label}：${a.message}`).join('；'));
-                if (failList.length) showError(failList.map(a => `${a.label}：${a.message}`).join('；'));
+            const startD = res?.data || {};
+            if (startD.halted) { showInfo(startD.halted); return; }
+            if (!startD.jobKey) { await this.loadKugouLiteVip(); return; }
+            // 后台异步分批续期：每 4 秒轮询进度，完成后统一汇总结果
+            const jobKey = startD.jobKey;
+            for (;;) {
+                await new Promise(r => setTimeout(r, 4000));
+                if (btn) btn.textContent = '后台续期中…';
+                const jr = await this.request('/api/music/accounts/kglite/refresh-token', {
+                    method: 'POST',
+                    body: JSON.stringify({ jobKey })
+                });
+                const d = jr?.data || {};
+                if (!d.running) {
+                    const list = d.accounts || [];
+                    if (d.halted) showInfo(d.halted);
+                    else if (!list.length) showInfo(mode === 'due' ? '当前没有已到期的账号需要续期' : '没有可续期的账号');
+                    else {
+                        const okList = list.filter(a => a.ok);
+                        const failList = list.filter(a => !a.ok);
+                        if (okList.length) showSuccess(okList.map(a => `${a.label}：${a.message}`).join('；'));
+                        if (failList.length) showError(failList.map(a => `${a.label}：${a.message}`).join('；'));
+                    }
+                    break;
+                }
             }
-            // 重新读一次：下次续期时间已按新结果重排，界面要跟上
             await this.loadKugouLiteVip();
         } catch (e) {
             showError(`续期失败：${e.message}`);
         } finally {
-            if (btn) { btn.disabled = false; btn.textContent = text || '立即续期登录态'; }
+            if (btn) { btn.disabled = false; btn.textContent = text || '续期到期账号'; }
         }
     }
 
@@ -8102,6 +8287,15 @@ class App {
     // Ting Reader NAS：有声书来源，管理员统一配置（加密存密码）
     // ============================================================
 
+    /** 更新底部「连接与书库服务」折叠头上的 NAS 状态胶囊 */
+    _updateNasSummaryChip(list) {
+        const chip = document.getElementById('conn-nas-summary');
+        if (!chip) return;
+        const n = Array.isArray(list) ? list.length : 0;
+        chip.textContent = n ? `NAS · ${n} 台已配置` : 'NAS · 未配置';
+        chip.classList.toggle('muted', n === 0);
+    }
+
     async refreshTingNas() {
         const listEl = document.getElementById('ting-nas-list');
         if (!listEl) return;
@@ -8110,31 +8304,31 @@ class App {
             const res = await this.request('/api/music/audiobook/tingreader/nas');
             const list = (res && res.nas) || [];
             this._tingNasCache = list;
+            this._updateNasSummaryChip(list);
             if (!list.length) {
-                listEl.innerHTML = '<div class="music-acc-loading">还没有配置 NAS，在下方添加第一台。</div>';
+                listEl.innerHTML = '<div class="music-acc-loading" style="padding:8px 0;text-align:left;">还没有配置 NAS，点右上角「＋ 添加 NAS」添加第一台。</div>';
                 return;
             }
             listEl.innerHTML = list.map((n) => `
-                <div class="music-acc-item" style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
-                    <div style="flex:1; min-width:180px;">
-                        <div class="music-acc-name">${this.escapeHtml(n.name || n.id)}</div>
-                        <div class="config-hint-text" style="margin:2px 0 0;">
+                <div class="ting-nas-row">
+                    <div class="ting-nas-row-info">
+                        <div class="ting-nas-row-name">${this.escapeHtml(n.name || n.id)}</div>
+                        <div class="ting-nas-row-meta">
                             ${n.internalUrl ? `内网 ${this.escapeHtml(n.internalUrl)}` : ''}
                             ${n.internalUrl && n.publicUrl ? ' · ' : ''}
                             ${n.publicUrl ? `公网 ${this.escapeHtml(n.publicUrl)}` : ''}
-                            ${n.username ? ` · 用户 ${this.escapeHtml(n.username)}` : ''}
                         </div>
                     </div>
+                    <button type="button" class="btn-secondary" onclick="app.testTingNas('${this.escapeHtml(n.id)}')">测试</button>
                     <button type="button" class="btn-secondary" onclick="app.editTingNas('${this.escapeHtml(n.id)}')">编辑</button>
-                    <button type="button" class="btn-secondary" onclick="app.testTingNas('${this.escapeHtml(n.id)}')">测试连接</button>
-                    <button type="button" class="btn-secondary" onclick="app.deleteTingNas('${this.escapeHtml(n.id)}')">删除</button>
+                    <button type="button" class="btn-secondary" style="color:#ef4444;" onclick="app.deleteTingNas('${this.escapeHtml(n.id)}')">删除</button>
                 </div>`).join('');
         } catch (e) {
             listEl.innerHTML = `<div class="music-acc-loading">加载失败：${this.escapeHtml(e.message || String(e))}</div>`;
         }
     }
 
-    /** 把某条 NAS 回填到表单进入编辑态（密码不回填，留空=沿用旧密码） */
+    /** 把某条 NAS 回填到表单进入编辑态（密码不回填，留空=沿用旧密码）；自动展开表单与所在面板 */
     async editTingNas(id) {
         let list = this._tingNasCache || [];
         if (!list.length) {
@@ -8157,11 +8351,14 @@ class App {
         const cancelBtn = document.getElementById('ting-nas-cancel-btn');
         if (saveBtn) saveBtn.textContent = '保存修改';
         if (cancelBtn) cancelBtn.style.display = '';
+        const titleEl = document.getElementById('ting-nas-form-title');
+        if (titleEl) titleEl.textContent = `编辑 NAS · ${n.name || n.id}`;
+        const box = document.getElementById('ting-nas-form-box');
+        if (box) box.style.display = '';
         const pwHint = document.getElementById('ting-nas-password');
         if (pwHint) pwHint.placeholder = '留空=沿用原密码，填了则更新';
-        // 滚到表单，省得用户找
-        const card = document.getElementById('tingreader-nas-card');
-        if (card && card.scrollIntoView) card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        this.toggleConnServices(true);
+        if (box && box.scrollIntoView) box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         showInfo(`正在编辑「${n.name || n.id}」，密码留空表示不变`);
     }
 
@@ -8174,6 +8371,10 @@ class App {
         const cancelBtn = document.getElementById('ting-nas-cancel-btn');
         if (saveBtn) saveBtn.textContent = '保存 NAS';
         if (cancelBtn) cancelBtn.style.display = 'none';
+        const titleEl = document.getElementById('ting-nas-form-title');
+        if (titleEl) titleEl.textContent = '添加 NAS 书库';
+        const box = document.getElementById('ting-nas-form-box');
+        if (box) box.style.display = 'none';
         const pw = document.getElementById('ting-nas-password');
         if (pw) pw.placeholder = '更新时留空=不变';
     }

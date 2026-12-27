@@ -15658,9 +15658,22 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         void readBody(req).then(async raw => {
           let body: any = {}
           try { body = raw ? JSON.parse(raw) : {} } catch { body = {} }
+          if (body.jobKey) {
+            const job = musicAccount.getKugouLiteTokenRefreshJob(String(body.jobKey))
+            res.writeHead(200, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ success: true, data: job || { running: false, accounts: [], halted: '续期任务记录已过期' } }))
+            return
+          }
+          if (body.async && !body.itemId) {
+            const r = musicAccount.startKugouLiteTokenRefreshBackground({ all: !!body.all, due: !!body.due })
+            res.writeHead(200, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ success: true, data: r }))
+            return
+          }
           const data = await musicAccount.runKugouLiteTokenRefresh({
             itemId: body.itemId ? String(body.itemId) : undefined,
             all: !!body.all,
+            due: !!body.due,
           })
           res.writeHead(200, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ success: true, data }))

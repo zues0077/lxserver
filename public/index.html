@@ -619,41 +619,16 @@
                 <!-- 平台账号视图：用自己的会员账号听各平台歌曲 -->
                 <div id="view-accounts" class="view">
                     <div class="accounts-view-inner">
-                        <div class="accounts-sec-title">音乐平台账号 <span>主账号取链 · 副号冷备</span></div>
                         <!-- ===== 平台账号：用自己的会员账号听各平台歌曲 ===== -->
                         <!-- 刻意放在 form 之外：Cookie 是登录凭证，不走「保存配置」那条提交链路，
                              而是通过 /api/music/accounts 单独加密存储，避免被配置备份/WebDAV 带上云。 -->
-                        <div class="config-card glass" id="music-accounts-card">
-                            <div class="config-card-header">
-                                <div class="config-card-icon"
-                                    >
-                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                        <path d="M12 2a10 10 0 1 0 10 10 4 4 0 0 1-5-5 4 4 0 0 1-5-5z" />
-                                        <circle cx="7.5" cy="12.5" r="1" fill="currentColor" stroke="none" />
-                                        <circle cx="10" cy="8" r="1" fill="currentColor" stroke="none" />
-                                        <circle cx="15" cy="10.5" r="1" fill="currentColor" stroke="none" />
-                                    </svg>
+                        <div class="accounts-hero glass">
+                            <div class="accounts-hero-main">
+                                <div style="min-width: 0;">
+                                    <h3 class="accounts-hero-title">音乐平台账号</h3>
+                                    <p class="accounts-hero-desc">主账号负责取链播放；备号平时静置不占在线，按任务计划与巡检时短暂上线（多号自动错峰防风控）。</p>
                                 </div>
-                                <div style="flex: 1; min-width: 0;">
-                                    <h3 class="config-card-title">平台账号</h3>
-                                    <p class="config-card-desc">
-                                        扫码或填入自己的平台账号，播放时优先用账号取链，可解锁会员音质与付费曲目；取不到再自动回落自定义音源。
-                                    </p>
-                                </div>
-                                <button type="button" class="btn-secondary" onclick="app.refreshMusicAccounts()"
-                                    style="white-space: nowrap; flex-shrink: 0;">
-                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-                                        style="width:15px;height:15px;">
-                                        <polyline points="23 4 23 10 17 10" />
-                                        <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
-                                    </svg>
-                                    刷新状态
-                                </button>
-                            </div>
-
-                            <div class="config-card-body">
-                                <!-- 总开关区 -->
-                                <div class="music-acc-toolbar">
+                                <div class="accounts-hero-actions">
                                     <label class="pill-toggle-switch" title="关闭后取链完全不走账号通道">
                                         <input type="checkbox" id="music-acc-enabled">
                                         <span class="pill-toggle-track"><span class="pill-toggle-thumb"></span></span>
@@ -665,18 +640,24 @@
                                         <span class="pill-toggle-track"><span class="pill-toggle-thumb"></span></span>
                                         <span class="pill-toggle-label">首选自己的账号</span>
                                     </label>
+                                    <button type="button" class="btn-secondary" onclick="app.checkAllMusicAccounts()"
+                                        style="white-space: nowrap; flex-shrink: 0;">立即复查</button>
+                                    <button type="button" class="btn-secondary" onclick="app.refreshMusicAccounts()"
+                                        style="white-space: nowrap; flex-shrink: 0;">刷新状态</button>
+                                </div>
+                            </div>
+                            <div class="music-acc-fold-bar" onclick="app.toggleAccFold('global-settings', this)">
+                                <span>全局取链 / 巡检 / 签名器 / 使用权限设置</span>
+                                <span class="music-acc-fold-right"><span id="music-acc-global-summary" class="music-acc-fold-summary"></span><span class="music-acc-chev">▾</span></span>
+                            </div>
+                            <div id="acc-fold-global-settings" class="music-acc-fold-body" style="display:none;">
+                                <div class="music-acc-toolbar">
                                     <label class="music-acc-timeout-label">
                                         取链超时
                                         <input type="number" id="music-acc-timeout" class="input-field"
                                             min="3000" max="60000" step="1000" style="width: 100px;">
                                         ms
                                     </label>
-                                </div>
-
-                                <!-- 巡检节奏：定点（默认凌晨 3 点）+ 最小间隔。
-                                     放到凌晨是为了别在用户边播边扫：那是平台风控最容易触发的形态。
-                                     「间隔」才是真实频率，「巡检时间」只是跨过间隔后落在哪个整点。 -->
-                                <div class="music-acc-toolbar" style="margin-top: 2px;">
                                     <label class="music-acc-timeout-label" style="display: flex; align-items: center; gap: 8px;"
                                         title="关掉后启动与定时都不巡检，账号失效只在「取歌失败当场复核」和手动「立即检查」时发现">
                                         <input type="checkbox" id="music-acc-check-enabled"
@@ -701,80 +682,58 @@
                                         保存巡检设置
                                     </button>
                                     <span id="music-acc-check-next" class="config-hint-text"
-                                        style="margin: 0; white-space: nowrap;"></span>
+                                        style="margin: 0;"></span>
                                 </div>
 
-                                <!-- 汽水签名器（可选）：只有汽水需要，填一次即可，不用改环境变量 -->
-                                <div class="music-acc-toolbar" style="margin-top: 2px;">
-                                    <label class="music-acc-timeout-label" style="display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0;">
+                                <div class="music-acc-toolbar" style="margin-top: 6px;">
+                                    <label class="music-acc-timeout-label" style="display: flex; align-items: center; gap: 8px; flex: 1; min-width: 220px;">
                                         汽水签名器
                                         <input type="text" id="qishui-signer-url" class="input-field"
-                                            style="width: 280px; max-width: 100%;"
+                                            style="width: 260px; max-width: 100%;"
                                             placeholder="http://192.168.1.x:18080（留空=不启用）">
                                     </label>
-                                    <button type="button" class="btn-secondary" onclick="app.saveQishuiSigner()"
-                                        style="white-space: nowrap;">
-                                        保存并测试
-                                    </button>
-                                    <span id="qishui-signer-status" class="config-hint-text"
-                                        style="margin: 0; white-space: nowrap;">未配置</span>
+                                    <button type="button" class="btn-secondary" onclick="app.saveQishuiSigner()" style="white-space: nowrap;">保存并测试</button>
+                                    <span id="qishui-signer-status" class="config-hint-text" style="margin: 0;">未配置</span>
                                 </div>
 
-                                <!-- 取链代理（可选）：由一台跑着官方 App 的 Android 设备代取整曲，汽水受限曲靠它 -->
-                                <div class="music-acc-toolbar" style="margin-top: 2px;">
+                                <div class="music-acc-toolbar" style="margin-top: 6px;">
                                     <label class="music-acc-timeout-label"
                                         title="一台常开 Android 设备上跑 soda-proxy，由它让官方 App 自己取链；填一次即可，留空=不启用"
-                                        style="display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0;">
+                                        style="display: flex; align-items: center; gap: 8px; flex: 1; min-width: 220px;">
                                         取链代理
                                         <input type="text" id="qishui-proxy-url" class="input-field"
-                                            style="width: 280px; max-width: 100%;"
+                                            style="width: 260px; max-width: 100%;"
                                             placeholder="http://192.168.1.x:18090（留空=不启用）">
                                     </label>
-                                    <button type="button" class="btn-secondary" onclick="app.saveQishuiProxy()"
-                                        style="white-space: nowrap;">
-                                        保存并测试
-                                    </button>
-                                    <span id="qishui-proxy-status" class="config-hint-text"
-                                        style="margin: 0; white-space: nowrap;">未配置</span>
+                                    <button type="button" class="btn-secondary" onclick="app.saveQishuiProxy()" style="white-space: nowrap;">保存并测试</button>
+                                    <span id="qishui-proxy-status" class="config-hint-text" style="margin: 0;">未配置</span>
                                 </div>
-
-                                <!-- 待补清单 + 自动补传状态（签名器在线时会自己把受限曲补进缓存） -->
                                 <p class="config-hint-text" id="qishui-prefetch-hint" style="margin: 4px 0 0;"></p>
-                                <!-- 有待补时才显示：重试全部 = 把失败次数清零再补一轮；清空 = 直接放弃这些曲子 -->
-                                <div id="qishui-prefetch-actions" class="music-acc-toolbar" style="display: none; margin-top: 2px;">
-                                    <button type="button" class="btn-secondary" onclick="app.retryQishuiPrefetch()"
-                                        style="white-space: nowrap;">
-                                        重试全部
-                                    </button>
-                                    <button type="button" class="btn-secondary" onclick="app.clearQishuiPrefetch()"
-                                        style="white-space: nowrap;">
-                                        清空清单
-                                    </button>
+                                <div id="qishui-prefetch-actions" class="music-acc-toolbar" style="display: none; margin-top: 4px;">
+                                    <button type="button" class="btn-secondary" onclick="app.retryQishuiPrefetch()" style="white-space: nowrap;">重试全部</button>
+                                    <button type="button" class="btn-secondary" onclick="app.clearQishuiPrefetch()" style="white-space: nowrap;">清空清单</button>
                                 </div>
 
-                                <!-- 平台列表（由 JS 渲染，新增平台时后端加一条即可，这里不用改） -->
-                                <div id="music-accounts-list" class="music-acc-list">
-                                    <div class="music-acc-loading">正在加载平台账号状态…</div>
-                                </div>
-
-                                <p class="config-hint-text" id="music-acc-store-path"></p>
-
-                                <!-- 使用权限：勾选哪些用户可以走平台账号取链；一个都不勾 = 所有人可用 -->
-                                <div class="music-acc-toolbar" style="margin-top: 6px; flex-direction: column; align-items: stretch; gap: 8px;">
+                                <div class="music-acc-global-perm-box">
                                     <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
                                         <span style="font-size: 13px; font-weight: 600;">使用权限</span>
-                                        <button type="button" class="btn-secondary" onclick="app.saveMusicAccountPerms()"
-                                            style="white-space: nowrap;">保存权限</button>
+                                        <button type="button" class="btn-secondary" onclick="app.saveMusicAccountPerms()" style="white-space: nowrap;">保存权限</button>
                                         <span id="music-acc-perm-hint" class="config-hint-text" style="margin: 0;">
                                             一个都不勾 = 所有用户（含游客）都可用账号；勾选后，未勾选用户只能用公开音源
                                         </span>
                                     </div>
                                     <div id="music-acc-perm-list" class="config-hint-text"
-                                        style="display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center;">
+                                        style="display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; margin-top: 6px;">
                                         正在加载用户列表…
                                     </div>
                                 </div>
+                                <p class="config-hint-text" id="music-acc-store-path" style="margin: 8px 0 0;"></p>
                             </div>
+                        </div>
+
+                        <!-- 平台卡片网格：各卡独立高度（align-items: start），由 JS 渲染 -->
+                        <div id="music-accounts-list" class="music-acc-list">
+                            <div class="music-acc-loading">正在加载平台账号状态…</div>
                         </div>
 
                         <!-- Cookie 获取引导弹窗 -->
@@ -846,100 +805,107 @@
                             </div>
                         </div>
 
-                        <!-- ===== zues-ting 网关连接：有声书来源，管理员统一配置（密码加密） ===== -->
-                        <div class="accounts-sec-title">音源服务连接 <span>zues-ting</span></div>
-                        <div class="config-card glass" id="ting-gateway-card">
-                            <div class="config-card-header">
-                                <div class="config-card-icon">
-                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                        <path d="M5 12h14M12 5v14" />
-                                        <circle cx="12" cy="12" r="9" />
+                        <!-- ===== 连接与书库服务：合并 zues-ting 网关 + Ting Reader NAS，默认收起只占一行 ===== -->
+                        <div class="conn-services glass" id="conn-services-panel">
+                            <div class="conn-services-head" onclick="app.toggleConnServices()">
+                                <div class="conn-services-icon">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:18px;height:18px;">
+                                        <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+                                        <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
                                     </svg>
                                 </div>
-                                <div style="flex: 1; min-width: 0;">
-                                    <h3 class="config-card-title">zues-ting 有声书网关</h3>
-                                    <p class="config-card-desc">
-                                        配置后「有声书」栏目即可使用网关内的懒人、番茄、荔枝、蜻蜓、喜马拉雅等来源。地址与账号后台填一次即可，不用改环境变量；密码加密存储、不明文回显。
-                                    </p>
+                                <div style="min-width: 0;">
+                                    <div class="conn-services-title">连接与书库服务</div>
+                                    <div class="conn-services-sub">zues-ting 有声书网关 · Ting Reader NAS 书库（密码加密存储，不随配置备份上云）</div>
                                 </div>
-                                <span id="ting-gateway-status" class="gw-status">检查中…</span>
-                            </div>
-                            <div class="config-card-body">
-                                <div class="gw-fields">
-                                    <label class="gw-field gw-field-full">
-                                        <span>网关地址</span>
-                                        <input type="text" id="ting-gw-url" class="config-input" placeholder="http://网关地址:端口（留空=用环境变量）">
-                                    </label>
-                                    <label class="gw-field">
-                                        <span>用户名</span>
-                                        <input type="text" id="ting-gw-user" class="config-input" placeholder="admin">
-                                    </label>
-                                    <label class="gw-field">
-                                        <span>密码</span>
-                                        <input type="password" id="ting-gw-password" class="config-input" placeholder="留空=沿用旧密码">
-                                    </label>
-                                </div>
-                                <p class="config-hint-text" id="ting-gw-hint" style="margin-top:8px;">
-                                    密码加密存储、不明文回显；留空表示不修改。地址留空则回退到容器环境变量配置。
-                                </p>
-                                <div class="gw-actions">
-                                    <button type="button" class="btn-primary" onclick="app.saveTingGateway()">保存并测试连接</button>
-                                    <button type="button" class="btn-secondary" onclick="app.testTingGateway()">仅测试连接</button>
-                                    <span id="ting-gw-test-result" class="config-hint-text" style="margin:0;"></span>
+                                <div class="conn-services-right">
+                                    <span id="ting-gateway-status" class="gw-status">检查中…</span>
+                                    <span id="conn-nas-summary" class="conn-nas-chip">NAS 读取中…</span>
+                                    <button type="button" class="btn-secondary conn-services-toggle-btn" id="conn-services-toggle-btn">管理 ▾</button>
                                 </div>
                             </div>
-                        </div>
+                            <div class="conn-services-body" id="conn-services-body" style="display:none;">
+                                <div class="conn-services-grid">
+                                    <!-- 左：zues-ting 网关 -->
+                                    <div class="conn-subcard" id="ting-gateway-card">
+                                        <div class="conn-subcard-head">
+                                            <span class="conn-subcard-title">音源服务连接 · zues-ting 网关</span>
+                                        </div>
+                                        <p class="config-hint-text" style="margin:0 0 10px;">
+                                            配置后「有声书」栏目可使用懒人、番茄、荔枝、蜻蜓、喜马拉雅等来源。
+                                        </p>
+                                        <div class="gw-fields">
+                                            <label class="gw-field gw-field-full">
+                                                <span>网关地址</span>
+                                                <input type="text" id="ting-gw-url" class="config-input" placeholder="http://网关地址:端口（留空=用环境变量）">
+                                            </label>
+                                            <label class="gw-field">
+                                                <span>用户名</span>
+                                                <input type="text" id="ting-gw-user" class="config-input" placeholder="admin">
+                                            </label>
+                                            <label class="gw-field">
+                                                <span>密码</span>
+                                                <input type="password" id="ting-gw-password" class="config-input" placeholder="留空=沿用旧密码">
+                                            </label>
+                                        </div>
+                                        <p class="config-hint-text" id="ting-gw-hint" style="margin-top:8px;">
+                                            密码加密存储、不明文回显；留空表示不修改。地址留空则回退到容器环境变量配置。
+                                        </p>
+                                        <div class="gw-actions" style="justify-content:flex-end;">
+                                            <button type="button" class="btn-secondary" onclick="app.testTingGateway()">仅测试连接</button>
+                                            <button type="button" class="btn-primary" onclick="app.saveTingGateway()">保存并测试连接</button>
+                                        </div>
+                                        <span id="ting-gw-test-result" class="config-hint-text" style="display:block;margin-top:6px;"></span>
+                                    </div>
 
-                        <!-- ===== Ting Reader NAS 账号：有声书来源，管理员统一配置 ===== -->
-                        <div class="accounts-sec-title">有声书书库 <span>Ting Reader NAS</span></div>
-                        <div class="config-card glass" id="tingreader-nas-card">
-                            <div class="config-card-header">
-                                <div class="config-card-icon">
-                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                        <path d="M4 19V5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v14" />
-                                        <path d="M4 19h16M8 7h8M8 11h8M8 15h5" />
-                                    </svg>
+                                    <!-- 右：Ting Reader NAS -->
+                                    <div class="conn-subcard" id="tingreader-nas-card">
+                                        <div class="conn-subcard-head">
+                                            <span class="conn-subcard-title">有声书书库 · Ting Reader NAS</span>
+                                            <div style="display:flex; gap:6px;">
+                                                <button type="button" class="btn-secondary" style="padding:4px 10px;font-size:.78rem;" onclick="app.refreshTingNas()">刷新</button>
+                                                <button type="button" class="btn-primary" style="padding:4px 10px;font-size:.78rem;" onclick="app.openTingNasAddForm()">＋ 添加 NAS</button>
+                                            </div>
+                                        </div>
+                                        <div id="ting-nas-list" class="ting-nas-list">
+                                            <div class="music-acc-loading">正在加载 Ting Reader NAS…</div>
+                                        </div>
+                                        <div id="ting-nas-form-box" class="ting-nas-form-box" style="display:none;">
+                                            <div class="ting-nas-form-title" id="ting-nas-form-title">添加 NAS 书库</div>
+                                            <div class="gw-fields">
+                                                <label class="gw-field">
+                                                    <span>名称</span>
+                                                    <input type="text" id="ting-nas-name" placeholder="家里的 NAS" class="config-input">
+                                                </label>
+                                                <label class="gw-field">
+                                                    <span>用户名</span>
+                                                    <input type="text" id="ting-nas-username" placeholder="admin" class="config-input">
+                                                </label>
+                                                <label class="gw-field">
+                                                    <span>内网地址（可选）</span>
+                                                    <input type="text" id="ting-nas-internal" placeholder="http://192.168.x.x:7916" class="config-input">
+                                                </label>
+                                                <label class="gw-field">
+                                                    <span>公网地址（可选）</span>
+                                                    <input type="text" id="ting-nas-public" placeholder="https://xxx:52141" class="config-input">
+                                                </label>
+                                                <label class="gw-field gw-field-full">
+                                                    <span>密码</span>
+                                                    <input type="password" id="ting-nas-password" placeholder="更新时留空=不变" class="config-input">
+                                                </label>
+                                            </div>
+                                            <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px;">
+                                                <button type="button" class="btn-secondary" onclick="app.cancelTingNasEdit()">取消</button>
+                                                <button type="button" id="ting-nas-save-btn" class="btn-primary" onclick="app.saveTingNas()">保存 NAS</button>
+                                            </div>
+                                        </div>
+                                        <!-- 兼容旧 JS 里对 cancel 按钮的显隐控制，隐藏保留不单独占位 -->
+                                        <button type="button" id="ting-nas-cancel-btn" style="display:none;" aria-hidden="true" tabindex="-1"></button>
+                                        <p class="config-hint-text" id="ting-nas-hint" style="margin-top:8px;margin-bottom:0;">
+                                            内外网地址至少填一个；编辑时密码留空表示沿用原密码。保存后到「有声书」栏目选 Ting Reader 即可看书库。
+                                        </p>
+                                    </div>
                                 </div>
-                                <div style="flex: 1; min-width: 0;">
-                                    <h3 class="config-card-title">Ting Reader NAS（有声书来源）</h3>
-                                    <p class="config-card-desc">
-                                        配置 Ting Reader 书库作为有声书来源；每台 NAS 可填内网与公网地址，家里走内网、外面自动走公网。密码加密存储，不随配置备份上云。
-                                    </p>
-                                </div>
-                                <button type="button" class="btn-secondary" onclick="app.refreshTingNas()"
-                                    style="white-space: nowrap; flex-shrink: 0;">刷新列表</button>
-                            </div>
-                            <div class="config-card-body">
-                                <div id="ting-nas-list" class="music-acc-list">
-                                    <div class="music-acc-loading">正在加载 Ting Reader NAS…</div>
-                                </div>
-                                <div style="display:flex; flex-wrap:wrap; gap:10px; align-items:flex-end; margin-top:12px;">
-                                    <label style="display:flex; flex-direction:column; gap:4px; min-width:120px;">
-                                        <span class="config-hint-text" style="margin:0;">名称</span>
-                                        <input type="text" id="ting-nas-name" placeholder="家里的 NAS" class="config-input">
-                                    </label>
-                                    <label style="display:flex; flex-direction:column; gap:4px; min-width:180px; flex:1;">
-                                        <span class="config-hint-text" style="margin:0;">内网地址（可选）</span>
-                                        <input type="text" id="ting-nas-internal" placeholder="http://<LAN_HOST>:7916" class="config-input">
-                                    </label>
-                                    <label style="display:flex; flex-direction:column; gap:4px; min-width:180px; flex:1;">
-                                        <span class="config-hint-text" style="margin:0;">公网地址（可选）</span>
-                                        <input type="text" id="ting-nas-public" placeholder="https://xxx:52141" class="config-input">
-                                    </label>
-                                    <label style="display:flex; flex-direction:column; gap:4px; min-width:110px;">
-                                        <span class="config-hint-text" style="margin:0;">用户名</span>
-                                        <input type="text" id="ting-nas-username" placeholder="admin" class="config-input">
-                                    </label>
-                                    <label style="display:flex; flex-direction:column; gap:4px; min-width:130px;">
-                                        <span class="config-hint-text" style="margin:0;">密码</span>
-                                        <input type="password" id="ting-nas-password" placeholder="更新时留空=不变" class="config-input">
-                                    </label>
-                                    <button type="button" id="ting-nas-save-btn" class="btn-primary" onclick="app.saveTingNas()">保存 NAS</button>
-                                    <button type="button" id="ting-nas-cancel-btn" class="btn-secondary" onclick="app.cancelTingNasEdit()" style="display:none;">取消编辑</button>
-                                </div>
-                                <p class="config-hint-text" id="ting-nas-hint" style="margin-top:8px;">
-                                    内外网地址至少填一个（只填公网或只填内网也可以）。编辑时密码留空表示沿用原密码。保存后到「有声书」栏目选 Ting Reader 即可看书库。
-                                </p>
                             </div>
                         </div>
                     </div>

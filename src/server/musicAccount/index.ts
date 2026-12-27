@@ -1051,6 +1051,8 @@ function planIntervalMs(plan: { id: string; intervalMs: number }): number {
 
 let keepaliveTimer: ReturnType<typeof setTimeout> | null = null
 const keepaliveLastAt = new Map<string, number>()
+/** 记录每个「平台:子账号」上一次实际发出保温请求的时刻，只给真发请求的号之间加随机停顿 */
+const keepaliveLastSentAt = new Map<string, number>()
 
 export function startAccountKeepalive(): void {
   if (keepaliveTimer) return
@@ -1092,11 +1094,19 @@ async function runAccountKeepalive(): Promise<void> {
     if (now - (keepaliveLastAt.get(plan.id) ?? 0) < planIntervalMs(plan)) continue
     keepaliveLastAt.set(plan.id, now)
     await keepaliveOne(plan.id)
+    let prevSent = true
     for (const it of row.accounts) {
       // 主账号已由上面无 itemId 的 keepaliveOne 统一保活（记「主账号」）；
       // 这里若再把 primary 迭代一遍，会让同一个主账号被续期两次（日志凭空多一条「子账号 <主号id>」）。
-      if (it.primary) continue
-      if (it.configured) await keepaliveOne(plan.id, it.id)
+      if (it.primary || !it.configured) continue
+      // 多号之间随机停顿 10~45 秒：避免到点瞬间主备号背靠背整齐连发被平台风控识别成批量脚本。
+      // 咪咕票寿命约 2h、QQ 默认 48h，多等几十秒不影响保温；网络异常无请求时不拉长等待。
+      if (prevSent) {
+        await new Promise(r => setTimeout(r, 10_000 + Math.floor(Math.random() * 35_001)))
+      }
+      const before = keepaliveLastSentAt.get(`${plan.id}:${it.id}`) || 0
+      await keepaliveOne(plan.id, it.id)
+      prevSent = (keepaliveLastSentAt.get(`${plan.id}:${it.id}`) || 0) > before
     }
   }
 }
@@ -1107,6 +1117,7 @@ async function keepaliveOne(id: string, itemId?: string): Promise<void> {
   const name = getPlatform(id)?.name ?? id
   const cookie = itemId ? store.getCookieOf(id, itemId) : store.getCookie(id)
   if (!cookie || !cookie.trim()) return
+  keepaliveLastSentAt.set(`${id}:${itemId || ''}`, Date.now())
   try {
     const r = await resolver.keepalive(cookie)
     if (r.renewed && r.cookie !== cookie) {
@@ -2130,13 +2141,15 @@ export interface KugouLiteTokenRefreshAccountResult {
  *
  * 三种入口共用一套逻辑：
  *   - 定时心跳：`{dueOnly:true}` —— 只处理已到期的账号（绝大多数轮次什么都不做）
- *   - 界面「立即续期」：不传参 —— 只续主账号（用户点一次就应该看到一个明确结果）
- *   - 排查：`{all:true}` —— 所有账号各续一次
+ *   - 定时心跳：`{ dueOnly: true }` —— 只处理已到期的账号（受自动续期开关控制）
+ *   - 界面「续期到期账号」：`{ due: true }` —— 与定时同口径处理所有到期账号（主+备），手动触发故不受自动开关限制
+ *   - 界面「全部强制续期」：`{ all: true }` —— 所有已配置账号各续一次（号间随机错峰）
+ *   - 默认不传参 / `{ itemId }` —— 只续主账号 / 指定某一个账号
  *
  * @param opts.itemId 只续这一个账号
  */
 export async function runKugouLiteTokenRefresh(
-  opts: { itemId?: string; all?: boolean; dueOnly?: boolean } = {},
+  opts: { itemId?: string; all?: boolean; dueOnly?: boolean; due?: boolean } = {},
 ): Promise<{ accounts: KugouLiteTokenRefreshAccountResult[]; halted?: string }> {
   const cfg = getKugouLiteTokenRefreshConfig()
   const manual = !opts.dueOnly
@@ -2150,16 +2163,21 @@ export async function runKugouLiteTokenRefresh(
   ensureTokenRefreshSchedules(now)
   const views = new Map(store.listAccountItems('kglite').map(v => [v.id, v]))
   const gapCfg = getKugouLiteAutoClaimConfig()
+  const isDue = (a: { id: string }) => {
+    const at = Number(views.get(a.id)?.tokenRefreshAt || 0)
+    return at > 0 && at <= now
+  }
 
   let targets = list
   if (opts.itemId) targets = list.filter(a => a.id === opts.itemId)
-  else if (opts.dueOnly && !opts.all) {
-    targets = list.filter(a => {
-      const at = Number(views.get(a.id)?.tokenRefreshAt || 0)
-      return at > 0 && at <= now
-    })
-  } else if (!opts.all) {
-    // 手动点按钮：只续主账号（列表已按主账号优先排序）
+  else if (opts.all) {
+    // 手动「全部强制续期」：所有已配置账号各续一次（含未到排程期的备号）
+    targets = list
+  } else if (opts.dueOnly || opts.due) {
+    // 定时心跳与界面「续期到期账号」共用同一到期口径：主号与备号一视同仁
+    targets = list.filter(isDue)
+  } else {
+    // 不传参默认：只续主账号（列表已按主账号优先排序）
     targets = list.slice(0, 1)
   }
   if (!targets.length) return { accounts: [] }
@@ -2168,10 +2186,15 @@ export async function runKugouLiteTokenRefresh(
   tokenRefreshLastAt = now
   const results: KugouLiteTokenRefreshAccountResult[] = []
   try {
+    const manualBatch = !opts.dueOnly && !opts.due
     for (let i = 0; i < targets.length; i++) {
       const acct = targets[i]
-      if (i > 0 && gapCfg.gapMaxSeconds > 0) {
-        const gap = pickGapSeconds(gapCfg.gapMinSeconds, gapCfg.gapMaxSeconds)
+      // 手动批量续期是用户守着点的操作：号间 12~28 秒随机错峰即可，不套用每日领取的 60~600s 长间隔；
+      // 定时到期续期（dueOnly/due）仍用长间隔（或由后台手动任务分批）。
+      const gapMin = manualBatch ? 12 : gapCfg.gapMinSeconds
+      const gapMax = manualBatch ? 28 : gapCfg.gapMaxSeconds
+      if (i > 0 && gapMax > 0) {
+        const gap = pickGapSeconds(gapMin, gapMax)
         if (gap > 0) {
           console.log(`[平台账号] 概念版续期｜下一个账号等 ${gap} 秒（账号之间错峰）`)
           await sleep(gap * 1000)
@@ -2225,6 +2248,40 @@ export async function runKugouLiteTokenRefresh(
     tokenRefreshRunning = false
   }
   return { accounts: results }
+}
+
+const manualRefreshJobs = new Map<string, {
+  running: boolean
+  startedAt: number
+  finishedAt: number
+  accounts: KugouLiteTokenRefreshAccountResult[]
+  halted?: string
+}>()
+
+/**
+ * 后台异步手动续期（用于「全部续期 / 续期到期账号」多号批量操作）：
+ * 多号错开动则几分钟，同步挂 HTTP 必超时；立即返回 jobKey 供前端轮询进度。
+ */
+export function startKugouLiteTokenRefreshBackground(opts: { all?: boolean; due?: boolean } = {}): { started: boolean; jobKey: string; halted?: string } {
+  if (tokenRefreshRunning) return { started: false, jobKey: '', halted: '上一轮续期还在进行中' }
+  // 先按过滤口径预检有没有目标，避免空跑一个后台任务
+  const jobKey = `tr_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+  const job = { running: true, startedAt: Date.now(), finishedAt: 0, accounts: [] as KugouLiteTokenRefreshAccountResult[], halted: undefined as string | undefined }
+  manualRefreshJobs.set(jobKey, job)
+  // 只保留最近 20 条任务记录
+  if (manualRefreshJobs.size > 20) {
+    const firstKey = manualRefreshJobs.keys().next().value
+    if (firstKey) manualRefreshJobs.delete(firstKey)
+  }
+  void runKugouLiteTokenRefresh({ all: !!opts.all, due: !!opts.due })
+    .then(r => { job.accounts = r.accounts; job.halted = r.halted })
+    .catch(e => { job.halted = e?.message || String(e) })
+    .finally(() => { job.running = false; job.finishedAt = Date.now() })
+  return { started: true, jobKey }
+}
+
+export function getKugouLiteTokenRefreshJob(jobKey: string): { running: boolean; startedAt: number; finishedAt: number; accounts: KugouLiteTokenRefreshAccountResult[]; halted?: string } | null {
+  return manualRefreshJobs.get(jobKey) || null
 }
 
 /** 心跳：每 30 分钟看一眼有没有到期的账号（没到期就只查内存，不发任何请求） */
