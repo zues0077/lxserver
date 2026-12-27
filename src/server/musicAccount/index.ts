@@ -25,6 +25,7 @@ import * as store from './store'
 import { recordKugouLiteClaim, getKugouLiteClaimReport, markKugouLiteAdExhausted, isKugouLiteAdExhaustedToday, saveKugouLiteLastRound, getKugouLiteLastRound } from './kgliteLedger'
 import type { KugouLiteClaimReport } from './kgliteLedger'
 import { extractAccountIdentity } from './identity'
+import { classifyQqCookie } from './qqCookieKind'
 import * as qrLogin from './qrLogin'
 import { summarize, isSnapshotFromOtherVersion } from './health'
 import type { HealthSummary, AccountHealth } from './health'
@@ -547,7 +548,28 @@ export async function saveAccount(
     }
   }
 
+  const forcedItemLike = (o: { itemId?: string; append?: boolean }): boolean => !!(o.append || o.itemId)
+  // QQ 两类 Cookie 分治（2026-12-27 实测）：
+  //   网页 qm_keyst/musickey（约 95 位，前缀同样 Q_H_L_）负责 UrlGetVkey 取链；App 长票（约 159 位，带 authst）负责最近播放/行为上报。
+  //   若用户把 App Cookie 粘进取链框，直接写进主账号会把好用的网页 qm_keyst 覆盖掉（App key 过期较快）。
+  //   这里改为：已有网页取链 Cookie 时，App Cookie 不覆盖取链 Cookie，只提取到该号的 appSession（若有长期 token 或明确匹配）并返回清晰提示；
+  //   若账号列表为空则允许先存下（保证能取链），但给 warning 说明。
+  const qqKind = platform === 'tx' ? classifyQqCookie(parsed.cookie) : null
   const warnings: string[] = []
+  if (qqKind && qqKind.kind === 'app') {
+    warnings.push(
+      `检测到这是${qqKind.label}（musickey ${qqKind.keyLength} 位），不是网页 qm_keyst（约 95 位）。`
+      + '它适合听歌行为/最近播放上报，不适合长期取链（过期较快）；请在 QQ 音乐取链卡片的「App 凭证（听歌上报）」入口导入 App token。',
+    )
+    if (!forcedItemLike(opts) && store.listAccountItems('tx').length > 0) {
+      return {
+        success: false,
+        error: '这是 App 级 Cookie（Q_H_L_ 长票），为保护现有网页取链 Cookie 不被覆盖，未写入取链 Cookie。'
+          + '如需开启 QQ 听歌上报，请使用「App 凭证导入」导入 openid + access_token + refresh_token。',
+        warnings,
+      } as SaveAccountResult
+    }
+  }
   const hasLogin = hasLoginKey(parsed.cookie, p.loginKeys)
   if (!hasLogin) {
     warnings.push(`未发现登录字段（应为 ${p.loginKeys.join(' / ')} 之一），可能只复制到游客 Cookie`)
@@ -2256,3 +2278,5 @@ export { startNeteaseBenefits, rescheduleNeteaseBenefits, runNeteaseBenefits, ge
 export { startNeteaseListening, rescheduleNeteaseListening, runNeteaseListening, startNeteaseListeningManual, getNeteaseListeningManualState, getNeteaseListeningConfig, getNeteaseListeningReport } from './neteaseListening'
 // ---- 播放层听歌时长上报（一期 wy）：用户正常播放时由前端回调上报 ----
 export { reportPlayback, getPlaybackReportConfig, getPlaybackReportSummary, mergePlaybackReportSources, PLAYBACK_REPORT_SOURCES } from './playbackReport'
+// ---- QQ 音乐 App 长期凭证导入 / 查询 / 清除（与取链 Cookie 解耦） ----
+export { importQqAppSession, clearQqAppSession, getQqAppSessionStatus } from './qqListeningReport'

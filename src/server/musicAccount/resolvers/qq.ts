@@ -1,27 +1,34 @@
 /**
  * QQ音乐 —— 带账号 Cookie 取链
  *
- * 走 `music.vkey.GetVkey` 的 `UrlGetVkey`，用 filename 指定音质档位，
+ * 走 `music.vkey.GetVkey` 的 `UrlGetVkey`（经公用 `musicuPost` 纯 JSON POST），用 filename 指定音质档位，
  * 成功后把返回的 purl 拼到 `https://ws.stream.qqmusic.qq.com/` 前面。
  *
- * ⚠️ 必须记住的实测事实（2026-10-24，别再凭想象改）：
+ * ⚠️ 必须记住的实测事实（2026-10-24 取链，2026-12-27 修正鉴权注释）：
  *
  * 1) **payload 里不能带真实 uin，鉴权完全靠 Cookie。**
  *    微信登录的 Cookie 里 uin 是 1152921504822229000 这种超出 JS 安全整数的数，
- *    一转 Number 就精度失真，整个请求被拒 `req_1.code=104009`（连免费歌都全灭）。
+ *    一转 Number 就精度失真，整个请求被拒 `code=104009`（连免费歌都全灭）。
  *    实测 `comm.uin=0` + `param.uin=''` + Cookie 里带 qm_keyst：免费歌正常出链（HTTP 206），
  *    服务端还会把 filename 自动改写成歌曲真实的 media_mid。
  *
  * 2) **付费歌（pay_play=1）没有绿钻就是拿不到 purl**——midurlinfo 里 purl 为空串，
  *    这是权限问题不是代码问题，错误信息里要说清楚，让用户知道该换歌而不是去修 bug。
+ *
+ * 3) **「模块是否免 m1 签名」与「Cookie 是网页级还是 App 级」是两个独立维度**（旧注释把两者混为一谈，已更正）：
+ *    - 免 m1 模块：UrlGetVkey（取链）、搜索、PlayRecentlyRead/Write（最近播放读写）、
+ *      ListeningMusicReport（听歌行为上报）。这些模块走不带 s 的 `musicu.fcg` 纯 JSON 都不验 m1。
+ *    - 仍需 m1 的模块：GetUserInfo 等用户信息/资产查询模块。网页 Cookie 报 500003；
+ *      即便持有效 App `Q_H_L_` musickey，纯 JSON 不带 m1 也同样报 500003/860100001，并非网页 Cookie 专属现象。
+ *    - Cookie 权限域：网页 `qm_keyst`（约 95 字符）调 UrlGetVkey 正常，调 App 资产类接口报 `code=1000`（无权限）；
+ *      App `musickey`（`Q_H_L_` 前缀、约 159 字符）可读最近播放与上报。两类 Cookie 判定见 `../qqCookieKind.ts`。
  */
 
-import { request, withTimeout, parseCookie, extFromUrl } from '../http'
+import { parseCookie, withTimeout, extFromUrl } from '../http'
+import { musicuPost, QQ_WEB_UA } from '../qqMusicu'
+import { classifyQqCookie } from '../qqCookieKind'
 import type { AccountResolveResult, AccountInfo } from '../types'
 
-const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-const MUSICU = 'https://u.y.qq.com/cgi-bin/musicu.fcg'
-const REFERER = 'https://y.qq.com/'
 const STREAM_PREFIX = 'https://ws.stream.qqmusic.qq.com/'
 
 /** 音质档位：前缀 + 扩展名 + 对应 LX 音质标识 */
@@ -43,7 +50,7 @@ function randomGuid(): string {
 function uinOf(cookie: string): string {
   const map = parseCookie(cookie)
   // 浏览器里的 QQ uin 常带前缀 o（如 uin=o0123456789），接口只认纯数字，先剥掉再校验
-  const raw = String(map['uin'] || map['wxuin'] || '').trim().replace(/^[oO]/, '')
+  const raw = String(map['uin'] || map['musicuin'] || map['wxuin'] || '').trim().replace(/^[oO]/, '')
   if (/^\d+$/.test(raw)) return raw.replace(/^0+(?=\d)/, '') || '0'
   // 部分登录态只带 qm_keyst 等鉴权字段（无明文 uin）：按「有登录态」处理，
   // 实际权限由上游 vkey 判定；否则会把带 Cookie 的账号误判为游客。
@@ -59,40 +66,20 @@ function uinOf(cookie: string): string {
  * 真实 uin（尤其微信登录的超长数字）放进去反而触发 104009 全灭。
  */
 async function getVkey(songmids: string[], filenames: string[], cookie: string): Promise<string[]> {
-  const payload = {
-    comm: {
-      cv: 4747474,
-      ct: 24,
-      format: 'json',
-      inCharset: 'utf-8',
-      outCharset: 'utf-8',
-      notice: 0,
-      platform: 'yqq.json',
-      needNewCode: 1,
-      uin: 0,
-    },
-    req_1: {
-      module: 'music.vkey.GetVkey',
-      method: 'UrlGetVkey',
-      param: {
-        guid: randomGuid(),
-        songmid: songmids,
-        songtype: songmids.map(() => 0),
-        uin: '',
-        loginflag: 1,
-        platform: '20',
-        filename: filenames,
-      },
-    },
+  const resp = await musicuPost<any>('music.vkey.GetVkey', 'UrlGetVkey', {
+    guid: randomGuid(),
+    songmid: songmids,
+    songtype: songmids.map(() => 0),
+    uin: '',
+    loginflag: 1,
+    platform: '20',
+    filename: filenames,
+  }, { cookie, ua: QQ_WEB_UA, timeoutMs: 15000 })
+  if (!resp.ok) {
+    throw new Error(resp.message || `UrlGetVkey 返回异常（code=${resp.code} reqCode=${resp.reqCode}）`)
   }
 
-  const resp = await request(MUSICU, {
-    method: 'post',
-    headers: { 'User-Agent': UA, Referer: REFERER, 'Content-Type': 'application/json', Cookie: cookie },
-    json: payload,
-  })
-
-  const list: any[] = resp?.body?.req_1?.data?.midurlinfo || []
+  const list: any[] = resp.data?.midurlinfo || []
   // 按 filename 建索引，避免平台返回顺序与请求顺序不一致导致错配
   const byName = new Map<string, string>()
   for (const item of list) {
@@ -104,9 +91,9 @@ async function getVkey(songmids: string[], filenames: string[], cookie: string):
 /**
  * VIP 探针：对一首确定收费的歌试取 vkey，拿到 purl 即账号有会员权益。
  *
- * 为什么不用 music.vipuser.vipUserInfo：实测（2026-10-30）用户信息类模块全部要求
- * App 级签名，网页 Cookie（qm_keyst）只对 vkey 通道有效——comm.uin 带真实值/置 0、
- * cv 换新版本号，一律 code=500003 subcode=860100001。
+ * 为什么不用 music.vipuser.vipUserInfo / GetUserInfo：这类用户信息模块要求 m1 签名，
+ * 纯 JSON 不带 m1 时无论网页 qm_keyst 还是 App Q_H_L_ key 都回 code=500003 subcode=860100001
+ * （并非「换 App Cookie 就能免签名」）。而 UrlGetVkey 免 m1，App 与网页 key 都能调。
  * 所以照咪咕 probeVip 的思路：不问「我的会员状态」，直接验证「权益本身」。
  *
  * 选曲：周杰伦《晴天》songmid=0039MnYb0qxYhV（多年稳定收费），
@@ -132,13 +119,28 @@ async function probeVipByVkey(cookie: string): Promise<boolean | null> {
 
 export async function getAccountInfo(cookie: string): Promise<AccountInfo> {
   const map = parseCookie(cookie)
+  const cls = classifyQqCookie(cookie)
   const uin = uinOf(cookie)
-  const hasKey = !!(map['qm_keyst'] || map['wxrefresh_token'])
+  const hasKey = !!(map['qm_keyst'] || map['musickey'] || map['wxrefresh_token'])
+  if (cls.kind === 'unknown') {
+    return { ok: false, message: 'Cookie 中未找到有效的 qm_keyst 或 musickey，无法确认是网页级还是 App 级凭证' }
+  }
   if (uin === '0') {
-    return { ok: false, message: 'Cookie 中未找到 uin，无法确认登录态' }
+    // App 级 Cookie 可能只有 musickey/authst，uin 字段名是 musicuin 或 wxuin；uinOf 已读 uin/wxuin
+    const mu = String(map['musicuin'] || '').trim().replace(/^o/, '')
+    if (!mu) return { ok: false, message: `Cookie（${cls.label}）中未找到 uin/musicuin，无法确认登录态` }
   }
   if (!hasKey) {
-    return { ok: false, message: 'Cookie 缺少 qm_keyst，QQ音乐会按游客处理，付费与无损将取不到' }
+    return { ok: false, message: 'Cookie 缺少 qm_keyst / musickey，QQ音乐会按游客处理，付费与无损将取不到' }
+  }
+  const effectiveUin = uin !== '0' ? uin : String(map['musicuin'] || '')
+  if (cls.kind === 'app') {
+    return {
+      ok: true,
+      verified: 'structural',
+      nickname: `QQ账号 ${effectiveUin}（App 票）`,
+      message: `识别为${cls.label}（key ${cls.keyLength} 位，${cls.keyPrefix}…）：可用于 App 行为；取链请优先用网页 qm_keyst Cookie（本次只做结构校验）`,
+    }
   }
   // 会员打标：付费曲 vkey 探针（见 probeVipByVkey 注释）。探针失败不阻断登录，退化为 structural。
   const probe = await probeVipByVkey(cookie)
@@ -147,7 +149,7 @@ export async function getAccountInfo(cookie: string): Promise<AccountInfo> {
       ok: true,
       verified: 'online',
       isVip: probe,
-      nickname: `QQ账号 ${uin}`,
+      nickname: `QQ账号 ${effectiveUin}`,
       message: probe
         ? '已登录，会员权益有效（付费曲探针命中，可取 SQ/无损）'
         : '已登录，当前无会员权益（付费曲探针未命中）；以实际取链音质为准',
@@ -156,8 +158,8 @@ export async function getAccountInfo(cookie: string): Promise<AccountInfo> {
   return {
     ok: true,
     verified: 'structural',
-    nickname: `QQ账号 ${uin}`,
-    message: '已完成结构校验（uin + qm_keyst 均存在）；会员探针网络异常，会员状态以实际取链音质为准',
+    nickname: `QQ账号 ${effectiveUin}`,
+    message: `已识别为${cls.label}，结构校验通过（uin + qm_keyst 均存在）；会员探针网络异常，会员状态以实际取链音质为准`,
   }
 }
 

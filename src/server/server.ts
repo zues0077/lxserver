@@ -14911,8 +14911,39 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             // 播放层听歌时长上报（一期 wy）：面板回填 + 当天计数
             playbackReport: musicAccount.getPlaybackReportConfig(),
             playbackReportSummary: musicAccount.getPlaybackReportSummary(),
+            // QQ 音乐 App 长期凭证状态（脱敏，不发请求）
+            qqAppSession: musicAccount.getQqAppSessionStatus(),
           },
         }))
+        return
+      }
+
+      // QQ 音乐 App 长期凭证：导入 / 删除（与取链 Cookie 完全解耦，绝不影响取链）
+      if (pathname === '/api/music/accounts/qq-app-session' && (req.method === 'POST' || req.method === 'DELETE')) {
+        const auth = req.headers['x-frontend-auth']
+        if (auth !== global.lx.config['admin.password']) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        if (req.method === 'DELETE') {
+          const u = new URL(req.url || '', 'http://localhost')
+          const r = musicAccount.clearQqAppSession(u.searchParams.get('itemId') || undefined)
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+          res.end(JSON.stringify({ success: r.success, data: musicAccount.getQqAppSessionStatus() }))
+          return
+        }
+        void readBody(req).then(async body => {
+          try {
+            const parsed = JSON.parse(body || '{}')
+            const result = await musicAccount.importQqAppSession(parsed || {})
+            res.writeHead(result.success ? 200 : 400, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+            res.end(JSON.stringify({ success: result.success, data: result, message: result.error }))
+          } catch (e: any) {
+            res.writeHead(400, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ success: false, message: e?.message || String(e) }))
+          }
+        })
         return
       }
 

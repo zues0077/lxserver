@@ -2,7 +2,7 @@
  * 播放层听歌时长上报（listen_report.js）
  *
  * 目标：用户正常听歌时，把「真的听了多久」如实报给服务端，由服务端用平台账号的
- * Cookie 去告诉平台（wy 网易云 weblog / kglite 酷狗概念版 upload_songs）。这样播放器里
+ * 凭证去告诉平台（wy 用 Cookie 发 weblog / kglite 用 Cookie 发 upload_songs / tx 用独立 App 长期凭证成对上报听歌行为与最近播放）。这样播放器里
  * 听过的歌也会像官方 App 一样进入账号的播放记录。
  *
  * 几条硬规则（与服务端 playbackReport.ts 的口径对齐）：
@@ -97,6 +97,10 @@
         } else if (source === 'mg') {
             // 咪咕：上报 listen-freely/report 用场景 modelId，songId 留空（服务端对 mg 不校验 songId）
             songId = String((song && (song.songmid || song.meta && song.meta.songId)) || '').replace(/^mg_/, '').trim();
+        } else if (source === 'tx') {
+            // QQ 音乐：优先取 14 位 songmid（最稳），没有则退到数字 songId；服务端会查详情补齐 songId/auxillaryID
+            var txMid = String((song && (song.songmid || (song.meta && song.meta.songmid))) || '').replace(/^tx_/, '').trim();
+            songId = txMid || String(rawId || '').replace(/^tx_/, '').trim();
         } else {
             songId = '';
         }
@@ -108,6 +112,10 @@
                     sceneId = String(window.PlatformModes.getActiveMiguModelId() || '');
                 }
             } catch (e) { sceneId = ''; }
+        }
+        var songmid = '';
+        if (source === 'tx' && song) {
+            songmid = String(song.songmid || (song.meta && song.meta.songmid) || '').trim();
         }
         // 酷狗概念版：mxid = MixSongID = album_audio_id，upload_songs 的 songs[].mxid 就是它。
         // 老数据（歌单里没存过）拿不到时留 0，服务端会按 hash 现查一次。
@@ -125,6 +133,7 @@
             songId: songId,
             sceneId: sceneId,
             albumAudioId: albumAudioId,
+            songmid: songmid,
             durationSec: durationSec,
             sourceType: readSourceType(),
         };
@@ -134,7 +143,7 @@
     function isEligible(snap) {
         if (!cfg.enabled) return false;
         if (sessionDisabled) return false;
-        if (!snap || (snap.source !== 'wy' && snap.source !== 'kglite' && snap.source !== 'mg')) return false;
+        if (!snap || (snap.source !== 'wy' && snap.source !== 'kglite' && snap.source !== 'mg' && snap.source !== 'tx')) return false;
         // 分平台开关：总闸开着也可能单独关掉某一家（面板里可手动开关）
         if (snap.source === 'mg' ? (!cfg.sources || cfg.sources.mg !== true) : (cfg.sources && cfg.sources[snap.source] === false)) return false;
         if (!snap.sourceId || snap.sourceId !== 'account:' + snap.source) return false;
@@ -207,6 +216,7 @@
             songId: snap.songId,
             sceneId: snap.sceneId || '',
             albumAudioId: snap.albumAudioId || 0,
+            songmid: snap.songmid || '',
             playedSeconds: seconds,
             durationSec: snap.durationSec || 0,
             playlistId: '0',
@@ -226,7 +236,9 @@
                     if (d.reason === 'switch_off' || d.reason === 'source_off') {
                         reloadConfigThrottled();
                     } else if (d.reason === 'account_channel_off'
-                        || d.reason === 'not_allowed' || d.reason === 'no_account') {
+                        || d.reason === 'not_allowed' || d.reason === 'no_account'
+                        || d.reason === 'no_app_session' || d.reason === 'app_session_disabled'
+                        || d.reason === 'wx_login_disabled') {
                         sessionDisabled = true;
                     }
                     if (d.reported) {

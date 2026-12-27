@@ -12,6 +12,9 @@
  *     见 resolvers/kglite.reportLitePlay。kglite 账号默认关（用户 2026-12-23 拍板）。
  *   - mg：咪咕畅听点亮 /user/record/api/listen-freely/report/v1.0（V005 签名），见 miguListenFreelyReport。
  *     只在咪咕畅听模式内触发，按场景 sceneId 累计点亮；默认关。
+ *   - tx：QQ 音乐，成对发 ListeningMusicReport（richFlag.listening）+ ReportPlayRecentlyInfo（最近播放），
+ *     凭证用独立的 App 长期 token（appSession）自换 App musickey，与网页取链 Cookie 完全解耦，见 qqListeningReport.ts。
+ *     默认关（需先在面板导入 App 凭证再开启）；微信登录号平台硬拒（405 wx login）会自动关闭该号上报。
  *
  * 判定口径（用户 2026-12-23 定稿）：
  *   - 只有「账号取链」成功的播放才报：/api/music/url 返回 sourceId === 'account:<source>'；
@@ -32,14 +35,15 @@ import { reportNeteasePlay } from './neteaseListening'
 import { reportLitePlay, lookupAlbumAudioId } from './resolvers/kglite'
 import { reportMiguListenFreely } from './miguListenFreelyReport'
 import { MIGU_LISTEN_MODEL_IDS } from '../discover/miguListenFreely'
+import { reportQqListening } from './qqListeningReport'
 
 // ---------------- 配置 ----------------
 
-/** 已接通播放上报的平台白名单：设置页只允许对它们开关（wy 用 weblog，kglite 用 upload_songs，mg 用 listen-freely/report） */
-export const PLAYBACK_REPORT_SOURCES = ['wy', 'kglite', 'mg']
+/** 已接通播放上报的平台白名单：设置页只允许对它们开关 */
+export const PLAYBACK_REPORT_SOURCES = ['wy', 'kglite', 'mg', 'tx']
 
-/** 各平台默认开关：wy 默认开（用户 2026-12-23 拍板），kglite 默认关，mg 默认关（要手点才开） */
-const DEFAULT_SOURCES: Record<string, boolean> = { wy: true, kglite: false, mg: false }
+/** 各平台默认开关：wy 默认开（用户 2026-12-23 拍板），kglite / mg / tx 默认关（要手点才开；tx 还需先导入 App 凭证） */
+const DEFAULT_SOURCES: Record<string, boolean> = { wy: true, kglite: false, mg: false, tx: false }
 
 /** 规整「分平台开关」写入：只认白名单内的平台、只认布尔值，合并进现有配置（没提到的平台保持原值） */
 export function mergePlaybackReportSources(patch: any, prev: any): Record<string, boolean> {
@@ -115,6 +119,7 @@ const LEDGER_FILES: Record<string, string> = {
   wy: 'netease-playback-report-ledger.json',
   kglite: 'kglite-playback-report-ledger.json',
   mg: 'migu-playback-report-ledger.json',
+  tx: 'qq-playback-report-ledger.json',
 }
 const KEEP_DAYS = 14
 
@@ -227,6 +232,8 @@ export interface PlaybackReportInput {
   albumAudioId?: string | number
   /** 咪咕畅听专用：场景 modelId（如 701000 默认模式），上报 listen-freely/report 点亮场景 */
   sceneId?: string
+  /** QQ 音乐专用：显式 songmid（前端 song.songmid 与数字 songId 同时传时消歧） */
+  songmid?: string
   playedSeconds?: number
   durationSec?: number
   playlistId?: string
@@ -296,8 +303,15 @@ export async function reportPlayback(input: PlaybackReportInput): Promise<Playba
     sceneId = String(input.sceneId || '701000').trim() || '701000'
     if (!MIGU_LISTEN_MODEL_IDS.has(sceneId)) return refuse('bad_scene_id')
   }
-  // 去重/冷却键：wy 用歌曲 id；kglite 优先用 mxid（拿不到才退回 hash）；mg 用场景 id
-  const dedupeKey = source === 'mg' ? `scene${sceneId}` : (source === 'kglite' ? (mxid ? `mx${mxid}` : `h${liteHash}`) : songId)
+  // QQ 音乐：songId 传数字 id 或 14 位 songmid（或去前缀 tx_ 后的 mid），去重键用它
+  if (source === 'tx') {
+    const txKey = String(input.songmid || rawSongId.replace(/^tx_/, '')).trim()
+    if (!/^\d+$/.test(txKey) && !/^[A-Za-z0-9]{10,20}$/.test(txKey)) return refuse('bad_song_id')
+  }
+  // 去重/冷却键：wy 用歌曲 id；kglite 优先用 mxid（拿不到才退回 hash）；mg 用场景 id；tx 用 songId/mid
+  const dedupeKey = source === 'mg'
+    ? `scene${sceneId}`
+    : (source === 'kglite' ? (mxid ? `mx${mxid}` : `h${liteHash}`) : (source === 'tx' ? songId.replace(/^tx_/, '') || songId : songId))
   if (!dedupeKey) return refuse('bad_song_id')
 
   const sec = clampReportSeconds(input.playedSeconds, input.durationSec, cfg.minSeconds)
@@ -342,6 +356,28 @@ export async function reportPlayback(input: PlaybackReportInput): Promise<Playba
     }
     lastReportAt.set(acctKey, qNow)
     try {
+      if (source === 'tx') {
+        const r = await reportQqListening({ songId: rawSongId, songmid: input.songmid, playedSeconds: sec.seconds })
+        if (r.ok) {
+          lastSongAt.set(sameKey, Date.now())
+          failCount.set(acctKey, 0)
+          recordReported(source, acct.id, acct.label, dedupeKey)
+          console.log(`[平台账号] QQ播放上报｜${acct.label}（${acct.id}）｜歌 ${dedupeKey}｜${sec.seconds}s：成功（听歌行为+最近播放成对已发）`)
+          return { accepted: true, reported: true, seconds: sec.seconds, deduped: false }
+        }
+        // 未导入 App 凭证 / 微信登录已禁用：不计入熔断失败次数，直接回绝原因供前端提示
+        if (r.reason === 'no_app_session' || r.reason === 'app_session_disabled' || r.reason === 'wx_login_disabled' || r.reason === 'track_meta_failed') {
+          return refuse(r.reason, sec.seconds)
+        }
+        const fails = (failCount.get(acctKey) || 0) + 1
+        failCount.set(acctKey, fails)
+        if (fails >= FAIL_THRESHOLD) {
+          cooldownUntil.set(acctKey, Date.now() + FAIL_COOLDOWN_MS)
+          failCount.set(acctKey, 0)
+        }
+        console.log(`[平台账号] QQ播放上报｜${acct.label}（${acct.id}）｜歌 ${dedupeKey}｜${sec.seconds}s：失败（reason=${r.reason}）`)
+        return refuse('upstream_failed', sec.seconds)
+      }
       if (source === 'mg') {
         const r = await reportMiguListenFreely(acct.cookie, sec.seconds, sceneId, acct.uid)
         if (r.ok) {

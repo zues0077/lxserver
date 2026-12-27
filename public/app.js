@@ -5375,8 +5375,8 @@ class App {
         try {
             const res = await this.request('/api/music/accounts');
             const data = (res && res.data) || {};
-
-            // 同步总开关
+            this._qqAppSession = data.qqAppSession || null;
+            if (data.playbackReport) this._playbackReport = data.playbackReport;
             const enabledEl = document.getElementById('music-acc-enabled');
             const priorityEl = document.getElementById('music-acc-priority');
             const timeoutEl = document.getElementById('music-acc-timeout');
@@ -5738,6 +5738,7 @@ class App {
             const isKglite = a.id === 'kglite';
             const isWy = a.id === 'wy';
             const isMg = a.id === 'mg';
+            const isTx = a.id === 'tx';
             const items = Array.isArray(a.accounts) ? a.accounts : [];
 
             // 逐账号健康徽章：口径跟平台级完全一致，全部读服务端 health，
@@ -6042,6 +6043,41 @@ class App {
                    </div>`
                 : '';
 
+            // QQ 音乐卡片：听歌上报开关 + 独立 App 长期凭证（openid/access_token/refresh_token/musicid）导入框。
+            // App 凭证只写入 store 的 appSessionEnc，绝不覆盖上面负责 UrlGetVkey 取链的网页 qm_keyst Cookie。
+            const prTxOn = !!(prCfg.sources && prCfg.sources.tx === true);
+            const txSess = (this._qqAppSession && Array.isArray(this._qqAppSession.accounts) && this._qqAppSession.accounts[0]) || null;
+            const txSessStatus = txSess
+                ? (txSess.disabled
+                    ? `已停用：${this.escapeHtml(txSess.disabledReason || '微信登录账号不支持上报（405）')}`
+                    : `已导入凭证（musicid ${this.escapeHtml(txSess.musicid)}，App key ${txSess.cachedKey ? '缓存有效' : '上报时自换'}）`)
+                : '尚未导入 App 凭证（未导入时即使打开开关也不会上报，不影响取链）';
+            const txPlaybackSection = isTx
+                ? `<div class="music-acc-section">
+                       <div class="music-acc-section-title"><span>听歌上报 · QQ 音乐（App 凭证独立）</span></div>
+                       <div class="music-acc-auto-grid">
+                           <label class="music-acc-auto-field music-acc-auto-field--switch"
+                               title="需先导入下方 App 长期凭证。开启后用 QQ 账号取链播放满阈值时，成对发送听歌行为与最近播放记录">
+                               <input type="checkbox" id="wy-playback-source-tx" ${prTxOn ? 'checked' : ''}
+                                   onchange="app.saveNeteasePlaybackReport()"> 同步 QQ 听歌上报与最近播放
+                           </label>
+                       </div>
+                       <div class="music-acc-auto-tip">当前状态：<span id="qq-app-session-status">${txSessStatus}</span></div>
+                       <div class="music-acc-auto-tip">取链继续使用上方网页 Cookie（qm_keyst），两者完全解耦。支持 QQ 号登录凭证；微信登录账号平台硬拒（405 wx login），导入/上报时会自动关闭上报。<b>边界提示：ListeningMusicReport 属勋章点亮域，具体涨听歌报告时长、勋章进度还是绿钻任务请以 App 页面数字为准。</b></div>
+                       <div class="music-acc-auto-actions" style="flex-wrap:wrap;gap:.4rem;">
+                           <input type="text" class="input-field" id="qq-app-openid" placeholder="openid（32位十六进制）" style="flex:1;min-width:180px;">
+                           <input type="text" class="input-field" id="qq-app-musicid" placeholder="musicid（QQ号数字）" style="width:150px;">
+                           <input type="text" class="input-field" id="qq-app-access-token" placeholder="access_token（32位）" style="flex:1;min-width:180px;">
+                           <input type="text" class="input-field" id="qq-app-refresh-token" placeholder="refresh_token" style="flex:1;min-width:180px;">
+                       </div>
+                       <div class="music-acc-auto-actions" style="margin-top:.4rem;">
+                           <button type="button" class="btn-primary" onclick="app.importQqAppSession()">导入并实测换票</button>
+                           ${txSess ? `<button type="button" class="btn-secondary" onclick="app.clearQqAppSession('${this.escapeHtml(txSess.itemId)}')">删除 App 凭证</button>` : ''}
+                           <span class="music-acc-auto-tip" id="qq-app-import-msg"></span>
+                       </div>
+                   </div>`
+                : '';
+
             // 登录入口不再单列一行：概念版的「扫码 / 手机号」和「粘贴 Cookie」一起收进
             // 「＋ 账号 ▾」菜单（见 openMusicAccountAddMenu），卡片少占两行大按钮。
             const vipLine = (isKglite && !items.length)
@@ -6122,6 +6158,7 @@ class App {
                 ${wyPlaybackSection}
                 ${kglitePlaybackSection}
                 ${miguPlaybackSection}
+                ${txPlaybackSection}
                 ${vipLine}
                 ${smsPanel}
                 <div class="music-acc-editor" id="music-acc-editor-${a.id}" style="display:none;" data-append="">
@@ -7227,7 +7264,7 @@ class App {
         const c = cfg || {};
         if (c.enabled === false) return '已关闭（总闸关）';
         const sources = (c.sources && typeof c.sources === 'object') ? c.sources : { wy: true };
-        const names = { wy: '网易云', kglite: '酷狗概念版', mg: '咪咕' };
+        const names = { wy: '网易云', kglite: '酷狗概念版', mg: '咪咕', tx: 'QQ音乐' };
         const on = Object.keys(names).filter(k => sources[k] === true);
         if (!on.length) return '已关闭（无平台开启）';
         return `已开启 · ${on.map(k => names[k] || k).join(' / ')}`;
@@ -7250,12 +7287,14 @@ class App {
         const wyEl = document.getElementById('wy-playback-source-wy');
         const liteEl = document.getElementById('wy-playback-source-kglite');
         const mgEl = document.getElementById('wy-playback-source-mg');
+        const txEl = document.getElementById('wy-playback-source-tx');
         const patch = {};
         if (onEl) patch.playbackReportEnabled = !!onEl.checked;
         const srcPatch = {};
         if (wyEl) srcPatch.wy = !!wyEl.checked;
         if (liteEl) srcPatch.kglite = !!liteEl.checked;
         if (mgEl) srcPatch.mg = !!mgEl.checked;
+        if (txEl) srcPatch.tx = !!txEl.checked;
         if (Object.keys(srcPatch).length) patch.playbackReportSources = srcPatch;
         try {
             const res = await this.request('/api/music/accounts/config', {
@@ -7280,6 +7319,43 @@ class App {
         }
     }
 
+    /** 导入 QQ 音乐 App 长期凭证（先实测 Login 换 musickey，成功才入库，绝不动取链 Cookie） */
+    async importQqAppSession() {
+        const val = (id) => { const el = document.getElementById(id); return el ? String(el.value || '').trim() : ''; };
+        const msgEl = document.getElementById('qq-app-import-msg');
+        const payload = {
+            openid: val('qq-app-openid'),
+            musicid: val('qq-app-musicid'),
+            access_token: val('qq-app-access-token'),
+            refresh_token: val('qq-app-refresh-token'),
+        };
+        if (!payload.openid || !payload.musicid || !payload.access_token || !payload.refresh_token) {
+            if (msgEl) msgEl.textContent = '请把 openid / musicid / access_token / refresh_token 四项填完整';
+            return;
+        }
+        if (msgEl) msgEl.textContent = '正在实测换 App key…';
+        try {
+            const res = await this.request('/api/music/accounts/qq-app-session', {
+                method: 'POST',
+                body: JSON.stringify(payload),
+            });
+            if (!res || res.success === false) {
+                throw new Error((res && (res.message || (res.data && res.data.error))) || '导入校验失败');
+            }
+            this._qqAppSession = (await this.request('/api/music/accounts')).data.qqAppSession;
+            if (typeof window.showToast === 'function') window.showToast('success', 'QQ App 凭证导入成功，已自动实测换出 musickey');
+            this.refreshMusicAccounts();
+        } catch (e) {
+            if (msgEl) msgEl.textContent = `导入失败：${e.message || e}`;
+        }
+    }
+
+    async clearQqAppSession(itemId) {
+        if (typeof window.confirm === 'function' && !window.confirm('只删除 QQ App 上报凭证（保留网页取链 Cookie）？')) return;
+        await this.request('/api/music/accounts/qq-app-session' + (itemId ? '?itemId=' + encodeURIComponent(itemId) : ''), { method: 'DELETE' });
+        this.refreshMusicAccounts();
+    }
+
     // 载入生效配置并回填全局总闸 + 平台卡片开关（面板里改完 / 别处改过，重渲染后不会停在旧值）
     async loadNeteaseListening() {
         const card = document.querySelector('.music-acc-item[data-platform="wy"]');
@@ -7301,10 +7377,12 @@ class App {
                 const prWyEl = document.getElementById('wy-playback-source-wy');
                 const prLiteEl = document.getElementById('wy-playback-source-kglite');
                 const prMgEl = document.getElementById('wy-playback-source-mg');
+                const prTxEl = document.getElementById('wy-playback-source-tx');
                 if (prOnEl) prOnEl.checked = pr.enabled !== false;
                 if (prWyEl) prWyEl.checked = !(pr.sources && pr.sources.wy === false);
                 if (prLiteEl) prLiteEl.checked = !!(pr.sources && pr.sources.kglite === true);
                 if (prMgEl) prMgEl.checked = !!(pr.sources && pr.sources.mg === true);
+                if (prTxEl) prTxEl.checked = !!(pr.sources && pr.sources.tx === true);
                 const prSum = document.getElementById('wy-playback-summary');
                 if (prSum) prSum.textContent = this._playbackReportSummaryText(pr);
             }

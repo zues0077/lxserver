@@ -103,6 +103,12 @@ export interface StoredAccountItem {
    * 连续失败到阈值就置 needsRelogin，界面与 /api/music/account-hints 都会提示重新登录。
    */
   keepaliveFailCount?: number
+  /**
+   * QQ 音乐 App 长期凭证（独立于上方取链 Cookie cookie 字段，AES-256-GCM 加密 JSON）。
+   * 结构：{ openid, access_token, refresh_token, musicid, disabled?: boolean, disabledReason?: string, updatedAt?: number }
+   * 只有导入长期 token 成功校验后才写入；网页取链 Cookie 更新/重扫时绝不被覆盖或清空。
+   */
+  appSessionEnc?: string
 }
 
 export interface StoredAccount {
@@ -145,6 +151,14 @@ export interface AccountItemView {
   keepaliveFailCount: number
   /** 保温反复失败 → 需要重新登录（界面据此置顶提示） */
   needsRelogin: boolean
+  /** QQ 音乐 App 长期凭证脱敏状态（仅 tx，且仅当导入过 appSession 时存在） */
+  appSession?: {
+    musicid: string
+    openidPreview: string
+    updatedAt: number | null
+    disabled: boolean
+    disabledReason: string | null
+  }
 }
 
 let cachedDir: string | null = null
@@ -383,6 +397,7 @@ export function listAccounts(): Array<{
       let health = hp.health === 'stale' && seenFresh ? 'ok' : hp.health
       // 保温连续失败优先于「快照还新」：票已经过期，界面必须说人话
       if (Number(it.keepaliveFailCount || 0) >= KEEPALIVE_FAIL_HINT_THRESHOLD) health = 'expired'
+      const appSess = p.id === 'tx' ? readAppSessionPayload(it.appSessionEnc) : null
       return {
         id: it.id,
         label: it.label || (it.primary ? '主账号' : `账号 ${idx + 1}`),
@@ -403,6 +418,15 @@ export function listAccounts(): Array<{
         tokenRefreshNote: it.tokenRefreshNote || null,
         keepaliveFailCount: Number(it.keepaliveFailCount || 0),
         needsRelogin: Number(it.keepaliveFailCount || 0) >= KEEPALIVE_FAIL_HINT_THRESHOLD,
+        ...(appSess ? {
+          appSession: {
+            musicid: appSess.musicid,
+            openidPreview: appSess.openid.length > 10 ? `${appSess.openid.slice(0, 6)}…${appSess.openid.slice(-4)}` : '',
+            updatedAt: appSess.updatedAt || null,
+            disabled: appSess.disabled === true,
+            disabledReason: appSess.disabledReason || null,
+          },
+        } : {}),
       }
     }).sort((a, b) => Number(b.primary) - Number(a.primary))
 
@@ -887,4 +911,108 @@ export function saveVerifyResult(id: string, result: VerifyRecord | undefined, i
 /** 账号文件所在路径（供界面提示与备份排除） */
 export function getStoreFilePath(): string {
   return path.join(dataDir(), DATA_FILE)
+}
+
+// ---------------- QQ 音乐 App 长期凭证（appSession，与取链 Cookie 完全解耦） ----------------
+
+export interface QqAppSessionPayload {
+  openid: string
+  access_token: string
+  refresh_token: string
+  musicid: string
+  disabled?: boolean
+  disabledReason?: string
+  updatedAt?: number
+}
+
+function readAppSessionPayload(enc: string | undefined): QqAppSessionPayload | null {
+  if (!enc) return null
+  try {
+    const parsed = JSON.parse(decrypt(enc))
+    if (!parsed || !parsed.openid || !parsed.refresh_token || !parsed.access_token || !parsed.musicid) return null
+    return {
+      openid: String(parsed.openid),
+      access_token: String(parsed.access_token),
+      refresh_token: String(parsed.refresh_token),
+      musicid: String(parsed.musicid),
+      disabled: parsed.disabled === true,
+      disabledReason: parsed.disabledReason ? String(parsed.disabledReason) : undefined,
+      updatedAt: Number(parsed.updatedAt || 0) || undefined,
+    }
+  } catch {
+    return null
+  }
+}
+
+/** 读取指定 tx 账号（或主账号）的 App 长期凭证明文（仅服务端内存使用，勿写日志） */
+export function getQqAppSession(itemId?: string): { itemId: string; session: QqAppSessionPayload } | null {
+  const acc = normalize(readStore().accounts.tx)
+  if (!acc?.items?.length) return null
+  const target = itemId ? acc.items.find(i => i.id === itemId) : primaryItem(acc)
+  const sess = target ? readAppSessionPayload(target.appSessionEnc) : null
+  return sess && target ? { itemId: target.id, session: sess } : null
+}
+
+/** 列出所有已存 App 长期凭证的 tx 账号 */
+export function listQqAppSessions(): Array<{ itemId: string; label: string; primary: boolean; uid?: string; session: QqAppSessionPayload }> {
+  const acc = normalize(readStore().accounts.tx)
+  if (!acc?.items?.length) return []
+  const out: Array<{ itemId: string; label: string; primary: boolean; uid?: string; session: QqAppSessionPayload }> = []
+  acc.items.forEach((it, idx) => {
+    const session = readAppSessionPayload(it.appSessionEnc)
+    if (session) {
+      out.push({
+        itemId: it.id,
+        label: it.label || (it.primary ? '主账号' : `账号 ${idx + 1}`),
+        primary: !!it.primary,
+        ...(it.uid ? { uid: it.uid } : {}),
+        session,
+      })
+    }
+  })
+  return out
+}
+
+/**
+ * 保存 App 长期凭证：按 musicid 认领已有 tx 账号条目（认领不到则优先主账号），
+ * 只写 appSessionEnc，绝不动 cookie（取链 Cookie）与 uid/lastVerify。
+ */
+export function saveQqAppSession(payload: QqAppSessionPayload, preferredItemId?: string): { success: boolean; itemId?: string; error?: string } {
+  if (!payload.openid || !payload.access_token || !payload.refresh_token || !payload.musicid) {
+    return { success: false, error: 'appSession 缺少 openid / access_token / refresh_token / musicid' }
+  }
+  const store = readStore()
+  const acc = normalize(store.accounts.tx)
+  if (!acc?.items?.length) return { success: false, error: '请先为 QQ 音乐配置取链 Cookie 账号（网页 qm_keyst），再导入 App 凭证' }
+  let target = preferredItemId ? acc.items.find(i => i.id === preferredItemId) : undefined
+  if (!target) target = acc.items.find(i => i.uid && String(i.uid) === String(payload.musicid))
+  if (!target) target = primaryItem(acc)!
+  const full: QqAppSessionPayload = { ...payload, updatedAt: Date.now() }
+  target.appSessionEnc = encrypt(JSON.stringify(full))
+  writeStore(store)
+  return { success: true, itemId: target.id }
+}
+
+/** 标记某条 App 凭证停用（如微信登录返回 405 wx login），不动取链 Cookie */
+export function disableQqAppSession(itemId: string, reason: string): void {
+  const store = readStore()
+  const acc = normalize(store.accounts.tx)
+  const target = acc?.items?.find(i => i.id === itemId)
+  if (!target) return
+  const sess = readAppSessionPayload(target.appSessionEnc)
+  if (!sess) return
+  target.appSessionEnc = encrypt(JSON.stringify({ ...sess, disabled: true, disabledReason: reason, updatedAt: Date.now() }))
+  writeStore(store)
+}
+
+/** 删除某条 App 长期凭证（仅删 appSession，不删账号与取链 Cookie） */
+export function clearQqAppSession(itemId?: string): { success: boolean } {
+  const store = readStore()
+  const acc = normalize(store.accounts.tx)
+  if (!acc?.items?.length) return { success: false }
+  const target = itemId ? acc.items.find(i => i.id === itemId) : primaryItem(acc)
+  if (!target) return { success: false }
+  delete target.appSessionEnc
+  writeStore(store)
+  return { success: true }
 }

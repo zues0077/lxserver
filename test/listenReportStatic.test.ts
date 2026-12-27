@@ -54,7 +54,7 @@ test('服务端：路由、配置键、默认开', () => {
 
 test('listen_report.js：kglite 通道（mxid 透传 + 32 位 hex 校验）', () => {
   const js = read('public/music/js/listen_report.js')
-  assert.match(js, /snap\.source !== 'wy' && snap\.source !== 'kglite' && snap\.source !== 'mg'/, '白名单必须含 kglite 与 mg')
+  assert.match(js, /snap\.source !== 'wy' && snap\.source !== 'kglite' && snap\.source !== 'mg' && snap\.source !== 'tx'/, '白名单必须含 kglite、mg 与 tx')
   assert.match(js, /albumAudioId/, '上报 body 必须带 albumAudioId（服务端 upload_songs 的 mxid）')
   assert.match(js, /\[0-9a-f\]\{32\}/, 'kglite 的 songId 必须是 32 位 hex（hash）')
 })
