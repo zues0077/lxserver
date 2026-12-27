@@ -1033,13 +1033,13 @@ export function startAccountHealthCheck(): void {
 //   - 不受「定时巡检」开关影响 —— 巡检是探测（可以等 72h），保活是维生（2h 的票等不了）。
 const KEEPALIVE_PLAN: Array<{ id: string; intervalMs: number; why: string }> = [
   { id: 'mg', intervalMs: 60 * 60_000, why: 'pacmtoken 仅约 2 小时有效，平台每次响应续一张' },
+  { id: 'tx', intervalMs: 6 * 60 * 60_000, why: '网页 qm_keyst 靠会话活跃维持，6h 轻量请求续活跃并接 Set-Cookie，不换票不顶号' },
 ]
 
 let keepaliveTimer: ReturnType<typeof setTimeout> | null = null
 const keepaliveLastAt = new Map<string, number>()
 
 export function startAccountKeepalive(): void {
-  startQqCredentialKeepalive()
   if (keepaliveTimer) return
   const entries = KEEPALIVE_PLAN.filter(p => !!RESOLVERS[p.id]?.keepalive)
   if (!entries.length) return
@@ -1114,9 +1114,8 @@ async function keepaliveOne(id: string, itemId?: string): Promise<void> {
       }
     }
   } catch (e: any) {
-    console.log(`[平台账号] ${name}保温续期请求失败（忽略）：${e?.message || e}`)
-    // 网络异常也算一次失败，但阈值有 3 次，偶发抖动不会误报
-    store.noteKeepaliveResult(id, itemId, false)
+    // 网络异常/超时不代表平台拒绝了 Cookie，不计入「需重新登录」失败次数，避免断网误报
+    console.log(`[平台账号] ${name}保温心跳请求网络异常（忽略，不计掉线）：${e?.message || e}`)
   }
 }
 
@@ -2281,4 +2280,3 @@ export { startNeteaseListening, rescheduleNeteaseListening, runNeteaseListening,
 export { reportPlayback, getPlaybackReportConfig, getPlaybackReportSummary, mergePlaybackReportSources, PLAYBACK_REPORT_SOURCES } from './playbackReport'
 // ---- QQ 音乐 App 长期凭证导入 / 查询 / 清除（与取链 Cookie 解耦） ----
 export { importQqAppSession, clearQqAppSession, getQqAppSessionStatus, runQqCredentialRefresh } from './qqListeningReport'
-import { startQqCredentialKeepalive } from './qqListeningReport'

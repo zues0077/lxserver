@@ -249,8 +249,8 @@ export async function poll(sessionId: string): Promise<QrPollPayload> {
       try {
         const bound = await bindQqOAuthToAppSession({ qrState: s.state, webCookie: cookie, itemId: saved.itemId, forceRefreshNow: false })
         message += bound.ok
-          ? '；App 上报票也已同步绑定，将自动续期'
-          : '（取链票已保存；App 上报票已存 OAuth 凭证，稍后自动换票或重试）'
+          ? '；App 上报票也已同步绑定（用时自动换票）'
+          : '（取链票已保存；App 上报票已存 OAuth 凭证，用时自动换票）'
       } catch (err: any) {
         console.log(`[QQ上报] 扫码后同步绑定 App 上报票异常（不影响取链 Cookie）：${err?.message || err}`)
       }

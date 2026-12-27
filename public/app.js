@@ -6051,7 +6051,7 @@ class App {
                 ? (txSess.disabled
                     ? `已停用：${this.escapeHtml(txSess.disabledReason || '微信登录账号不支持上报（405）')}`
                     : (txSess.source === 'qr'
-                        ? `已扫码绑定（musicid ${this.escapeHtml(txSess.musicid)}，App 票自动续期${txSess.cachedKey ? '，当前 App key 有效' : ''}）`
+                        ? `已扫码绑定（musicid ${this.escapeHtml(txSess.musicid)}，用时自动换票${txSess.cachedKey ? '，当前 App key 有效' : ''}）`
                         : `已导入凭证（musicid ${this.escapeHtml(txSess.musicid)}，App key ${txSess.cachedKey ? '缓存有效' : '上报时自换'}）`))
                 : '尚未扫码绑定（点卡片「QQ 扫码」一次即可同时完成取链登录与上报绑定，无需平板）';
             const txPlaybackSection = isTx
@@ -6065,7 +6065,7 @@ class App {
                            </label>
                        </div>
                        <div class="music-acc-auto-tip">当前状态：<span id="qq-app-session-status">${txSessStatus}</span></div>
-                       <div class="music-acc-auto-tip">用手机 QQ 点卡片上方「QQ 扫码」扫一扫授权一次：同时更新取链网页 Cookie 并绑定 App 上报票；服务端每 24 小时由 p_skey 自动续期 App 上报票（不需要平板、不会顶掉平板登录）。若 App 上报票续期提示 p_skey 过期，重扫一次即可。<b>边界提示：ListeningMusicReport 属勋章点亮域，具体涨听歌报告时长、勋章进度还是绿钻任务请以 App 页面数字为准。</b></div>
+                       <div class="music-acc-auto-tip">用手机 QQ 点卡片上方「QQ 扫码」扫一扫授权一次：同时更新取链网页 Cookie 并绑定 App 上报票。取链票每 6 小时轻量保活维持活跃，App 上报票在缓存到期需要上报时由 p_skey 自动换出（不需要平板、不会顶掉平板登录）。<b>边界提示：ListeningMusicReport 属勋章点亮域，具体涨听歌报告时长、勋章进度还是绿钻任务请以 App 页面数字为准。</b></div>
                        <details style="margin-top:.3rem;">
                            <summary class="music-acc-auto-tip" style="cursor:pointer;">高级：手工导入 App token（备用）</summary>
                            <div class="music-acc-auto-actions" style="flex-wrap:wrap;gap:.4rem;margin-top:.35rem;">

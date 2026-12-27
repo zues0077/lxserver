@@ -24,7 +24,7 @@
  *      App `musickey`（`Q_H_L_` 前缀、约 159 字符）可读最近播放与上报。两类 Cookie 判定见 `../qqCookieKind.ts`。
  */
 
-import { parseCookie, withTimeout, extFromUrl } from '../http'
+import { parseCookie, withTimeout, extFromUrl, withCookieRotation } from '../http'
 import { musicuPost, QQ_WEB_UA } from '../qqMusicu'
 import { classifyQqCookie } from '../qqCookieKind'
 import type { AccountResolveResult, AccountInfo } from '../types'
@@ -104,6 +104,47 @@ async function getVkey(songmids: string[], filenames: string[], cookie: string):
 const VIP_PROBE_SONGMID = '0039MnYb0qxYhV'
 const VIP_PROBE_MEDIA_MID = '003Qui1q2u1Zho'
 
+/**
+ * 真实探测网页取链票是否被 QQ 认可（替代只看 Cookie 字段的「结构校验」）。
+ *
+ * 为什么必须看 reqCode / msg，不能只看有没有 purl：
+ *   - 有效网页 Cookie：UrlGetVkey 返回 reqCode=0（即使非绿钻付费曲 purl 为空，midurlinfo 里也是版权 result 码）；
+ *   - 失效网页 Cookie：返回 reqCode=1000、retcode=104009、msg 含 `invalidq`（和不带 Cookie 的游客一模一样）。
+ * 之前只看「有 qm_keyst + 付费曲探针没出链接」就报 online，导致 Cookie 失效后面板依然显示「正常」。
+ */
+async function probeWebLogin(cookie: string): Promise<{
+  state: 'online' | 'expired' | 'unknown'
+  cookie: string
+  changed: string[]
+}> {
+  try {
+    const rot = await withCookieRotation(cookie, 'y.qq.com', async () => {
+      return musicuPost<any>('music.vkey.GetVkey', 'UrlGetVkey', {
+        guid: randomGuid(),
+        songmid: [VIP_PROBE_SONGMID],
+        songtype: [0],
+        uin: '',
+        loginflag: 1,
+        platform: '20',
+        filename: [`M500${VIP_PROBE_MEDIA_MID}.mp3`],
+      }, { cookie, ua: QQ_WEB_UA, timeoutMs: 12000, comm: { ct: 24, cv: 0, platform: 'yqq' } })
+    })
+    const r = rot.result
+    if (!r || !r.statusCode) return { state: 'unknown', cookie, changed: [] }
+    const msg = String(r.data?.msg || r.message || '')
+    if (r.reqCode === 0) {
+      return { state: 'online', cookie: rot.cookie, changed: rot.changed }
+    }
+    if (/invalidq/i.test(msg) || r.reqCode === 1000 || Number(r.data?.retcode) === 104009) {
+      return { state: 'expired', cookie, changed: [] }
+    }
+    // 其他非 0（如音质权限码 104009 出现在外层）结合是否有 invalidq 已判完；无 invalidq 的保守记未知不误杀
+    return { state: 'unknown', cookie, changed: [] }
+  } catch {
+    return { state: 'unknown', cookie, changed: [] }
+  }
+}
+
 async function probeVipByVkey(cookie: string): Promise<boolean | null> {
   const m = VIP_PROBE_MEDIA_MID
   const filenames = [`F000${m}${m}.flac`, `M800${m}${m}.mp3`, `M500${m}${m}.mp3`]
@@ -142,14 +183,33 @@ export async function getAccountInfo(cookie: string): Promise<AccountInfo> {
       message: `识别为${cls.label}（key ${cls.keyLength} 位，${cls.keyPrefix}…）：可用于 App 行为；取链请优先用网页 qm_keyst Cookie（本次只做结构校验）`,
     }
   }
-  // 会员打标：付费曲 vkey 探针（见 probeVipByVkey 注释）。探针失败不阻断登录，退化为 structural。
-  const probe = await probeVipByVkey(cookie)
+  // 先验真实登录态（修「qm_keyst 已失效但面板仍显示正常」的误报）
+  const login = await probeWebLogin(cookie)
+  if (login.state === 'expired') {
+    return {
+      ok: false,
+      verified: 'online',
+      nickname: `QQ账号 ${effectiveUin}`,
+      message: 'Cookie 已被平台拒绝（UrlGetVkey 返回 invalidq），登录态已失效，请重新扫码或更新 Cookie',
+    }
+  }
+  if (login.state === 'unknown') {
+    return {
+      ok: true,
+      verified: 'structural',
+      nickname: `QQ账号 ${effectiveUin}`,
+      message: `已识别为${cls.label}，但实时登录态探针未返回明确结果（可能网络抖动），会员状态以实际取链为准`,
+    }
+  }
+  const ckForVip = login.cookie || cookie
+  const probe = await probeVipByVkey(ckForVip)
   if (probe !== null) {
     return {
       ok: true,
       verified: 'online',
       isVip: probe,
       nickname: `QQ账号 ${effectiveUin}`,
+      ...(ckForVip !== cookie ? { refreshedCookie: ckForVip } : {}),
       message: probe
         ? '已登录，会员权益有效（付费曲探针命中，可取 SQ/无损）'
         : '已登录，当前无会员权益（付费曲探针未命中）；以实际取链音质为准',
@@ -161,6 +221,20 @@ export async function getAccountInfo(cookie: string): Promise<AccountInfo> {
     nickname: `QQ账号 ${effectiveUin}`,
     message: `已识别为${cls.label}，结构校验通过（uin + qm_keyst 均存在）；会员探针网络异常，会员状态以实际取链音质为准`,
   }
+}
+
+/**
+ * QQ 网页取链票轻量保活（6 小时一次，由 index.ts KEEPALIVE_PLAN 统一调度）：
+ * 只发一个最轻量的网页 vkey 请求维持会话活跃并接住 Set-Cookie（若有），
+ * 绝不调 QQLogin / OAuth 换票接口（不顶号、不触发 OAuth 风控）。
+ */
+export async function keepalive(cookie: string): Promise<{ renewed: boolean; cookie: string; online?: boolean }> {
+  const cls = classifyQqCookie(cookie)
+  if (cls.kind !== 'web') return { renewed: false, cookie }
+  const r = await probeWebLogin(cookie)
+  if (r.state === 'online') return { renewed: r.cookie !== cookie, cookie: r.cookie, online: true }
+  if (r.state === 'expired') return { renewed: false, cookie, online: false }
+  return { renewed: false, cookie } // 网络异常等问不出来：online 缺省不记掉线失败
 }
 
 export async function resolve(songInfo: any, quality: string, cookie: string): Promise<AccountResolveResult> {
