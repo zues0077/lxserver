@@ -6059,26 +6059,13 @@ class App {
                        <div class="music-acc-section-title"><span>听歌上报 · QQ 音乐</span></div>
                        <div class="music-acc-auto-grid">
                            <label class="music-acc-auto-field music-acc-auto-field--switch"
-                               title="需先扫码或导入 App 凭证。开启后用 QQ 账号取链播放满阈值时，成对发送听歌行为与最近播放记录">
+                               title="需先点上方「QQ 扫码」授权。开启后用 QQ 账号取链播放满阈值时，成对发送听歌行为与最近播放记录">
                                <input type="checkbox" id="wy-playback-source-tx" ${prTxOn ? 'checked' : ''}
                                    onchange="app.saveNeteasePlaybackReport()"> 同步 QQ 听歌上报与最近播放
                            </label>
                        </div>
                        <div class="music-acc-auto-tip">当前状态：<span id="qq-app-session-status">${txSessStatus}</span></div>
-                       <div class="music-acc-auto-tip">用手机 QQ 点卡片上方「QQ 扫码」扫一扫授权一次：同时更新取链网页 Cookie 并绑定 App 上报票。取链票每 48 小时轻量保活维持活跃（网页 qm_keyst 实测寿命超 60 天），App 上报票缓存 48 小时、到期用 access_token/refresh_token 自动换出（不需要平板、不会顶掉平板登录）。<b>边界提示：ListeningMusicReport 属勋章点亮域，具体涨听歌报告时长、勋章进度还是绿钻任务请以 App 页面数字为准。</b></div>
-                       <details style="margin-top:.3rem;">
-                           <summary class="music-acc-auto-tip" style="cursor:pointer;">高级：手工导入 App token（备用）</summary>
-                           <div class="music-acc-auto-actions" style="flex-wrap:wrap;gap:.4rem;margin-top:.35rem;">
-                               <input type="text" class="input-field" id="qq-app-openid" placeholder="openid（32位十六进制）" style="flex:1;min-width:180px;">
-                               <input type="text" class="input-field" id="qq-app-musicid" placeholder="musicid（QQ号数字）" style="width:150px;">
-                               <input type="text" class="input-field" id="qq-app-access-token" placeholder="access_token（32位）" style="flex:1;min-width:180px;">
-                               <input type="text" class="input-field" id="qq-app-refresh-token" placeholder="refresh_token" style="flex:1;min-width:180px;">
-                           </div>
-                           <div class="music-acc-auto-actions" style="margin-top:.4rem;">
-                               <button type="button" class="btn-secondary" onclick="app.importQqAppSession()">导入并实测换票</button>
-                               <span class="music-acc-auto-tip" id="qq-app-import-msg"></span>
-                           </div>
-                       </details>
+                       <div class="music-acc-auto-tip">用手机 QQ 点卡片上方「QQ 扫码」扫一扫授权一次：同时更新取链网页 Cookie 并绑定 App 上报票。取链票每 48 小时轻量保活维持活跃（网页 qm_keyst 实测寿命超 60 天），App 上报票缓存 48 小时、到期自动换出（不需要平板、不会顶掉平板登录）。<b>边界提示：ListeningMusicReport 属勋章点亮域，具体涨听歌报告时长、勋章进度还是绿钻任务请以 App 页面数字为准。</b></div>
                    </div>`
                 : '';
 
@@ -7322,38 +7309,6 @@ class App {
             showError(`保存听歌上报设置失败：${e.message || e}`);
         }
     }
-
-    /** 导入 QQ 音乐 App 长期凭证（先实测 Login 换 musickey，成功才入库，绝不动取链 Cookie） */
-    async importQqAppSession() {
-        const val = (id) => { const el = document.getElementById(id); return el ? String(el.value || '').trim() : ''; };
-        const msgEl = document.getElementById('qq-app-import-msg');
-        const payload = {
-            openid: val('qq-app-openid'),
-            musicid: val('qq-app-musicid'),
-            access_token: val('qq-app-access-token'),
-            refresh_token: val('qq-app-refresh-token'),
-        };
-        if (!payload.openid || !payload.musicid || !payload.access_token || !payload.refresh_token) {
-            if (msgEl) msgEl.textContent = '请把 openid / musicid / access_token / refresh_token 四项填完整';
-            return;
-        }
-        if (msgEl) msgEl.textContent = '正在实测换 App key…';
-        try {
-            const res = await this.request('/api/music/accounts/qq-app-session', {
-                method: 'POST',
-                body: JSON.stringify(payload),
-            });
-            if (!res || res.success === false) {
-                throw new Error((res && (res.message || (res.data && res.data.error))) || '导入校验失败');
-            }
-            this._qqAppSession = (await this.request('/api/music/accounts')).data.qqAppSession;
-            if (typeof window.showToast === 'function') window.showToast('success', 'QQ App 凭证导入成功，已自动实测换出 musickey');
-            this.refreshMusicAccounts();
-        } catch (e) {
-            if (msgEl) msgEl.textContent = `导入失败：${e.message || e}`;
-        }
-    }
-
 
     // 载入生效配置并回填全局总闸 + 平台卡片开关（面板里改完 / 别处改过，重渲染后不会停在旧值）
     async loadNeteaseListening() {
