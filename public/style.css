@@ -1821,7 +1821,8 @@ body {
 /* btn-secondary removed from here as it is now defined globally at the top */
 
 /* =============== 现代化配置面板系统 =============== */
-/* 配置页：分组 -> 卡片网格（行优先，替代旧的 CSS 多栏瀑布流） */
+/* 分组 → 卡片网格（行优先，桌面 2 列等高；卡片内部让字段区占满剩余空间，
+   短卡片不会在底部堆一大块空白） */
 .config-page {
     display: flex;
     flex-direction: column;
@@ -1829,6 +1830,14 @@ body {
        比加更多分割线更干净，这也是 B 端设置页的通用做法 */
     gap: 3rem;
     padding-bottom: 0.5rem;
+}
+
+.config-group-grid > .config-card {
+    display: flex;
+    flex-direction: column;
+}
+.config-group-grid > .config-card > .config-card-body {
+    flex: 1 1 auto;
 }
 
 /* 分组快速导航 + 搜索：整条吸顶（吸顶职责从 .config-subnav 挪到这条工具栏，
@@ -2021,15 +2030,16 @@ body {
     .config-group-grid {
         grid-template-columns: repeat(2, minmax(0, 1fr));
     }
+}
 
-    /* 只有两张卡的组各占一半，别在右边留个空轨道 */
-    .config-group-grid[data-cols="2"] {
+/* 中等宽度（平板 / 窄桌面）：卡片本身至少 320px，低于此宽度会强制单列，
+   799px 的 .config-group-grid 在 380px 卡宽下正好 2 列，等高对齐不空半行 */
+@media (min-width: 780px) and (max-width: 1239px) {
+    .config-group-grid {
         grid-template-columns: repeat(2, minmax(0, 1fr));
     }
-
-    /* 单卡组限宽左对齐：撑满整行会让表单输入框长达一千多像素，读起来很累 */
     .config-group-grid[data-cols="1"] {
-        grid-template-columns: minmax(0, 720px);
+        grid-template-columns: minmax(0, 1fr);
     }
 }
 
@@ -6967,8 +6977,9 @@ input:-webkit-autofill:active {
 }
 
 /* 酷狗概念版：会员状态行（只有这张卡片有，其他平台不显示） */
-.music-acc-vip {
-    margin-top: 0.35rem;
+#view-accounts .music-acc-vip {
+    margin-top: 0;
+    padding-top: 6px;
     font-size: 0.8rem;
     line-height: 1.6;
     color: var(--text-muted);
@@ -8104,10 +8115,13 @@ form.config-page.cfg-rows .config-group-grid > .config-card.config-card--danger 
 #view-accounts .music-acc-list {
     grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
     gap: 0.95rem;
-    align-items: start;
+    align-items: stretch;
 }
 #view-accounts .music-acc-item {
     position: relative;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
     border-radius: 14px;
     padding: 0.85rem 0.95rem 0.8rem;
     background: var(--glass-bg, rgba(26, 31, 58, 0.72));
@@ -8174,6 +8188,8 @@ form.config-page.cfg-rows .config-group-grid > .config-card.config-card--danger 
     margin-top: 8px;
     padding: 7px 10px;
     border: 1px solid rgba(148, 163, 184, 0.16);
+    min-height: 33px;
+    box-sizing: border-box;
     border-radius: 8px;
     background: rgba(127, 127, 127, 0.05);
     font-size: 0.78rem;
@@ -8287,14 +8303,15 @@ form.config-page.cfg-rows .config-group-grid > .config-card.config-card--danger 
     padding: 8px 2px 2px;
 }
 
-/* 卡片底部精简按钮行：不再等宽撑满，字号统一、不换行 */
+/* 卡片底部主操作区：占满剩余空间并垂直居中，短卡片把富余高度平均分到上下，不留整块空白 */
 #view-accounts .music-acc-actions--main {
     display: flex;
     flex-wrap: nowrap;
     align-items: center;
     gap: 6px;
-    margin-top: 9px;
-    padding-top: 0;
+    flex: 1 1 auto;
+    margin-top: 0;
+    padding: 9px 0;
 }
 #view-accounts .music-acc-actions--main > button,
 #view-accounts .music-acc-actions--main > .music-acc-file-btn {
