@@ -15485,7 +15485,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         return
       }
 
-      // QQ 统一凭证手动刷新（取链网页票 + App 上报票同刷，主要用于诊断验证）
+      // QQ App 上报票手动刷新（用于诊断验证，走 access_token/refresh_token 主通道）
       if (pathname === '/api/music/accounts/qq-credential/refresh' && req.method === 'POST') {
         const auth = req.headers['x-frontend-auth']
         if (auth !== global.lx.config['admin.password']) {

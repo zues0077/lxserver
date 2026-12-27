@@ -243,11 +243,11 @@ export async function poll(sessionId: string): Promise<QrPollPayload> {
         : '更新主账号'
     console.log(`[平台账号] ${name} 扫码登录成功，Cookie 已加密保存，${desc}（${cookie.length} 字符）`)
     let message = loginSuccessMessage(saved)
-    // QQ 扫码一次同时绑定「取链网页票 + App 上报票」：从 qr state 的 jar 里取 p_skey 等 OAuth Cookie，
-    // 存到该账号 appSession.oauthCookie，后续服务端自换双票、每 24h 自动续期，无需用户再扫一次。
+    // QQ 扫码一次同时绑定「取链网页票 + App 上报票」：把 access_token / refresh_token 等存到该账号 appSession，
+    // 后续服务端用时凭 token 换 159 位 App musickey（缓存 48h），无需用户再扫一次。
     if (s.platform === 'tx' && s.driverId === 'tx') {
       try {
-        const bound = await bindQqOAuthToAppSession({ qrState: s.state, webCookie: cookie, itemId: saved.itemId, forceRefreshNow: false })
+        const bound = await bindQqOAuthToAppSession({ qrState: s.state, webCookie: cookie, itemId: saved.itemId })
         message += bound.ok
           ? '；App 上报票也已同步绑定（用时自动换票）'
           : '（取链票已保存；App 上报票已存 OAuth 凭证，用时自动换票）'
