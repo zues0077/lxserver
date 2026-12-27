@@ -460,6 +460,8 @@ async function streamChunks(url: string, chunkKB = 256, targetKB = 1800): Promis
 export interface ListeningSongResult {
   songId: string
   ok: boolean
+  /** 取链阶段就失败（无版权/无链接），未产生播放与上报，不需要空等歌曲间隔 */
+  noCopyright?: boolean
   reason?: string
   via?: string
   streamedKB?: number
@@ -496,7 +498,7 @@ async function playOne(songId: string, sourceId: string, cookie: string, playSec
   } catch (e: any) {
     return { songId, ok: false, reason: `取链异常：${e?.message || e}` }
   }
-  if (!resolved.ok || !resolved.url) return { songId, ok: false, reason: resolved.error || '无可用链接' }
+  if (!resolved.ok || !resolved.url) return { songId, ok: false, reason: resolved.error || '无可用链接', noCopyright: true }
 
   const stream = await streamChunks(resolved.url)
   // 真实等待，让上报的 time 与实际一致（ncmm#64 关键结论）
@@ -552,10 +554,15 @@ async function runAccountListening(
     opts.onProgress?.(`${acct.label}：正在播放第 ${played + 1} 首（目标 ${totalWanted} 首，本首约 ${playSec}s）`)
     const r = await playOne(songId, cfg.playlistId, cookie, playSec)
     songs.push(r)
-    console.log(`[平台账号] 网易听歌｜${acct.label}｜歌 ${songId}（${playSec}s）：${r.ok ? '成功' : `失败（${r.reason || '未知原因'}）`}`)
     if (r.ok) {
+      console.log(`[平台账号] 网易听歌｜${acct.label}｜歌 ${songId}（${playSec}s）：成功`)
       markPlayed(acct.id, acct.label, songId)
       played++
+    } else if (r.noCopyright) {
+      console.log(`[平台账号] 网易听歌｜${acct.label}｜歌 ${songId}：无版权/无可用链接，直接换下一首（不计间隔）`)
+      continue
+    } else {
+      console.log(`[平台账号] 网易听歌｜${acct.label}｜歌 ${songId}（${playSec}s）：失败（${r.reason || '未知原因'}）`)
     }
     // 每首之间随机间隔（默认 10~20 秒）
     await sleep(pickGapSeconds(cfg.gapMinSeconds, cfg.gapMaxSeconds) * 1000)
