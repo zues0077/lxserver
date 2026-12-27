@@ -15351,6 +15351,19 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               global.lx.config['musicAccount.netease.listeningPlaySeconds'] = Math.min(600, Math.max(30, Math.floor(patch.neteaseListeningPlaySeconds)))
               neteaseListeningDirty = true
             }
+            if (typeof patch.neteaseListeningPlayMin === 'number' && Number.isFinite(patch.neteaseListeningPlayMin)) {
+              global.lx.config['musicAccount.netease.listeningPlayMinSeconds'] = Math.min(600, Math.max(30, Math.floor(patch.neteaseListeningPlayMin)))
+              neteaseListeningDirty = true
+            }
+            if (typeof patch.neteaseListeningPlayMax === 'number' && Number.isFinite(patch.neteaseListeningPlayMax)) {
+              global.lx.config['musicAccount.netease.listeningPlayMaxSeconds'] = Math.min(600, Math.max(30, Math.floor(patch.neteaseListeningPlayMax)))
+              neteaseListeningDirty = true
+            }
+            {
+              const pLo = Number(global.lx.config['musicAccount.netease.listeningPlayMinSeconds'])
+              const pHi = Number(global.lx.config['musicAccount.netease.listeningPlayMaxSeconds'])
+              if (Number.isFinite(pLo) && Number.isFinite(pHi) && pLo > pHi) global.lx.config['musicAccount.netease.listeningPlayMaxSeconds'] = pLo
+            }
             if (typeof patch.neteaseListeningGapMin === 'number' && Number.isFinite(patch.neteaseListeningGapMin)) {
               global.lx.config['musicAccount.netease.listeningGapMinSeconds'] = Math.min(3600, Math.max(5, Math.floor(patch.neteaseListeningGapMin)))
               neteaseListeningDirty = true

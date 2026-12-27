@@ -49,6 +49,9 @@ export interface NeteaseListeningConfig {
   enabled: boolean
   startHour: number
   dailyTarget: number
+  /** 每首等待时长区间（秒，默认 60~90 随机），向后兼容旧的固定 playSeconds */
+  playMinSeconds: number
+  playMaxSeconds: number
   playSeconds: number
   gapMinSeconds: number
   gapMaxSeconds: number
@@ -59,14 +62,19 @@ export interface NeteaseListeningConfig {
 
 export function getNeteaseListeningConfig(): NeteaseListeningConfig {
   const c = config()
-  let lo = num('musicAccount.netease.listeningGapMinSeconds', 30, 5, 3600)
-  let hi = num('musicAccount.netease.listeningGapMaxSeconds', 90, 5, 3600)
+  let lo = num('musicAccount.netease.listeningGapMinSeconds', 10, 5, 3600)
+  let hi = num('musicAccount.netease.listeningGapMaxSeconds', 20, 5, 3600)
   if (lo > hi) [lo, hi] = [hi, lo]
+  let pLo = num('musicAccount.netease.listeningPlayMinSeconds', 60, 30, 600)
+  let pHi = num('musicAccount.netease.listeningPlayMaxSeconds', 90, 30, 600)
+  if (pLo > pHi) [pLo, pHi] = [pHi, pLo]
   return {
     enabled: c['musicAccount.netease.listeningEnabled'] === true,
     startHour: num('musicAccount.netease.listeningStartHour', 9, 0, 23),
     dailyTarget: num('musicAccount.netease.listeningDailyTarget', 20, 1, 100),
-    playSeconds: num('musicAccount.netease.listeningPlaySeconds', 129, 30, 600),
+    playMinSeconds: pLo,
+    playMaxSeconds: pHi,
+    playSeconds: Math.round((pLo + pHi) / 2),
     gapMinSeconds: lo,
     gapMaxSeconds: hi,
     playlistId: String(c['musicAccount.netease.listeningPlaylistId'] || '3988682'),
@@ -353,21 +361,39 @@ async function eapiPost(apiPath: string, data: any, cookieRaw: string): Promise<
   return res.body || {}
 }
 
-/** weblog 双事件：startplay → 最近播放；play → 周榜/等级 */
+/** weblog 双事件：startplay → 最近播放；play → 周榜/等级。
+ *  多账号错峰并行时，通过全局串行队列保证：同一首歌的 startplay/play 紧挨着不被别的号插队，
+ *  且任意两号之间的上报请求至少间隔 5 秒（防同 IP 同时发请求的风控关联）。 */
+let weblogQueue: Promise<unknown> = Promise.resolve()
+let lastWeblogAt = 0
+function runSerializedWeblog(cookie: string, build: () => Promise<{ startplay: Resp; play: Resp }>): Promise<{ startplay: Resp; play: Resp }> {
+  const task = weblogQueue.then(async () => {
+    const waitMs = Math.max(0, lastWeblogAt + 5000 + Math.floor(Math.random() * 2000) - Date.now())
+    if (waitMs > 0) await sleep(waitMs)
+    const r = await build()
+    lastWeblogAt = Date.now()
+    return r
+  })
+  weblogQueue = task.catch(() => undefined)
+  return task
+}
+
 export async function reportWeblog(songId: string, sourceId: string, seconds: number, cookie: string): Promise<{ startplay: Resp; play: Resp }> {
-  const startplay = {
-    logs: JSON.stringify([{ action: 'startplay', json: { id: songId, type: 'song', mainsite: '1', mainsiteWeb: '1', content: `id=${sourceId}` } }]),
-  }
-  const play = {
-    logs: JSON.stringify([{ action: 'play', json: {
-      type: 'song', wifi: 0, download: 0, id: songId, time: seconds, end: 'playend',
-      source: 'list', sourceId, mainsite: '1', mainsiteWeb: '1', content: `id=${sourceId}`,
-    } }]),
-  }
-  const r1 = await eapiPost(WEBLOG_SIGN_PATH, startplay, cookie)
-  await sleep(300)
-  const r2 = await eapiPost(WEBLOG_SIGN_PATH, play, cookie)
-  return { startplay: r1, play: r2 }
+  return runSerializedWeblog(cookie, async () => {
+    const startplay = {
+      logs: JSON.stringify([{ action: 'startplay', json: { id: songId, type: 'song', mainsite: '1', mainsiteWeb: '1', content: `id=${sourceId}` } }]),
+    }
+    const play = {
+      logs: JSON.stringify([{ action: 'play', json: {
+        type: 'song', wifi: 0, download: 0, id: songId, time: seconds, end: 'playend',
+        source: 'list', sourceId, mainsite: '1', mainsiteWeb: '1', content: `id=${sourceId}`,
+      } }]),
+    }
+    const r1 = await eapiPost(WEBLOG_SIGN_PATH, startplay, cookie)
+    await sleep(300)
+    const r2 = await eapiPost(WEBLOG_SIGN_PATH, play, cookie)
+    return { startplay: r1, play: r2 }
+  })
 }
 
 /**
@@ -449,11 +475,24 @@ export interface NeteaseListeningAccountResult {
 }
 
 /** 播放一首歌：取链 → 分片拉流 → 真实等待 → 双事件上报 */
+let lastResolveAt = 0
+let resolveQueue: Promise<unknown> = Promise.resolve()
+async function resolveSerialized(songId: string, cookie: string) {
+  const task = resolveQueue.then(async () => {
+    const waitMs = Math.max(0, lastResolveAt + 6000 - Date.now())
+    if (waitMs > 0) await sleep(waitMs)
+    lastResolveAt = Date.now()
+    return resolveNetease({ id: songId, songmid: songId }, '128k', cookie)
+  })
+  resolveQueue = task.catch(() => undefined)
+  return task
+}
+
 async function playOne(songId: string, sourceId: string, cookie: string, playSeconds: number): Promise<ListeningSongResult> {
-  // 取链复用生产 resolver（会员/降级编排），失败（无版权）换歌
+  // 取链复用生产 resolver（会员/降级编排），失败（无版权）换歌；多号取链请求全局错开 ≥6 秒
   let resolved
   try {
-    resolved = await resolveNetease({ id: songId, songmid: songId }, '128k', cookie)
+    resolved = await resolveSerialized(songId, cookie)
   } catch (e: any) {
     return { songId, ok: false, reason: `取链异常：${e?.message || e}` }
   }
@@ -509,24 +548,27 @@ async function runAccountListening(
   const totalWanted = Math.min(dailyTarget, state.played + want)
   for (const songId of candidates.slice(0, want * 3)) {
     if (played >= totalWanted) break
-    opts.onProgress?.(`${acct.label}：正在播放第 ${played + 1} 首（目标 ${totalWanted} 首，每首约 ${cfg.playSeconds}s）`)
-    const r = await playOne(songId, cfg.playlistId, cookie, cfg.playSeconds)
+    const playSec = pickGapSeconds(cfg.playMinSeconds, cfg.playMaxSeconds)
+    opts.onProgress?.(`${acct.label}：正在播放第 ${played + 1} 首（目标 ${totalWanted} 首，本首约 ${playSec}s）`)
+    const r = await playOne(songId, cfg.playlistId, cookie, playSec)
     songs.push(r)
-    // 逐首结果落日志：之前只在内存返回值里，跑完即丢，用户翻日志看不到到底哪首成功。
-    // 只记 songId 与成功/失败原因，绝不写 cookie。
-    console.log(`[平台账号] 网易听歌｜${acct.label}｜歌 ${songId}：${r.ok ? '成功' : `失败（${r.reason || '未知原因'}）`}`)
+    console.log(`[平台账号] 网易听歌｜${acct.label}｜歌 ${songId}（${playSec}s）：${r.ok ? '成功' : `失败（${r.reason || '未知原因'}）`}`)
     if (r.ok) {
       markPlayed(acct.id, acct.label, songId)
       played++
     }
-    // 每首之间随机间隔（防风控）
+    // 每首之间随机间隔（默认 10~20 秒）
     await sleep(pickGapSeconds(cfg.gapMinSeconds, cfg.gapMaxSeconds) * 1000)
   }
   return { id: acct.id, label: acct.label, played, songs }
 }
 
-/** 跑一轮所有 wy 账号的自动听歌（供单测与后台驱动复用） */
-export async function runNeteaseListening(opts: { force?: boolean; maxSongsPerAccount?: number; onProgress?: (msg: string) => void } = {}): Promise<{
+/**
+ * 跑一轮所有 wy 账号的自动听歌（供单测与后台驱动复用）。
+ * 多账号采用「错峰启动」而非同一秒并发：主号立即开始，后续账号随机晚 staggerMin~staggerMax 分钟再开始，
+ * 模拟家人/前后脚打开 App 听歌；同时上报请求受全局 5s 间隔队列保护。
+ */
+export async function runNeteaseListening(opts: { force?: boolean; maxSongsPerAccount?: number; staggerMinMinutes?: number; staggerMaxMinutes?: number; onProgress?: (msg: string) => void } = {}): Promise<{
   startedAt: number
   halted?: string
   accounts: NeteaseListeningAccountResult[]
@@ -537,31 +579,53 @@ export async function runNeteaseListening(opts: { force?: boolean; maxSongsPerAc
   const list = store.getCookies('wy').sort((a, b) => Number(b.primary) - Number(a.primary))
   if (!list.length) return { startedAt, halted: '未配置网易云账号', accounts: [] }
 
-  const accounts: NeteaseListeningAccountResult[] = []
-  for (let i = 0; i < list.length; i++) {
-    const acct = list[i]
-    const override = getNeteaseAccountOverride(acct.id)
-    if (override.listeningEnabled === false) {
-      console.log(`[平台账号] 网易听歌｜${acct.label}：该账号已单独停用自动听歌，本轮跳过`)
-      accounts.push({ id: acct.id, label: acct.label, skipped: true, reason: '该账号已单独停用', played: 0, songs: [] })
-      continue
-    }
-    try {
-      console.log(`[平台账号] 网易听歌｜${acct.label}：开始（目标 ${override.dailyTarget ?? cfg.dailyTarget} 首，每首 ${cfg.playSeconds}s）`)
-      const r = await runAccountListening(acct, cfg, { maxSongs: opts.maxSongsPerAccount, onProgress: opts.onProgress })
-      accounts.push(r)
-    } catch (e: any) {
-      console.log(`[平台账号] 网易听歌｜${acct.label}：异常 ${e?.message || e}`)
-      accounts.push({ id: acct.id, label: acct.label, skipped: true, reason: `异常：${e?.message || e}`, played: 0, songs: [] })
-    }
+  const active = list.filter(acct => getNeteaseAccountOverride(acct.id).listeningEnabled !== false)
+  const skipped = list.filter(acct => getNeteaseAccountOverride(acct.id).listeningEnabled === false)
+  for (const acct of skipped) {
+    console.log(`[平台账号] 网易听歌｜${acct.label}：该账号已单独停用自动听歌，本轮跳过`)
   }
-  console.log(`[平台账号] 网易听歌本轮结束：${accounts.reduce((s, a) => s + a.played, 0)} 首`)
+
+  let runningCount = 0
+  const results = await Promise.all([
+    ...active.map(async (acct, idx) => {
+      const override = getNeteaseAccountOverride(acct.id)
+      // 第 1 个号立即跑；第 2 个号随机晚 staggerMin~staggerMax 分钟开始（默认 8~15 分钟），第 3 个起再各加 3~6 分钟
+      const baseMin = opts.staggerMinMinutes ?? 8
+      const baseMax = opts.staggerMaxMinutes ?? 15
+      const delayMin = idx === 0 ? 0 : (baseMin + Math.floor(Math.random() * Math.max(1, baseMax - baseMin + 1))) + (idx - 1) * (3 + Math.floor(Math.random() * 4))
+      if (delayMin > 0) {
+        console.log(`[平台账号] 网易听歌｜${acct.label}：错峰启动，${delayMin} 分钟后开始（避免同 IP 多号同时请求）`)
+        opts.onProgress?.(`${acct.label}：错峰等待中（约 ${delayMin} 分钟后开始，主号播放中）`)
+        await sleep(delayMin * 60_000)
+      }
+      runningCount++
+      try {
+        console.log(`[平台账号] 网易听歌｜${acct.label}：开始（目标 ${override.dailyTarget ?? cfg.dailyTarget} 首，每首 ${cfg.playMinSeconds}~${cfg.playMaxSeconds}s，间隔 ${cfg.gapMinSeconds}~${cfg.gapMaxSeconds}s）`)
+        const r = await runAccountListening(acct, cfg, { maxSongs: opts.maxSongsPerAccount, onProgress: opts.onProgress })
+        runningCount--
+        return r
+      } catch (e: any) {
+        runningCount--
+        console.log(`[平台账号] 网易听歌｜${acct.label}：异常 ${e?.message || e}`)
+        return { id: acct.id, label: acct.label, skipped: true, reason: `异常：${e?.message || e}`, played: 0, songs: [] as ListeningSongResult[] }
+      }
+    }),
+  ])
+  const accounts: NeteaseListeningAccountResult[] = [
+    ...results,
+    ...skipped.map(acct => ({ id: acct.id, label: acct.label, skipped: true, reason: '该账号已单独停用', played: accountState(acct.id).played, songs: [] as ListeningSongResult[] })),
+  ]
+  // 按原始顺序排列返回
+  const order = new Map(list.map((a, i) => [a.id, i]))
+  accounts.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0))
+  console.log(`[平台账号] 网易听歌本轮结束：新增成功 ${accounts.reduce((s, a) => s + (a.songs || []).filter(x => x.ok).length, 0)} 首`)
   return { startedAt, accounts }
 }
 
 // ---------------- 后台异步执行（手动/定时共用互斥运行器 + 前端轮询进度） ----------------
-// 背景：手动接口旧实现同步等整轮跑完才回 HTTP（20+30 首 ≈ 3 小时），必被浏览器/反代掐断或遇重启丢进度；
-// 账本按首落盘（markPlayed），任何中断后重新启动都只补当日剩余首数，天然断点续跑、不重复。
+// 设计（2026-12-27 重构）：
+//   - 不再切「每批 8 首 + 睡 45~75 分钟」的碎批次，到点后按设定节奏连续听完全日配额（1 小时左右），像正常人集中听歌；
+//   - 账本按首落盘（markPlayed），容器重启/中断后 5~10 分钟自动检查当日欠账并补跑剩余首数，不再整天烂尾。
 let listeningRunning = false
 let listeningStartedAt = 0
 let listeningFinishedAt = 0
@@ -569,8 +633,39 @@ let listeningCurrent = ''
 let listeningHalted = ''
 let listeningLastSummary = ''
 let listeningRunKind: '' | 'manual' | 'scheduled' = ''
-let listeningBatchTimer: NodeJS.Timeout | null = null
-const BATCH_SIZE = 8 // 定时首批/每批每号最多首数：8 首 × (129s+间隔60s) ≈ 25 分钟，避免一批连跑数小时
+let listeningRetryTimer: NodeJS.Timeout | null = null
+let listeningRetryCount = 0
+
+function scheduleRemainingCatchup(reason: string, delayMinRange: [number, number] = [20, 35]): void {
+  if (listeningRetryTimer) { clearTimeout(listeningRetryTimer); listeningRetryTimer = null }
+  if (!getNeteaseListeningConfig().enabled || !hasRemainingToday()) return
+  if (listeningRetryCount >= 5) {
+    console.log(`[平台账号] 网易自动听歌：${reason}，但今日自动补跑已达上限（5 次），留待明日或手动补跑`)
+    return
+  }
+  const [lo, hi] = delayMinRange
+  const delayMin = lo + Math.floor(Math.random() * (hi - lo + 1))
+  listeningRetryCount++
+  listeningRetryTimer = setTimeout(() => {
+    listeningRetryTimer = null
+    if (!listeningRunning && getNeteaseListeningConfig().enabled && hasRemainingToday()) {
+      console.log(`[平台账号] 网易自动听歌：执行补跑（${reason}，第 ${listeningRetryCount} 次补跑）`)
+      startBackgroundListening('scheduled', undefined, false)
+    }
+  }, delayMin * 60_000)
+  if (typeof listeningRetryTimer.unref === 'function') listeningRetryTimer.unref()
+  console.log(`[平台账号] 网易自动听歌：今日仍有欠账（${reason}），将在 ${delayMin} 分钟后自动补跑剩余首数`)
+}
+
+/** 服务启动时调用：若今日已过开始时间且未跑满当日目标（比如重启打断过），5~10 分钟后自动补跑 */
+export function scheduleNeteaseListeningStartupCatchup(): void {
+  const cfg = getNeteaseListeningConfig()
+  if (!cfg.enabled) return
+  const now = new Date()
+  if (now.getHours() < cfg.startHour) return
+  if (!hasRemainingToday()) return
+  scheduleRemainingCatchup('检测到今日未达目标（可能是服务重启打断）', [5, 10])
+}
 
 export function getNeteaseListeningManualState() {
   return {
@@ -606,9 +701,13 @@ function startBackgroundListening(kind: 'manual' | 'scheduled', maxSongsPerAccou
   listeningHalted = ''
   listeningLastSummary = ''
   listeningCurrent = '准备执行…'
+  const isManual = kind === 'manual'
   void runNeteaseListening({
     force,
     maxSongsPerAccount,
+    // 定时/补跑第 2 号错峰 8~15 分钟；手动点「立即跑一轮」小号错峰缩短到 2~5 分钟方便观察
+    staggerMinMinutes: isManual ? 2 : 8,
+    staggerMaxMinutes: isManual ? 5 : 15,
     onProgress: msg => { listeningCurrent = msg },
   })
     .then(r => {
@@ -632,21 +731,8 @@ function startBackgroundListening(kind: 'manual' | 'scheduled', maxSongsPerAccou
       listeningRunning = false
       listeningFinishedAt = Date.now()
       listeningRunKind = ''
-      // 定时批次还有剩余首数时安排下一批续跑（手动整轮已一次跑完，无需再排）
-      if (kind === 'scheduled') {
-        if (listeningBatchTimer) { clearTimeout(listeningBatchTimer); listeningBatchTimer = null }
-        if (getNeteaseListeningConfig().enabled && hasRemainingToday()) {
-          const delayMs = (45 + Math.floor(Math.random() * 31)) * 60 * 1000 // 45~75 分钟后错峰续跑下一批
-          listeningBatchTimer = setTimeout(() => {
-            listeningBatchTimer = null
-            if (!listeningRunning && getNeteaseListeningConfig().enabled && hasRemainingToday()) {
-              startBackgroundListening('scheduled', BATCH_SIZE, false)
-            }
-          }, delayMs)
-          if (typeof listeningBatchTimer.unref === 'function') listeningBatchTimer.unref()
-          console.log(`[平台账号] 网易自动听歌：本批结束仍有剩余首数，将在 ${Math.round(delayMs / 60000)} 分钟后自动续跑下一批（断点按账本续算）`)
-        }
-      }
+      // 若本轮跑完仍未达标（比如歌单无版权歌较多），安排一次错峰补跑；已达标则不排任何多余定时器
+      scheduleRemainingCatchup('上一轮后仍有剩余首数', [20, 35])
     })
 }
 
@@ -655,13 +741,13 @@ export function startNeteaseListeningManual(): { started: boolean; running: bool
   if (listeningRunning) {
     return { started: false, running: true, message: listeningCurrent || '上一轮自动听歌还在进行中，完成后再点' }
   }
-  // 若定时批次已排了续跑定时器，手动直接接棒跑完剩余，清掉续跑定时器避免重复
-  if (listeningBatchTimer) { clearTimeout(listeningBatchTimer); listeningBatchTimer = null }
+  if (listeningRetryTimer) { clearTimeout(listeningRetryTimer); listeningRetryTimer = null }
+  listeningRetryCount = 0
   startBackgroundListening('manual', undefined, true)
   return { started: true, running: true, message: '已在后台执行自动听歌（按各账号目标补足今日剩余首数，不受页面关闭影响），进度会实时更新在卡片上' }
 }
 
-// ---------------- 调度（每天到点先跑首批，之后分批错峰续跑直至达到各账号目标） ----------------
+// ---------------- 调度（每天到点一轮跑完；服务重启后若欠账自动补跑） ----------------
 let listeningTimer: NodeJS.Timeout | null = null
 let listeningNextRunAt = 0
 function nextDailyAt(startHour: number, now = Date.now()): number {
@@ -683,21 +769,29 @@ function scheduleNeteaseListening(): void {
   const timer = setTimeout(() => {
     listeningTimer = null
     listeningNextRunAt = 0
-    // 到点后台分批跑：首批最多每号 BATCH_SIZE 首，剩余首数自动错峰续批直至达标
-    if (!listeningRunning) startBackgroundListening('scheduled', BATCH_SIZE, false)
+    listeningRetryCount = 0
+    // 到点后台跑完整当日目标（各账号错峰启动），不再切 8 首小批长睡
+    if (!listeningRunning) startBackgroundListening('scheduled', undefined, false)
     scheduleNeteaseListening()
   }, delay)
   if (typeof timer.unref === 'function') timer.unref()
   listeningTimer = timer
   const when = new Date(at)
   const pad = (n: number) => String(n).padStart(2, '0')
-  console.log(`[平台账号] 网易自动听歌已排程：每天 ${pad(cfg.startHour)}:00 开始分批跑（默认每批每号最多 ${BATCH_SIZE} 首，未完成自动错峰续批），下次 ${when.getMonth() + 1}/${when.getDate()} ${pad(when.getHours())}:${pad(when.getMinutes())}`)
+  console.log(`[平台账号] 网易自动听歌已排程：每天 ${pad(cfg.startHour)}:00 开始（每首 ${cfg.playMinSeconds}~${cfg.playMaxSeconds}s、间隔 ${cfg.gapMinSeconds}~${cfg.gapMaxSeconds}s、多号错峰启动、一轮跑完），下次 ${when.getMonth() + 1}/${when.getDate()} ${pad(when.getHours())}:${pad(when.getMinutes())}`)
 }
 /** 启动 */
-export function startNeteaseListening(): void { scheduleNeteaseListening() }
+export function startNeteaseListening(): void {
+  scheduleNeteaseListening()
+  scheduleNeteaseListeningStartupCatchup()
+}
 /** 配置改动后重排，不必重启 */
 export function rescheduleNeteaseListening(): void {
   if (listeningTimer) { clearTimeout(listeningTimer); listeningTimer = null }
+  if (listeningRetryTimer) { clearTimeout(listeningRetryTimer); listeningRetryTimer = null }
   listeningNextRunAt = 0
+  listeningRetryCount = 0
   scheduleNeteaseListening()
+  // 若今天已过开始时间且还有欠账（例如刚打开开关），8~15 分钟内自动补跑
+  scheduleNeteaseListeningStartupCatchup()
 }

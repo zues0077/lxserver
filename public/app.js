@@ -5954,9 +5954,13 @@ class App {
                                    每天播放首数
                                    <input type="number" id="wy-listening-daily-target" min="1" max="100" step="1" oninput="app.refreshNeteaseListeningSummary()">
                                </label>
-                               <label class="music-acc-auto-field" title="每首真实等待秒数（30~600），必须与上报的 time 一致，否则平台判定无效">
-                                   每首等待（秒）
-                                   <input type="number" id="wy-listening-play-seconds" min="30" max="600" step="1" oninput="app.refreshNeteaseListeningSummary()">
+                               <label class="music-acc-auto-field" title="每首真实等待秒数下限（30~600，与上报 time 一致）">
+                                   每首最短（秒）
+                                   <input type="number" id="wy-listening-play-min" min="30" max="600" step="5" oninput="app.refreshNeteaseListeningSummary()">
+                               </label>
+                               <label class="music-acc-auto-field" title="每首真实等待秒数上限（随机区间，默认 60~90 秒）">
+                                   每首最长（秒）
+                                   <input type="number" id="wy-listening-play-max" min="30" max="600" step="5" oninput="app.refreshNeteaseListeningSummary()">
                                </label>
                                <label class="music-acc-auto-field" title="两首歌之间的错峰间隔下限（秒，随机区间）">
                                    歌曲间隔最短（秒）
@@ -5979,7 +5983,7 @@ class App {
                                <button type="button" class="btn-primary" onclick="app.saveNeteaseListening(this)">保存设置</button>
                                <button type="button" class="btn-secondary" onclick="app.runNeteaseListeningNow(this)">立即跑一轮</button>
                            </div>
-                           <div class="music-acc-auto-tip">默认关闭；开启后用平台账号的 Cookie 模拟播放，失败会自动换歌。满级（level≥10）的账号会自动跳过，不影响其它账号。</div>
+                           <div class="music-acc-auto-tip">默认关闭；开启后用平台账号的 Cookie 模拟播放。每天到点按节奏一轮跑完（不再切 8 首小批长睡）：第 1 个号准点先听，后续号随机错峰 8~15 分钟再开始，取链与上报请求全局错开至少 5~6 秒防同 IP 风控；若服务重启打断，5~10 分钟后自动接着账本补当日剩余首数。满级（level≥10）账号自动跳过。</div>
                            ${items.length >= 2 ? `<div class="music-acc-overrides" id="wy-account-overrides">
                                <div class="music-acc-overrides-title">单账号差异化设置（留空跟随全局）</div>
                                ${items.map(it => `<div class="music-acc-override-row" data-acc-id="${this.escapeHtml(it.id)}">
@@ -7206,8 +7210,9 @@ class App {
         if (c.enabled !== true) return '已关闭（默认关）';
         const hour = typeof c.startHour === 'number' ? c.startHour : 9;
         const target = typeof c.dailyTarget === 'number' ? c.dailyTarget : 20;
-        const play = typeof c.playSeconds === 'number' ? c.playSeconds : 129;
-        let text = `${String(hour).padStart(2, '0')}:00 起 · ${target} 首/天 · 每首 ${play} 秒`;
+        const pLo = typeof c.playMinSeconds === 'number' ? c.playMinSeconds : 60;
+        const pHi = typeof c.playMaxSeconds === 'number' ? c.playMaxSeconds : 90;
+        let text = `${String(hour).padStart(2, '0')}:00 起 · ${target} 首/天 · 每首 ${pLo}~${pHi} 秒`;
         if (c.gapMinSeconds != null || c.gapMaxSeconds != null) {
             text += ` · 歌曲间隔 ${this._gapText(c.gapMinSeconds, c.gapMaxSeconds)}`;
         }
@@ -7244,7 +7249,8 @@ class App {
             enabled: onEl ? onEl.checked : prev.enabled,
             startHour: numOf('wy-listening-start-hour', prev.startHour),
             dailyTarget: numOf('wy-listening-daily-target', prev.dailyTarget),
-            playSeconds: numOf('wy-listening-play-seconds', prev.playSeconds),
+            playMinSeconds: numOf('wy-listening-play-min', prev.playMinSeconds),
+            playMaxSeconds: numOf('wy-listening-play-max', prev.playMaxSeconds),
             gapMinSeconds: numOf('wy-listening-gap-min', prev.gapMinSeconds),
             gapMaxSeconds: numOf('wy-listening-gap-max', prev.gapMaxSeconds),
         });
@@ -7370,9 +7376,10 @@ class App {
             if (onEl) onEl.checked = cfg.enabled === true;
             fill('wy-listening-start-hour', typeof cfg.startHour === 'number' ? String(cfg.startHour) : '9');
             fill('wy-listening-daily-target', typeof cfg.dailyTarget === 'number' ? cfg.dailyTarget : 20);
-            fill('wy-listening-play-seconds', typeof cfg.playSeconds === 'number' ? cfg.playSeconds : 129);
-            fill('wy-listening-gap-min', typeof cfg.gapMinSeconds === 'number' ? cfg.gapMinSeconds : 30);
-            fill('wy-listening-gap-max', typeof cfg.gapMaxSeconds === 'number' ? cfg.gapMaxSeconds : 90);
+            fill('wy-listening-play-min', typeof cfg.playMinSeconds === 'number' ? cfg.playMinSeconds : 60);
+            fill('wy-listening-play-max', typeof cfg.playMaxSeconds === 'number' ? cfg.playMaxSeconds : 90);
+            fill('wy-listening-gap-min', typeof cfg.gapMinSeconds === 'number' ? cfg.gapMinSeconds : 10);
+            fill('wy-listening-gap-max', typeof cfg.gapMaxSeconds === 'number' ? cfg.gapMaxSeconds : 20);
             fill('wy-listening-playlist-id', cfg.playlistId || '3988682');
             fill('wy-listening-check-wait', typeof cfg.checkWaitSeconds === 'number' ? cfg.checkWaitSeconds : 45);
             // 单账号差异化设置回填：未配置的账号勾选听歌/签到、首数留空跟随全局
@@ -7428,7 +7435,8 @@ class App {
                 neteaseListeningEnabled: onEl ? onEl.checked : undefined,
                 neteaseListeningStartHour: numVal('wy-listening-start-hour'),
                 neteaseListeningDailyTarget: numVal('wy-listening-daily-target'),
-                neteaseListeningPlaySeconds: numVal('wy-listening-play-seconds'),
+                neteaseListeningPlayMin: numVal('wy-listening-play-min'),
+                neteaseListeningPlayMax: numVal('wy-listening-play-max'),
                 neteaseListeningGapMin: numVal('wy-listening-gap-min'),
                 neteaseListeningGapMax: numVal('wy-listening-gap-max'),
                 neteaseListeningPlaylistId: playlistEl ? playlistEl.value.trim() : undefined,

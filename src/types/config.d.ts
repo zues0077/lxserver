@@ -350,6 +350,8 @@ declare namespace LX {
     /** 酷狗概念版：续期间隔下限（天），实际值在 [下限, 上限] 内随机 */
     'musicAccount.kglite.tokenRefreshMinDays'?: number
 'musicAccount.tx.keepaliveHours'?: number
+'musicAccount.netease.listeningPlayMinSeconds'?: number
+'musicAccount.netease.listeningPlayMaxSeconds'?: number
 
     /** 酷狗概念版：续期间隔上限（天） */
     'musicAccount.kglite.tokenRefreshMaxDays'?: number
