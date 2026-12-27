@@ -5607,7 +5607,7 @@ class App {
         const prEnabled = prCfg.enabled !== false;
         const prSummary = this._playbackReportSummaryText(prCfg);
         const prSrc = (prCfg.sources && typeof prCfg.sources === 'object') ? prCfg.sources : {};
-        const prChips = [['wy', '网易云'], ['kglite', '概念版'], ['mg', '咪咕'], ['tx', 'QQ']].map(([k, label]) => {
+        const prChips = [['wy', '网易云'], ['kglite', '概念版'], ['mg', '咪咕'], ['tx', 'QQ'], ['kg', '酷狗']].map(([k, label]) => {
             const on = prEnabled && (k === 'wy' ? prSrc.wy !== false : prSrc[k] === true);
             return `<span class="music-acc-pr-chip${on ? '' : ' off'}">${label}</span>`;
         }).join('');
@@ -5730,6 +5730,7 @@ class App {
             const isWy = a.id === 'wy';
             const isMg = a.id === 'mg';
             const isTx = a.id === 'tx';
+            const isKg = a.id === 'kg';
             const items = Array.isArray(a.accounts) ? a.accounts : [];
 
             // 两层折叠状态（默认全收起）：切折叠只改 DOM 显示，不整卡重渲染，避免冲掉正在填的表单。
@@ -6066,6 +6067,22 @@ class App {
                    </div>`
                 : '';
 
+            // 酷狗标准版卡片内的分平台开关：默认关，走 /playhistory/v1/upload_songs（App token）
+            const prKgOn = !!(prCfg.sources && prCfg.sources.kg === true);
+            const kugouPlaybackSection = isKg
+                ? `<div class="music-acc-section">
+                       <div class="music-acc-section-title"><span>听歌上报 · 酷狗标准版</span></div>
+                       <div class="music-acc-auto-grid">
+                           <label class="music-acc-auto-field music-acc-auto-field--switch"
+                               title="需先点上方「扫码登录」绑定 App token。开启后用酷狗标准版账号取链播放满阈值时，上报到 /playhistory/v1/upload_songs">
+                               <input type="checkbox" id="wy-playback-source-kg" ${prKgOn ? 'checked' : ''}
+                                   onchange="app.saveNeteasePlaybackReport()"> 同步酷狗标准版听歌历史
+                           </label>
+                       </div>
+                       <div class="music-acc-auto-tip">用手机酷狗「扫一扫」登录一次即可绑定 App token（网页 Cookie 的 t 不通用）。开启后，用本平台账号取链播放满 30 秒的歌会同步到酷狗标准版最近播放历史；不会领会员。</div>
+                   </div>`
+                : '';
+
             const meta = a.configured
                 ? `${ageText || '已保存 Cookie'}${isMg ? ' · 每小时自动保温' : (isTx ? ' · 定期轻量保活' : '')}`
                 : '尚未配置 Cookie';
@@ -6133,6 +6150,7 @@ class App {
                 kglitePlaybackSection,
                 miguPlaybackSection,
                 txPlaybackSection,
+                kugouPlaybackSection,
             ].filter(Boolean).join('');
             const settingsDrawer = settingsInner || a.configured ? `
                 <div class="${foldBarCls(settingsKey)}" id="acc-fold-bar-${settingsKey}" onclick="app.toggleAccFold('${settingsKey}', this)">
@@ -7434,7 +7452,7 @@ class App {
         const c = cfg || {};
         if (c.enabled === false) return '已关闭（总闸关）';
         const sources = (c.sources && typeof c.sources === 'object') ? c.sources : { wy: true };
-        const names = { wy: '网易云', kglite: '酷狗概念版', mg: '咪咕', tx: 'QQ音乐' };
+        const names = { wy: '网易云', kglite: '酷狗概念版', mg: '咪咕', tx: 'QQ音乐', kg: '酷狗标准版' };
         const on = Object.keys(names).filter(k => sources[k] === true);
         if (!on.length) return '已关闭（无平台开启）';
         return `已开启 · ${on.map(k => names[k] || k).join(' / ')}`;
@@ -7478,6 +7496,7 @@ class App {
         const liteEl = document.getElementById('wy-playback-source-kglite');
         const mgEl = document.getElementById('wy-playback-source-mg');
         const txEl = document.getElementById('wy-playback-source-tx');
+        const kgEl = document.getElementById('wy-playback-source-kg');
         const patch = {};
         if (onEl) patch.playbackReportEnabled = !!onEl.checked;
         const srcPatch = {};
@@ -7485,6 +7504,7 @@ class App {
         if (liteEl) srcPatch.kglite = !!liteEl.checked;
         if (mgEl) srcPatch.mg = !!mgEl.checked;
         if (txEl) srcPatch.tx = !!txEl.checked;
+        if (kgEl) srcPatch.kg = !!kgEl.checked;
         if (Object.keys(srcPatch).length) patch.playbackReportSources = srcPatch;
         try {
             const res = await this.request('/api/music/accounts/config', {
@@ -7532,11 +7552,13 @@ class App {
                 const prLiteEl = document.getElementById('wy-playback-source-kglite');
                 const prMgEl = document.getElementById('wy-playback-source-mg');
                 const prTxEl = document.getElementById('wy-playback-source-tx');
+                const prKgEl = document.getElementById('wy-playback-source-kg');
                 if (prOnEl) prOnEl.checked = pr.enabled !== false;
                 if (prWyEl) prWyEl.checked = !(pr.sources && pr.sources.wy === false);
                 if (prLiteEl) prLiteEl.checked = !!(pr.sources && pr.sources.kglite === true);
                 if (prMgEl) prMgEl.checked = !!(pr.sources && pr.sources.mg === true);
                 if (prTxEl) prTxEl.checked = !!(pr.sources && pr.sources.tx === true);
+                if (prKgEl) prKgEl.checked = !!(pr.sources && pr.sources.kg === true);
                 const txKaEl = document.getElementById('tx-keepalive-hours');
                 if (txKaEl && typeof pr.txKeepaliveHours === 'number') txKaEl.value = pr.txKeepaliveHours;
                 const prSum = document.getElementById('wy-playback-summary');

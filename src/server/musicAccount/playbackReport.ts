@@ -34,6 +34,7 @@ import { getMusicAccountDataDir, getCookies } from './store'
 import { isUserAllowed } from './permission'
 import { reportNeteasePlay } from './neteaseListening'
 import { reportLitePlay, lookupAlbumAudioId } from './resolvers/kglite'
+import { reportKugouStdPlay } from './resolvers/kugouStd'
 import { reportMiguListenFreely } from './miguListenFreelyReport'
 import { MIGU_LISTEN_MODEL_IDS } from '../discover/miguListenFreely'
 import { reportQqListening } from './qqListeningReport'
@@ -41,10 +42,10 @@ import { reportQqListening } from './qqListeningReport'
 // ---------------- 配置 ----------------
 
 /** 已接通播放上报的平台白名单：设置页只允许对它们开关 */
-export const PLAYBACK_REPORT_SOURCES = ['wy', 'kglite', 'mg', 'tx']
+export const PLAYBACK_REPORT_SOURCES = ['wy', 'kglite', 'mg', 'tx', 'kg']
 
-/** 各平台默认开关：wy 默认开（用户 2026-12-23 拍板），kglite / mg / tx 默认关（要手点才开；tx 还需先导入 App 凭证） */
-const DEFAULT_SOURCES: Record<string, boolean> = { wy: true, kglite: false, mg: false, tx: false }
+/** 各平台默认开关：wy 默认开（用户 2026-12-23 拍板），kglite / mg / tx / kg 默认关（要手点才开；tx/kg 还需先导入对应 App 凭证） */
+const DEFAULT_SOURCES: Record<string, boolean> = { wy: true, kglite: false, mg: false, tx: false, kg: false }
 
 /** 规整「分平台开关」写入：只认白名单内的平台、只认布尔值，合并进现有配置（没提到的平台保持原值） */
 export function mergePlaybackReportSources(patch: any, prev: any): Record<string, boolean> {
@@ -121,6 +122,7 @@ const LEDGER_FILES: Record<string, string> = {
   kglite: 'kglite-playback-report-ledger.json',
   mg: 'migu-playback-report-ledger.json',
   tx: 'qq-playback-report-ledger.json',
+  kg: 'kugou-playback-report-ledger.json',
 }
 const KEEP_DAYS = 14
 
@@ -292,11 +294,17 @@ export async function reportPlayback(input: PlaybackReportInput): Promise<Playba
   const songId = rawSongId.replace(/^wy_/, '')
   if (source === 'wy' && !/^\d+$/.test(songId)) return refuse('bad_song_id')
   // 酷狗概念版：songId 是 32 位 hash（前端 kglite_<hash> / kg_<hash>），真正的上报 id 是 mxid
+  // 酷狗标准版 kg：songId 可能是数字 mxid 或 32 位 hash，上报 id 统一是 mxid
   let mxid = Math.floor(Number(input.albumAudioId) || 0)
   const liteHash = source === 'kglite' ? normalizeKgliteHash(rawSongId) : ''
+  const stdHash = source === 'kg' ? normalizeKgliteHash(rawSongId) : ''
   if (source === 'kglite') {
     if (!mxid && /^\d+$/.test(songId)) mxid = Number(songId)
     if (!mxid && !liteHash) return refuse('bad_song_id')
+  }
+  if (source === 'kg') {
+    if (!mxid && /^\d+$/.test(songId)) mxid = Number(songId)
+    if (!mxid && !stdHash) return refuse('bad_song_id')
   }
   // 咪咕畅听：按场景 modelId 上报点亮，去重键用 sceneId，不依赖歌曲 id
   let sceneId = ''
@@ -309,10 +317,10 @@ export async function reportPlayback(input: PlaybackReportInput): Promise<Playba
     const txKey = String(input.songmid || rawSongId.replace(/^tx_/, '')).trim()
     if (!/^\d+$/.test(txKey) && !/^[A-Za-z0-9]{10,20}$/.test(txKey)) return refuse('bad_song_id')
   }
-  // 去重/冷却键：wy 用歌曲 id；kglite 优先用 mxid（拿不到才退回 hash）；mg 用场景 id；tx 用 songId/mid
+  // 去重/冷却键：wy 用歌曲 id；kglite/kg 优先用 mxid（拿不到才退回 hash）；mg 用场景 id；tx 用 songId/mid
   const dedupeKey = source === 'mg'
     ? `scene${sceneId}`
-    : (source === 'kglite' ? (mxid ? `mx${mxid}` : `h${liteHash}`) : (source === 'tx' ? songId.replace(/^tx_/, '') || songId : songId))
+    : ((source === 'kglite' || source === 'kg') ? (mxid ? `mx${mxid}` : `h${stdHash || liteHash}`) : (source === 'tx' ? songId.replace(/^tx_/, '') || songId : songId))
   if (!dedupeKey) return refuse('bad_song_id')
 
   const sec = clampReportSeconds(input.playedSeconds, input.durationSec, cfg.minSeconds)
@@ -395,6 +403,32 @@ export async function reportPlayback(input: PlaybackReportInput): Promise<Playba
           failCount.set(acctKey, 0)
         }
         console.log(`[平台账号] 畅听上报｜${acct.label}（${acct.id}）｜场景 ${sceneId}｜${sec.seconds}s：失败（status=${r.status} code=${r.code || '-'}）`)
+        return refuse('upstream_failed', sec.seconds)
+      }
+      if (source === 'kg') {
+        // mxid 缺失时按 hash 现查（老歌单/其它入口来的歌没有 albumAudioId）
+        if (!mxid && stdHash) mxid = await lookupAlbumAudioId(stdHash, acct.cookie)
+        if (!mxid) {
+          console.log(`[平台账号] 酷狗标准版播放上报｜${acct.label}（${acct.id}）｜歌 ${dedupeKey}｜${sec.seconds}s：失败（查不到 mxid）`)
+          return refuse('missing_mxid', sec.seconds)
+        }
+        const r = await reportKugouStdPlay(acct.cookie, mxid, { playedSeconds: sec.seconds })
+        if (r.ok) {
+          lastSongAt.set(`${acctKey}|mx${mxid}`, Date.now())
+          lastSongAt.set(sameKey, Date.now())
+          failCount.set(acctKey, 0)
+          recordReported(source, acct.id, acct.label, `mx${mxid}`)
+          console.log(`[平台账号] 酷狗标准版播放上报｜${acct.label}（${acct.id}）｜mxid ${mxid}｜${sec.seconds}s：成功`)
+          return { accepted: true, reported: true, seconds: sec.seconds, deduped: false }
+        }
+        if (r.reason === 'no_app_token') return refuse('no_app_token', sec.seconds)
+        const fails = (failCount.get(acctKey) || 0) + 1
+        failCount.set(acctKey, fails)
+        if (fails >= FAIL_THRESHOLD) {
+          cooldownUntil.set(acctKey, Date.now() + FAIL_COOLDOWN_MS)
+          failCount.set(acctKey, 0)
+        }
+        console.log(`[平台账号] 酷狗标准版播放上报｜${acct.label}（${acct.id}）｜mxid ${mxid}｜${sec.seconds}s：失败（status=${r.status ?? '-'} error_code=${r.errorCode ?? '-'}）`)
         return refuse('upstream_failed', sec.seconds)
       }
       if (source === 'kglite') {
