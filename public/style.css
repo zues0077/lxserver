@@ -8357,6 +8357,8 @@ form.config-page.cfg-rows .config-group-grid > .config-card.config-card--danger 
     user-select: none;
     flex-wrap: wrap;
 }
+.conn-services-head > div:nth-child(2) { flex: 1 1 auto; }
+.conn-services-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .conn-services-head:hover {
     background: rgba(59, 130, 246, 0.05);
 }
@@ -8386,7 +8388,8 @@ form.config-page.cfg-rows .config-group-grid > .config-card.config-card--danger 
     display: flex;
     align-items: center;
     gap: 10px;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+    flex-shrink: 0;
 }
 .conn-nas-chip {
     font-size: 0.78rem;
@@ -8487,4 +8490,59 @@ form.config-page.cfg-rows .config-group-grid > .config-card.config-card--danger 
 @media (max-width: 680px) {
     #view-accounts .music-acc-actions--main { flex-wrap: wrap; }
     .music-acc-fold-summary { max-width: 165px; }
+}
+
+/* 连接与书库服务：左右两栏统一使用与 NAS 列表一致的紧凑字号/间距/按钮规格 */
+#conn-services-panel .conn-subcard {
+    padding: 12px 14px;
+    font-size: 0.8rem;
+}
+#conn-services-panel .conn-subcard-title {
+    font-size: 0.88rem;
+    font-weight: 700;
+}
+#conn-services-panel .conn-subcard-head .btn-secondary,
+#conn-services-panel .conn-subcard-head .btn-primary {
+    font-size: 0.74rem !important;
+    padding: 4px 10px !important;
+    border-radius: 8px;
+    white-space: nowrap;
+}
+#conn-services-panel .conn-subcard .config-hint-text {
+    font-size: 0.76rem !important;
+    line-height: 1.5 !important;
+    color: var(--text-secondary);
+}
+#conn-services-panel .conn-subcard .gw-fields {
+    gap: 0.55rem 0.7rem;
+}
+#conn-services-panel .conn-subcard .gw-field {
+    gap: 0.26rem;
+}
+#conn-services-panel .conn-subcard .gw-field > span {
+    font-size: 0.73rem;
+    font-weight: 500;
+}
+#conn-services-panel .conn-subcard .config-input {
+    font-size: 0.8rem !important;
+    padding: 0.38rem 0.65rem !important;
+    border-radius: 8px !important;
+    height: auto;
+    min-height: 0;
+}
+#conn-services-panel .conn-subcard .gw-actions {
+    margin-top: 0.75rem;
+    gap: 0.5rem;
+}
+#conn-services-panel .conn-subcard .gw-actions .btn-secondary,
+#conn-services-panel .conn-subcard .gw-actions .btn-primary {
+    font-size: 0.74rem !important;
+    padding: 4px 10px !important;
+    border-radius: 8px;
+}
+#conn-services-panel .conn-subcard-head { flex-wrap: nowrap; }
+#conn-services-panel #ting-nas-hint {
+    font-size: 0.75rem !important;
+    margin-top: 8px !important;
+    line-height: 1.5 !important;
 }

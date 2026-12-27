@@ -30,7 +30,7 @@
             posthog.init('phc_vvaqX7sm3RqmiqRbMCjETTc67XKjgqeMgmYHvsZr30f', { api_host: 'https://us.i.posthog.com' })
         }
     </script>
-    <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="style.css?v=acc20261227">
     <link rel="icon" href="icon.svg" type="image/svg+xml">
     <link rel="manifest" href="manifest.json">
     <script>
@@ -816,7 +816,7 @@
                                 </div>
                                 <div style="min-width: 0;">
                                     <div class="conn-services-title">连接与书库服务</div>
-                                    <div class="conn-services-sub">zues-ting 有声书网关 · Ting Reader NAS 书库（密码加密存储，不随配置备份上云）</div>
+                                    <div class="conn-services-sub">zues-ting 网关 · Ting Reader NAS（密码加密存储）</div>
                                 </div>
                                 <div class="conn-services-right">
                                     <span id="ting-gateway-status" class="gw-status">检查中…</span>
@@ -845,7 +845,7 @@
                                             </label>
                                             <label class="gw-field">
                                                 <span>密码</span>
-                                                <input type="password" id="ting-gw-password" class="config-input" placeholder="留空=沿用旧密码">
+                                                <input type="password" id="ting-gw-password" class="config-input" placeholder="留空=不修改">
                                             </label>
                                         </div>
                                         <p class="config-hint-text" id="ting-gw-hint" style="margin-top:8px;">
@@ -862,9 +862,9 @@
                                     <div class="conn-subcard" id="tingreader-nas-card">
                                         <div class="conn-subcard-head">
                                             <span class="conn-subcard-title">有声书书库 · Ting Reader NAS</span>
-                                            <div style="display:flex; gap:6px;">
-                                                <button type="button" class="btn-secondary" style="padding:4px 10px;font-size:.78rem;" onclick="app.refreshTingNas()">刷新</button>
-                                                <button type="button" class="btn-primary" style="padding:4px 10px;font-size:.78rem;" onclick="app.openTingNasAddForm()">＋ 添加 NAS</button>
+                                            <div style="display:flex; gap:6px; flex-wrap:nowrap; flex-shrink:0;">
+                                                <button type="button" class="btn-secondary" onclick="app.refreshTingNas()">刷新</button>
+                                                <button type="button" class="btn-primary" onclick="app.openTingNasAddForm()">＋ 添加 NAS</button>
                                             </div>
                                         </div>
                                         <div id="ting-nas-list" class="ting-nas-list">
@@ -3447,7 +3447,7 @@
         </div>
     </div>
 
-    <script src="app.js"></script>
+    <script src="app.js?v=acc20261227"></script>
 </body>
 
 </html>
