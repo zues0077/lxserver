@@ -15485,43 +15485,8 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         return
       }
 
-      // QQ 听歌上报 App 凭证扫码（独立会话，绝不写网页取链 Cookie）：start / poll / close
-      if (pathname === '/api/music/accounts/qq-app-qr/start' && req.method === 'POST') {
-        const auth = req.headers['x-frontend-auth']
-        if (auth !== global.lx.config['admin.password']) {
-          res.writeHead(401, { 'Content-Type': 'application/json' })
-          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
-          return
-        }
-        musicAccount.startQqAppQrLogin().then(payload => {
-          res.writeHead(payload.ok ? 200 : 400, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
-          res.end(JSON.stringify({ success: payload.ok, data: payload, error: payload.error }))
-        }).catch(e => {
-          res.writeHead(500, { 'Content-Type': 'application/json' })
-          res.end(JSON.stringify({ success: false, error: e?.message || String(e) }))
-        })
-        return
-      }
-
-      if (pathname === '/api/music/accounts/qq-app-qr/poll' && req.method === 'GET') {
-        const auth = req.headers['x-frontend-auth']
-        if (auth !== global.lx.config['admin.password']) {
-          res.writeHead(401, { 'Content-Type': 'application/json' })
-          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
-          return
-        }
-        const session = new URL(req.url || '', 'http://localhost').searchParams.get('session') || ''
-        musicAccount.pollQqAppQrLogin(session).then(payload => {
-          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
-          res.end(JSON.stringify({ success: true, data: payload }))
-        }).catch(e => {
-          res.writeHead(200, { 'Content-Type': 'application/json' })
-          res.end(JSON.stringify({ success: true, data: { ok: false, status: 'failed', message: e?.message || String(e) } }))
-        })
-        return
-      }
-
-      if (pathname === '/api/music/accounts/qq-app-qr/close' && req.method === 'POST') {
+      // QQ 统一凭证手动刷新（取链网页票 + App 上报票同刷，主要用于诊断验证）
+      if (pathname === '/api/music/accounts/qq-credential/refresh' && req.method === 'POST') {
         const auth = req.headers['x-frontend-auth']
         if (auth !== global.lx.config['admin.password']) {
           res.writeHead(401, { 'Content-Type': 'application/json' })
@@ -15529,14 +15494,15 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           return
         }
         void readBody(req).then(body => {
-          try {
-            const { session } = JSON.parse(body || '{}')
+          let itemId: string | undefined
+          try { itemId = JSON.parse(body || '{}')?.itemId || undefined } catch {}
+          musicAccount.runQqCredentialRefresh({ force: true, itemId }).then(r => {
             res.writeHead(200, { 'Content-Type': 'application/json' })
-            res.end(JSON.stringify(musicAccount.closeQqAppQrLogin(String(session || ''))))
-          } catch {
+            res.end(JSON.stringify({ success: true, ...r }))
+          }).catch(e => {
             res.writeHead(200, { 'Content-Type': 'application/json' })
-            res.end(JSON.stringify({ success: true }))
-          }
+            res.end(JSON.stringify({ success: false, error: e?.message || String(e) }))
+          })
         })
         return
       }

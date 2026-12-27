@@ -26,6 +26,7 @@ import {
 import { normalizeCookieInput } from '../cookieParse'
 import * as store from '../store'
 import { extractAccountIdentity } from '../identity'
+import { bindQqOAuthToAppSession } from '../qqListeningReport'
 import type { QrDriver, QrStatus } from './types'
 
 /** driverId → 实现。platforms.ts 里用同一套 id 声明「这个平台支持哪些扫码方式」 */
@@ -84,6 +85,8 @@ interface PersistResult {
   /** updated 时是命中条目的显示名 */
   label?: string
   total?: number
+  /** 本次落库命中或新建的账号条目 id */
+  itemId?: string
 }
 
 /**
@@ -107,16 +110,16 @@ export function persistLoginCookie(platform: string, cookie: string, append: boo
       uid: ident.uid,
       cookieHash: ident.cookieHash,
     })
-    return { ok: r.success, error: r.error, action: 'updated', label: matched.label, total: r.total }
+    return { ok: r.success, error: r.error, action: 'updated', label: matched.label, total: r.total, itemId: matched.id }
   }
 
   if (ident.uid || append) {
     const r = store.addCookie(platform, cookie, { ...ident })
-    return { ok: r.success, error: r.error, action: 'created', total: r.total }
+    return { ok: r.success, error: r.error, action: 'created', total: r.total, itemId: r.itemId }
   }
 
   const r = store.setCookie(platform, cookie, ident)
-  return { ok: r.success, error: r.error, action: 'replaced' }
+  return { ok: r.success, error: r.error, action: 'replaced', itemId: r.success ? store.listAccounts().find(a => a.id === platform)?.accounts.find(a => a.primary)?.id : undefined }
 }
 
 /** 登录成功后的提示文案：直接说清「更新了哪个号 / 新增了冷备」 */
@@ -239,7 +242,20 @@ export async function poll(sessionId: string): Promise<QrPollPayload> {
       : saved.action === 'created' ? `新增账号（共 ${saved.total ?? 1} 个）`
         : '更新主账号'
     console.log(`[平台账号] ${name} 扫码登录成功，Cookie 已加密保存，${desc}（${cookie.length} 字符）`)
-    return { ok: true, status: 'success', message: loginSuccessMessage(saved), saved: true, action: saved.action }
+    let message = loginSuccessMessage(saved)
+    // QQ 扫码一次同时绑定「取链网页票 + App 上报票」：从 qr state 的 jar 里取 p_skey 等 OAuth Cookie，
+    // 存到该账号 appSession.oauthCookie，后续服务端自换双票、每 24h 自动续期，无需用户再扫一次。
+    if (s.platform === 'tx' && s.driverId === 'tx') {
+      try {
+        const bound = await bindQqOAuthToAppSession({ qrState: s.state, webCookie: cookie, itemId: saved.itemId, forceRefreshNow: false })
+        message += bound.ok
+          ? '；App 上报票也已同步绑定，将自动续期'
+          : '（取链票已保存；App 上报票已存 OAuth 凭证，稍后自动换票或重试）'
+      } catch (err: any) {
+        console.log(`[QQ上报] 扫码后同步绑定 App 上报票异常（不影响取链 Cookie）：${err?.message || err}`)
+      }
+    }
+    return { ok: true, status: 'success', message, saved: true, action: saved.action }
   } catch (e: any) {
     // 网络抖动不要直接判死，让前端继续轮询。
     // 错误细节只写日志，不往界面抛 —— 用户看到「socket hang up」只会更困惑。

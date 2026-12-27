@@ -1039,6 +1039,7 @@ let keepaliveTimer: ReturnType<typeof setTimeout> | null = null
 const keepaliveLastAt = new Map<string, number>()
 
 export function startAccountKeepalive(): void {
+  startQqCredentialKeepalive()
   if (keepaliveTimer) return
   const entries = KEEPALIVE_PLAN.filter(p => !!RESOLVERS[p.id]?.keepalive)
   if (!entries.length) return
@@ -2279,4 +2280,5 @@ export { startNeteaseListening, rescheduleNeteaseListening, runNeteaseListening,
 // ---- 播放层听歌时长上报（一期 wy）：用户正常播放时由前端回调上报 ----
 export { reportPlayback, getPlaybackReportConfig, getPlaybackReportSummary, mergePlaybackReportSources, PLAYBACK_REPORT_SOURCES } from './playbackReport'
 // ---- QQ 音乐 App 长期凭证导入 / 查询 / 清除（与取链 Cookie 解耦） ----
-export { importQqAppSession, clearQqAppSession, getQqAppSessionStatus, startQqAppQrLogin, pollQqAppQrLogin, closeQqAppQrLogin } from './qqListeningReport'
+export { importQqAppSession, clearQqAppSession, getQqAppSessionStatus, runQqCredentialRefresh } from './qqListeningReport'
+import { startQqCredentialKeepalive } from './qqListeningReport'

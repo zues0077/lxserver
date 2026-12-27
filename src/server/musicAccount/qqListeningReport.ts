@@ -31,7 +31,6 @@ import * as crypto from 'node:crypto'
 import { musicuPost, QQ_APP_UA, QQ_WEB_UA } from './qqMusicu'
 import { request } from './http'
 import { readSetCookies } from './qrLogin/util'
-import { createQQ, checkQQ, TTL_SEC as QQ_QR_TTL_SEC, POLL_INTERVAL_MS as QQ_QR_POLL_INTERVAL_MS } from './qrLogin/qq'
 import * as store from './store'
 import type { QqAppSessionPayload } from './store'
 
@@ -113,16 +112,13 @@ function gtk33(text: string): number {
 }
 
 /**
- * 扫码免平板主通道：用持久化的 OAuth Cookie（含长期 p_skey）向 graph.qq.com 静默 mint 一次性 code，
- * 再调 QQConnectLogin.LoginServer.QQLogin（comm.ct:19）直接换出 159 位 App musickey。
- * 实测（2026-12-27）：p_skey 可反复 mint code 无需用户确认；ct:19 连续换出的多把 159 位票互不顶号、同时有效。
+ * 用持久化 OAuth Cookie（含 p_skey）向 graph.qq.com 静默 mint 一次性 code。
+ * 返回 code 与合并了 Set-Cookie 轮换后的最新 oauthCookie。
  */
-async function exchangeViaOAuthCookie(itemId: string, sess: QqAppSessionPayload): Promise<CachedKey | null> {
-  const oauthCookie = String(sess.oauthCookie || '')
+async function mintOAuthCode(oauthCookie: string): Promise<{ code: string; cookie: string }> {
   const ckMap = parseCookieMap(oauthCookie)
   const pSkey = ckMap.p_skey || ''
-  const pUin = ckMap.p_uin || ckMap.uin || ckMap.pt2gguin || ''
-  if (!pSkey) return null
+  if (!pSkey) return { code: '', cookie: oauthCookie }
 
   const form = new URLSearchParams({
     response_type: 'code',
@@ -154,9 +150,17 @@ async function exchangeViaOAuthCookie(itemId: string, sess: QqAppSessionPayload)
   })
   const loc = String(ar.headers?.location || '')
   const code = (loc.match(/[?&#]code=([^&]+)/) || [])[1] || ''
-  const mergedCookie = mergeCookieString(oauthCookie, ar.headers?.['set-cookie'])
+  return { code, cookie: mergeCookieString(oauthCookie, ar.headers?.['set-cookie']) }
+}
+
+/**
+ * 扫码免平板主通道：p_skey mint code → QQLogin（comm.ct:19）换 159 位 App musickey。
+ * 实测 p_skey 可反复 mint code 无需用户确认；ct:19 换出的票可多把并存、互不顶号。
+ */
+async function exchangeViaOAuthCookie(itemId: string, sess: QqAppSessionPayload): Promise<CachedKey | null> {
+  const { code, cookie: mergedCookie } = await mintOAuthCode(String(sess.oauthCookie || ''))
   if (!code) {
-    console.log(`[QQ上报] p_skey 换 OAuth code 失败（账号 ${itemId}，HTTP ${ar.statusCode}，可能 p_skey 已过期需重扫）`)
+    console.log(`[QQ上报] p_skey 换 OAuth code 失败（账号 ${itemId}，可能 p_skey 已过期需重扫）`)
     return null
   }
 
@@ -174,7 +178,6 @@ async function exchangeViaOAuthCookie(itemId: string, sess: QqAppSessionPayload)
     return null
   }
 
-  // p_skey 若被轮换则一并写回，保证下次静默换 code 仍可用；取链 Cookie 完全不动
   const next: QqAppSessionPayload = {
     ...sess,
     oauthCookie: mergedCookie,
@@ -185,9 +188,14 @@ async function exchangeViaOAuthCookie(itemId: string, sess: QqAppSessionPayload)
   if (next.oauthCookie !== sess.oauthCookie || next.access_token !== sess.access_token || next.refresh_token !== sess.refresh_token) {
     store.saveQqAppSession(next, itemId)
   }
-  // keyExpiresIn 通常 259200 秒（3 天），这里统一按 24 小时缓存滚动换（远小于票寿命，且换新不顶旧票）
   return { musickey: mk, musicuin, expiresAt: Date.now() + QR_KEY_CACHE_TTL_MS }
 }
+
+// 注意：绝不能用 p_skey 调 QQLogin(ct:24, platform:yqq) 去「续网页取链票」！
+// 2026-12-27 实测：ct:24 与扫码建立的网页 OAuth 会话互斥，调用后会把原扫码会话顶下线，
+// 导致同一份 oauthCookie 里的 p_skey 立即失效（mint code 报 error=100070，网页票也失效）。
+// 扫码原生下发的网页 qm_keyst 本身寿命很长（实测 6 天+ 仍在线，且取链时 http.ts 会自动写回 Set-Cookie 轮换），
+// 因此：网页票 = 扫码原生 Cookie；p_skey 只用于 QQLogin(ct:19) 换 159 位 App 上报票，两者互不干扰。
 
 /** 用长期 token 调 LoginServer.Login 换 App musickey（loginType:2 必传，漏传回 104400） */
 async function exchangeViaAppToken(itemId: string, sess: QqAppSessionPayload): Promise<CachedKey | null> {
@@ -470,116 +478,113 @@ export function getQqAppSessionStatus(): {
   }
 }
 
-// ---------------- QQ 扫码换 App 上报票（与取链扫码会话隔离，绝不写入取链 Cookie） ----------------
+// ---------------- 统一 QQ 扫码绑定 + p_skey 定时保活（取链网页票与 App 上报票同源） ----------------
 
-interface AppQrSession {
-  id: string
-  state: any
-  createdAt: number
-  expiresAt: number
-  busy: boolean
-  done: boolean
-}
-const appQrSessions = new Map<string, AppQrSession>()
-const APP_QR_KEEP_MS = 15 * 60 * 1000
+/** 取链网页票与 App 上报票的统一刷新间隔（默认 24 小时，远小于票寿命且避免高频打扰上游） */
+const QQ_CRED_REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1000
+const QQ_CRED_REFRESH_CHECK_MS = 30 * 60 * 1000
+let qqCredRefreshTimer: ReturnType<typeof setTimeout> | null = null
+const qqCredRefreshLastRun = new Map<string, number>()
 
-function sweepAppQrSessions(): void {
-  const now = Date.now()
-  for (const [id, s] of appQrSessions) {
-    if (now - s.createdAt > APP_QR_KEEP_MS) appQrSessions.delete(id)
+/**
+ * 普通「QQ 扫码」成功落库后调用：把本次扫码拿到的完整 OAuth Cookie（p_skey）同时绑定为
+ * 该账号的 App 上报凭证（appSession.oauthCookie），并预换取 159 位 App musickey 写入缓存。
+ * 幂等：同号重扫只更新对应条目的 appSession，不动刚落库的网页 Cookie。
+ */
+export async function bindQqOAuthToAppSession(input: {
+  qrState: any
+  webCookie: string
+  itemId?: string
+  forceRefreshNow?: boolean
+}): Promise<{ ok: boolean; musickeyLength?: number }> {
+  const jarMap: Record<string, string> = typeof input.qrState?.jar?.toMap === 'function' ? input.qrState.jar.toMap() : {}
+  const mergedMap: Record<string, string> = { ...jarMap, ...parseCookieMap(input.webCookie || '') }
+  const oauthCookie = Object.entries(mergedMap).filter(([, v]) => String(v || '').trim() !== '').map(([k, v]) => `${k}=${v}`).join('; ')
+  const ckMap = parseCookieMap(oauthCookie)
+  const musicid = String(ckMap.musicid || ckMap.pt2gguin || ckMap.uin || '').replace(/^o/, '')
+  const openid = String(ckMap.psrf_qqopenid || ckMap.openid || input.qrState?.openid || '')
+  if (!musicid || !ckMap.p_skey) {
+    console.log('[QQ上报] 扫码完成但未找到 p_skey / musicid，仅保留取链 Cookie')
+    return { ok: false }
   }
-}
+  const prevSess = store.getQqAppSession(input.itemId)?.session
 
-export async function startQqAppQrLogin(): Promise<{
-  ok: boolean
-  sessionId?: string
-  image?: string
-  hint?: string
-  pollIntervalMs?: number
-  error?: string
-}> {
-  try {
-    sweepAppQrSessions()
-    const created = await createQQ()
-    const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`
-    appQrSessions.set(id, {
-      id,
-      state: created.state,
-      createdAt: Date.now(),
-      expiresAt: Date.now() + QQ_QR_TTL_SEC * 1000,
-      busy: false,
-      done: false,
-    })
-    return {
-      ok: true,
-      sessionId: id,
-      image: created.image,
-      hint: `${created.hint}，确认「允许登录」后自动换取 App 上报票（不会改动网页取链 Cookie）`,
-      pollIntervalMs: QQ_QR_POLL_INTERVAL_MS,
-    }
-  } catch (e: any) {
-    return { ok: false, error: e?.message || String(e) }
+  const sess: QqAppSessionPayload = {
+    // QQConnectLogin 部分版本不回 openid 字段：允许沿用旧值或先以 musicid 占位（绑定流程后续换票不依赖它）
+    openid: openid || prevSess?.openid || `qq_${musicid}`,
+    access_token: String(ckMap.psrf_qqaccess_token || ckMap.access_token || prevSess?.access_token || 'qr_bound'),
+    refresh_token: String(ckMap.psrf_qqrefresh_token || ckMap.refresh_token || prevSess?.refresh_token || 'qr_bound'),
+    musicid,
+    oauthCookie,
+    // 节流起点设在扫码绑定时刻，避免几分钟后保活定时器又重复换一把 App 票
+    lastRefreshAt: Date.now(),
   }
-}
+  const saved = store.saveQqAppSession(sess, input.itemId)
+  if (!saved.success || !saved.itemId) {
+    console.log(`[QQ上报] 绑定扫码 OAuth 凭证到 appSession 失败：${saved.error || ''}`)
+    return { ok: false }
+  }
 
-export async function pollQqAppQrLogin(sessionId: string): Promise<{ ok: boolean; status: string; message: string }> {
-  const s = appQrSessions.get(sessionId)
-  if (!s) return { ok: false, status: 'expired', message: '扫码会话不存在或已关闭，请重新生成二维码' }
-  if (s.done) return { ok: true, status: 'success', message: 'QQ App 上报凭证已就绪' }
-  if (Date.now() > s.expiresAt) return { ok: false, status: 'expired', message: '二维码已过期，请刷新' }
-  if (s.busy) return { ok: true, status: 'waiting', message: '正在处理…' }
-
-  s.busy = true
-  try {
-    const res = await checkQQ(s.state)
-    if (res.status !== 'success') return { ok: res.status === 'scanned' || res.status === 'waiting', status: res.status, message: res.message || '' }
-
-    s.done = true
-    const jarMap: Record<string, string> = typeof s.state.jar?.toMap === 'function' ? s.state.jar.toMap() : {}
-    // 合并 jar 中的 graph/ptlogin Cookie（p_skey / p_uin 等）与 QQLogin 返回的网页 Cookie
-    const mergedMap: Record<string, string> = { ...jarMap, ...parseCookieMap(res.cookie || '') }
-    const fullCookie = Object.entries(mergedMap).map(([k, v]) => `${k}=${v}`).join('; ')
-
-    const ckMap = parseCookieMap(fullCookie)
-    const musicid = String(ckMap.musicid || ckMap.pt2gguin || ckMap.uin || '').replace(/^o/, '')
-    const openid = String(ckMap.psrf_qqopenid || ckMap.openid || '')
-    if (!musicid || !openid || !ckMap.p_skey) {
-      return { ok: false, status: 'failed', message: '扫码成功但未拿到完整 OAuth 凭证（缺 p_skey / musicid）' }
-    }
-
-    const tempSess: QqAppSessionPayload = {
-      openid,
-      access_token: String(ckMap.psrf_qqaccess_token || ''),
-      refresh_token: String(ckMap.psrf_qqrefresh_token || ''),
-      musicid,
-      oauthCookie: fullCookie,
-    }
-    const k = await exchangeViaOAuthCookie('qr-import-check', tempSess)
-    if (!k || k.musickey.length < 120) {
-      return { ok: false, status: 'failed', message: '扫码成功但换 App 上报票（159 位 musickey）失败，请重试' }
-    }
-
-    // 优先匹配同 musicid 的已有账号，认领不到则挂到主账号；只写 appSessionEnc
-    const list = store.listQqAppSessions()
-    const sameAcc = store.getQqAppSession()
-    const targetItemId = list.find(x => x.uid === musicid)?.itemId || sameAcc?.itemId || undefined
-    const saved = store.saveQqAppSession(tempSess, targetItemId)
-    if (!saved.success || !saved.itemId) return { ok: false, status: 'failed', message: saved.error || '写入 App 凭证失败' }
-
+  const k = await exchangeViaOAuthCookie(saved.itemId, sess)
+  if (k && k.musickey.length >= 120) {
     keyCache.set(saved.itemId, k)
     loginFailCount.delete(saved.itemId)
     loginCircuitUntil.delete(saved.itemId)
-    console.log(`[QQ上报] QQ 扫码换 App 凭证成功：绑定账号 ${saved.itemId}（musicid=${musicid}，keyLen=${k.musickey.length}），取链 Cookie 未改动`)
-    return { ok: true, status: 'success', message: `扫码成功，已自动换取 App 上报票（musicid ${musicid}）` }
-  } catch (e: any) {
-    s.done = false
-    return { ok: false, status: 'failed', message: e?.message || String(e) }
-  } finally {
-    s.busy = false
+    console.log(`[QQ上报] 统一扫码已同时备好 App 上报票（账号 ${saved.itemId}，musicid=${musicid}，keyLen=${k.musickey.length}）`)
+    return { ok: true, musickeyLength: k.musickey.length }
   }
+  console.log(`[QQ上报] OAuth 凭证已保存，本次预换 App musickey 暂未成功，将在上报时自动重试（账号 ${saved.itemId}）`)
+  return { ok: false }
 }
 
-export function closeQqAppQrLogin(sessionId: string): { success: boolean } {
-  appQrSessions.delete(String(sessionId || ''))
-  return { success: true }
+/** 手动或定时触发：用 p_skey 刷新 App 上报 159 位 musickey 并预热缓存（force=true 忽略 24h 节流，绝不动网页 Cookie） */
+export async function runQqCredentialRefresh(opts: { force?: boolean; itemId?: string } = {}): Promise<{
+  checked: number
+  refreshed: number
+  failed: number
+}> {
+  const list = store.listQqAppSessions().filter(x => !!x.session.oauthCookie && !x.session.disabled)
+  let refreshed = 0
+  let failed = 0
+  let checked = 0
+  for (const item of list) {
+    if (opts.itemId && item.itemId !== opts.itemId) continue
+    const lastAt = Math.max(Number(item.session.lastRefreshAt || 0), qqCredRefreshLastRun.get(item.itemId) || 0)
+    if (!opts.force && lastAt && Date.now() - lastAt < QQ_CRED_REFRESH_INTERVAL_MS) continue
+
+    checked += 1
+    try {
+      const appKey = await exchangeViaOAuthCookie(item.itemId, item.session)
+      if (appKey && appKey.musickey.length >= 120) {
+        keyCache.set(item.itemId, appKey)
+        loginFailCount.set(item.itemId, 0)
+        loginCircuitUntil.delete(item.itemId)
+        qqCredRefreshLastRun.set(item.itemId, Date.now())
+        const latestSess = store.getQqAppSession(item.itemId)?.session
+        if (latestSess) store.saveQqAppSession({ ...latestSess, lastRefreshAt: Date.now() }, item.itemId)
+        refreshed += 1
+        console.log(`[QQ上报] 账号 ${item.itemId}（musicid=${item.session.musicid}）App 上报票已由 p_skey 自动续期成功（网页取链 Cookie 未改动）`)
+      } else {
+        failed += 1
+        console.log(`[QQ上报] 账号 ${item.itemId} 自动续期 App 上报票失败（p_skey 可能已过期，请重新点 QQ 扫码）`)
+      }
+    } catch (e: any) {
+      failed += 1
+      console.log(`[QQ上报] 自动续期异常（账号 ${item.itemId}）：${e?.message || e}`)
+    }
+  }
+  return { checked, refreshed, failed }
+}
+
+/** 服务启动时调用：每 30 分钟检查一次哪些账号距上次刷新满 24 小时，启动 3 分钟后先跑一次 */
+export function startQqCredentialKeepalive(): void {
+  if (qqCredRefreshTimer) return
+  const tick = () => {
+    qqCredRefreshTimer = setTimeout(tick, QQ_CRED_REFRESH_CHECK_MS)
+    if (typeof qqCredRefreshTimer.unref === 'function') qqCredRefreshTimer.unref()
+    void runQqCredentialRefresh().catch(e => console.log(`[QQ上报] 定时保活心跳出错（忽略）：${e?.message || e}`))
+  }
+  qqCredRefreshTimer = setTimeout(tick, 3 * 60_000)
+  if (typeof qqCredRefreshTimer.unref === 'function') qqCredRefreshTimer.unref()
+  console.log(`[QQ上报] 已排程 QQ App 上报票自动续期：有 oauthCookie 的账号每 24 小时由 p_skey 换 App 上报票（每 30 分钟检查一次到期，不改动网页取链 Cookie）`)
 }

@@ -6043,20 +6043,20 @@ class App {
                    </div>`
                 : '';
 
-            // QQ 音乐卡片：听歌上报开关 + 独立 App 长期凭证（openid/access_token/refresh_token/musicid）导入框。
-            // App 凭证只写入 store 的 appSessionEnc，绝不覆盖上面负责 UrlGetVkey 取链的网页 qm_keyst Cookie。
+            // QQ 音乐卡片：听歌上报开关。QQ 扫码登录统一走卡片「QQ 扫码」入口，一次同时更新取链网页票与 App 上报票。
+            // App 凭证只存 store 的 appSessionEnc（内含 p_skey），每 24h 服务端自动重换网页取链票与 159 位 App musickey。
             const prTxOn = !!(prCfg.sources && prCfg.sources.tx === true);
             const txSess = (this._qqAppSession && Array.isArray(this._qqAppSession.accounts) && this._qqAppSession.accounts[0]) || null;
             const txSessStatus = txSess
                 ? (txSess.disabled
                     ? `已停用：${this.escapeHtml(txSess.disabledReason || '微信登录账号不支持上报（405）')}`
                     : (txSess.source === 'qr'
-                        ? `已扫码绑定（musicid ${this.escapeHtml(txSess.musicid)}，自动换票${txSess.cachedKey ? '，当前 App key 有效' : ''}）`
+                        ? `已扫码绑定（musicid ${this.escapeHtml(txSess.musicid)}，App 票自动续期${txSess.cachedKey ? '，当前 App key 有效' : ''}）`
                         : `已导入凭证（musicid ${this.escapeHtml(txSess.musicid)}，App key ${txSess.cachedKey ? '缓存有效' : '上报时自换'}）`))
-                : '尚未绑定 App 上报凭证（点下方「QQ 扫码登录」一次即可，不影响上方取链 Cookie）';
+                : '尚未扫码绑定（点卡片「QQ 扫码」一次即可同时完成取链登录与上报绑定，无需平板）';
             const txPlaybackSection = isTx
                 ? `<div class="music-acc-section">
-                       <div class="music-acc-section-title"><span>听歌上报 · QQ 音乐（App 凭证独立）</span></div>
+                       <div class="music-acc-section-title"><span>听歌上报 · QQ 音乐</span></div>
                        <div class="music-acc-auto-grid">
                            <label class="music-acc-auto-field music-acc-auto-field--switch"
                                title="需先扫码或导入 App 凭证。开启后用 QQ 账号取链播放满阈值时，成对发送听歌行为与最近播放记录">
@@ -6065,11 +6065,7 @@ class App {
                            </label>
                        </div>
                        <div class="music-acc-auto-tip">当前状态：<span id="qq-app-session-status">${txSessStatus}</span></div>
-                       <div class="music-acc-auto-actions" style="margin-top:.4rem;gap:.4rem;">
-                           <button type="button" class="btn-primary" onclick="app.startQqAppQrLogin()">QQ 扫码登录（自动换票）</button>
-                           ${txSess ? `<button type="button" class="btn-secondary" onclick="app.clearQqAppSession('${this.escapeHtml(txSess.itemId)}')">删除 App 凭证</button>` : ''}
-                       </div>
-                       <div class="music-acc-auto-tip">用手机 QQ 扫一扫授权一次，服务端保存长期登录态并自动换取/续期 159 位 App musickey（不需要平板、不会顶掉平板登录）。取链继续使用上方网页 Cookie，两者完全解耦。<b>边界提示：ListeningMusicReport 属勋章点亮域，具体涨听歌报告时长、勋章进度还是绿钻任务请以 App 页面数字为准。</b></div>
+                       <div class="music-acc-auto-tip">用手机 QQ 点卡片上方「QQ 扫码」扫一扫授权一次：同时更新取链网页 Cookie 并绑定 App 上报票；服务端每 24 小时由 p_skey 自动续期 App 上报票（不需要平板、不会顶掉平板登录）。若 App 上报票续期提示 p_skey 过期，重扫一次即可。<b>边界提示：ListeningMusicReport 属勋章点亮域，具体涨听歌报告时长、勋章进度还是绿钻任务请以 App 页面数字为准。</b></div>
                        <details style="margin-top:.3rem;">
                            <summary class="music-acc-auto-tip" style="cursor:pointer;">高级：手工导入 App token（备用）</summary>
                            <div class="music-acc-auto-actions" style="flex-wrap:wrap;gap:.4rem;margin-top:.35rem;">
@@ -7327,54 +7323,6 @@ class App {
         }
     }
 
-    /** QQ 扫码登录自动换 App 上报票（复用扫码弹窗，走独立 qq-app-qr 会话，绝不覆盖取链 Cookie） */
-    async startQqAppQrLogin() {
-        const st = this._qrState();
-        this._clearQRPoll();
-        if (st.session) this._closeQRSession(st.session);
-        st.isQqAppQr = true;
-        st.platform = 'tx';
-        st.driver = '';
-        st.session = '';
-        st.fails = 0;
-        st.settled = false;
-
-        const modal = this._qrEl('music-acc-qr-modal');
-        const img = this._qrEl('music-acc-qr-image');
-        const loading = this._qrEl('music-acc-qr-loading');
-        const mask = this._qrEl('music-acc-qr-mask');
-        const hintEl = this._qrEl('music-acc-qr-hint');
-        if (modal) modal.style.display = 'flex';
-        if (img) { img.style.display = 'none'; img.removeAttribute('src'); }
-        if (mask) mask.style.display = 'none';
-        if (hintEl) hintEl.textContent = '';
-        if (loading) { loading.style.display = 'block'; loading.textContent = '正在获取二维码…'; }
-        this._setQRStatus('正在获取二维码…', '');
-
-        try {
-            const res = await this.request('/api/music/accounts/qq-app-qr/start', {
-                method: 'POST',
-                body: JSON.stringify({}),
-            });
-            const data = (res && res.data) || {};
-            st.session = data.sessionId || '';
-            st.intervalMs = data.pollIntervalMs || 2500;
-            if (!st.session) throw new Error((res && (res.error || (res.data && res.data.error))) || '后端未返回扫码会话');
-
-            if (img && data.image) { img.src = data.image; img.style.display = 'block'; }
-            if (loading) loading.style.display = 'none';
-            if (hintEl) hintEl.textContent = data.hint || '用手机 QQ 扫一扫并确认';
-            this._setQRStatus('等待扫码', '');
-
-            st.timer = window.setInterval(() => this.pollMusicAccountQR(), st.intervalMs);
-            this.pollMusicAccountQR();
-        } catch (e) {
-            st.isQqAppQr = false;
-            if (loading) { loading.style.display = 'block'; loading.textContent = '二维码获取失败'; }
-            this._setQRStatus(e.message || '二维码获取失败', 'is-err');
-        }
-    }
-
     /** 导入 QQ 音乐 App 长期凭证（先实测 Login 换 musickey，成功才入库，绝不动取链 Cookie） */
     async importQqAppSession() {
         const val = (id) => { const el = document.getElementById(id); return el ? String(el.value || '').trim() : ''; };
@@ -7406,11 +7354,6 @@ class App {
         }
     }
 
-    async clearQqAppSession(itemId) {
-        if (typeof window.confirm === 'function' && !window.confirm('只删除 QQ App 上报凭证（保留网页取链 Cookie）？')) return;
-        await this.request('/api/music/accounts/qq-app-session' + (itemId ? '?itemId=' + encodeURIComponent(itemId) : ''), { method: 'DELETE' });
-        this.refreshMusicAccounts();
-    }
 
     // 载入生效配置并回填全局总闸 + 平台卡片开关（面板里改完 / 别处改过，重渲染后不会停在旧值）
     async loadNeteaseListening() {
@@ -8580,8 +8523,7 @@ class App {
     _closeQRSession(session) {
         if (!session) return;
         // 失败无所谓：后端会话本来就会在 15 分钟内自动回收
-        const path = this._qrState().isQqAppQr ? '/api/music/accounts/qq-app-qr/close' : '/api/music/accounts/qr/close';
-        this.request(path, {
+        this.request('/api/music/accounts/qr/close', {
             method: 'POST',
             body: JSON.stringify({ session })
         }).catch(() => { });
@@ -8597,7 +8539,6 @@ class App {
         // 否则扫码一律按「更新主账号」处理 —— 否则重登一次就会多出一个不参与取链的冷备号。
         const card = document.querySelector(`.music-acc-item[data-platform="${platform}"]`);
         st.append = mode === 'append' || card?.dataset.append === '1';
-        st.isQqAppQr = false;
         st.session = '';
         st.fails = 0;
         st.settled = false;
@@ -8653,10 +8594,7 @@ class App {
         const st = this._qrState();
         if (!st.session || st.settled) return;
         try {
-            const pollUrl = st.isQqAppQr
-                ? `/api/music/accounts/qq-app-qr/poll?session=${encodeURIComponent(st.session)}`
-                : `/api/music/accounts/qr/poll?session=${encodeURIComponent(st.session)}`;
-            const res = await this.request(pollUrl);
+            const res = await this.request(`/api/music/accounts/qr/poll?session=${encodeURIComponent(st.session)}`);
             const data = (res && res.data) || {};
             st.fails = 0;
             const status = data.status;
@@ -8691,8 +8629,6 @@ class App {
         st.settled = true;
         this._clearQRPoll();
         const platform = st.platform;
-        const isQqAppQr = !!st.isQqAppQr;
-        st.isQqAppQr = false;
         st.session = '';
 
         const mask = this._qrEl('music-acc-qr-mask');
@@ -8713,7 +8649,7 @@ class App {
         }, 1200);
 
         this.refreshMusicAccounts();
-        if (!isQqAppQr) this._autoVerifyAfterQR(platform);
+        this._autoVerifyAfterQR(platform);
     }
 
     _onQRLoginFail(title, message) {

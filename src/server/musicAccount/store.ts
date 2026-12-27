@@ -922,8 +922,10 @@ export interface QqAppSessionPayload {
   access_token: string
   refresh_token: string
   musicid: string
-  /** QQ 扫码登录得到的完整 OAuth Cookie（含长期有效的 p_skey），用于服务端自 mint code 换 159 位 App musickey */
+  /** QQ 扫码登录得到的完整 OAuth Cookie（含长期有效的 p_skey），用于服务端自 mint code 换票与保活 */
   oauthCookie?: string
+  /** 最近一次用 p_skey 成功刷新取链网页票 + App 上报票的时刻（持久化节流，防容器重启频繁重换） */
+  lastRefreshAt?: number
   disabled?: boolean
   disabledReason?: string
   updatedAt?: number
@@ -940,6 +942,7 @@ function readAppSessionPayload(enc: string | undefined): QqAppSessionPayload | n
       refresh_token: String(parsed.refresh_token),
       musicid: String(parsed.musicid),
       ...(parsed.oauthCookie ? { oauthCookie: String(parsed.oauthCookie) } : {}),
+      ...(Number(parsed.lastRefreshAt || 0) > 0 ? { lastRefreshAt: Number(parsed.lastRefreshAt) } : {}),
       disabled: parsed.disabled === true,
       disabledReason: parsed.disabledReason ? String(parsed.disabledReason) : undefined,
       updatedAt: Number(parsed.updatedAt || 0) || undefined,
