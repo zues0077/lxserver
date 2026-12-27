@@ -159,14 +159,15 @@ test('默认配置：enabled 默认开、sources wy 开 / kglite 关、阈值 30
 
 test('分平台开关写入：只认已接通的平台，未提到的平台保持原值', () => {
   const m = require('../src/server/musicAccount/playbackReport')
-  assert.deepEqual(m.PLAYBACK_REPORT_SOURCES, ['wy', 'kglite', 'mg', 'tx'], '已接通 wy / kglite / mg / tx')
+  assert.deepEqual(m.PLAYBACK_REPORT_SOURCES, ['wy', 'kglite', 'mg', 'tx', 'kg', 'kw'], '已接通 wy / kglite / mg / tx / kg / kw')
   // 关掉 wy
   assert.deepEqual(m.mergePlaybackReportSources({ wy: false }, { wy: true }), { wy: false })
   // 已经是关的，面板里再打开
   assert.deepEqual(m.mergePlaybackReportSources({ wy: true }, { wy: false }), { wy: true })
-  // tx 已接通（2026-12-27），默认关，面板可显式开启；非白名单平台（如 kw）写不进来
+  // tx 已接通（2026-12-27），默认关，面板可显式开启；非白名单平台（如 bili）写不进来
   assert.deepEqual(m.mergePlaybackReportSources({ tx: true }, { wy: true }), { wy: true, tx: true })
-  assert.deepEqual(m.mergePlaybackReportSources({ kw: true }, { wy: true }), { wy: true })
+  assert.deepEqual(m.mergePlaybackReportSources({ bili: true }, { wy: true }), { wy: true })
+  assert.deepEqual(m.mergePlaybackReportSources({ kw: true }, { wy: true }), { wy: true, kw: true })
   // kglite 可以单独打开，不影响 wy
   assert.deepEqual(m.mergePlaybackReportSources({ kglite: true }, { wy: true, kglite: false }), { wy: true, kglite: true })
   // 非布尔值不认（字符串 'false' 不能被当成开着）

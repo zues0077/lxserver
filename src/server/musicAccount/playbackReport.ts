@@ -16,6 +16,8 @@
  *     凭证用独立的 App 会话（appSession：QQ 扫码后靠 p_skey 自动 mint code 换 159 位 musickey，也兼容手工 token），
  *     与网页取链 Cookie 完全解耦，见 qqListeningReport.ts。
  *     默认关（需先在面板扫码或导入 App 凭证再开启）；微信登录号平台硬拒（405 wx login）会自动关闭该号上报。
+ *   - kw：酷我音乐，明文 GET integralapi.kuwo.cn 的 duration/report（每日听歌领金币听歌时长），
+ *     按 60s 分片，见 resolvers/kuwoReport.ts。默认关。
  *
  * 判定口径（用户 2026-12-23 定稿）：
  *   - 只有「账号取链」成功的播放才报：/api/music/url 返回 sourceId === 'account:<source>'；
@@ -35,6 +37,7 @@ import { isUserAllowed } from './permission'
 import { reportNeteasePlay } from './neteaseListening'
 import { reportLitePlay, lookupAlbumAudioId } from './resolvers/kglite'
 import { reportKugouStdPlay } from './resolvers/kugouStd'
+import { reportKuwoListening } from './resolvers/kuwoReport'
 import { reportMiguListenFreely } from './miguListenFreelyReport'
 import { MIGU_LISTEN_MODEL_IDS } from '../discover/miguListenFreely'
 import { reportQqListening } from './qqListeningReport'
@@ -42,10 +45,10 @@ import { reportQqListening } from './qqListeningReport'
 // ---------------- 配置 ----------------
 
 /** 已接通播放上报的平台白名单：设置页只允许对它们开关 */
-export const PLAYBACK_REPORT_SOURCES = ['wy', 'kglite', 'mg', 'tx', 'kg']
+export const PLAYBACK_REPORT_SOURCES = ['wy', 'kglite', 'mg', 'tx', 'kg', 'kw']
 
-/** 各平台默认开关：wy 默认开（用户 2026-12-23 拍板），kglite / mg / tx / kg 默认关（要手点才开；tx/kg 还需先导入对应 App 凭证） */
-const DEFAULT_SOURCES: Record<string, boolean> = { wy: true, kglite: false, mg: false, tx: false, kg: false }
+/** 各平台默认开关：wy 默认开（用户 2026-12-23 拍板），kglite / mg / tx / kg / kw 默认关（要手点才开；tx/kg 还需先导入对应 App 凭证） */
+const DEFAULT_SOURCES: Record<string, boolean> = { wy: true, kglite: false, mg: false, tx: false, kg: false, kw: false }
 
 /** 规整「分平台开关」写入：只认白名单内的平台、只认布尔值，合并进现有配置（没提到的平台保持原值） */
 export function mergePlaybackReportSources(patch: any, prev: any): Record<string, boolean> {
@@ -123,6 +126,7 @@ const LEDGER_FILES: Record<string, string> = {
   mg: 'migu-playback-report-ledger.json',
   tx: 'qq-playback-report-ledger.json',
   kg: 'kugou-playback-report-ledger.json',
+  kw: 'kuwo-playback-report-ledger.json',
 }
 const KEEP_DAYS = 14
 
@@ -295,6 +299,7 @@ export async function reportPlayback(input: PlaybackReportInput): Promise<Playba
   if (source === 'wy' && !/^\d+$/.test(songId)) return refuse('bad_song_id')
   // 酷狗概念版：songId 是 32 位 hash（前端 kglite_<hash> / kg_<hash>），真正的上报 id 是 mxid
   // 酷狗标准版 kg：songId 可能是数字 mxid 或 32 位 hash，上报 id 统一是 mxid
+  // 酷我 kw：songId 是数字 rid（时长上报按账号累计，rid 仅用于去重/日志）
   let mxid = Math.floor(Number(input.albumAudioId) || 0)
   const liteHash = source === 'kglite' ? normalizeKgliteHash(rawSongId) : ''
   const stdHash = source === 'kg' ? normalizeKgliteHash(rawSongId) : ''
@@ -305,6 +310,9 @@ export async function reportPlayback(input: PlaybackReportInput): Promise<Playba
   if (source === 'kg') {
     if (!mxid && /^\d+$/.test(songId)) mxid = Number(songId)
     if (!mxid && !stdHash) return refuse('bad_song_id')
+  }
+  if (source === 'kw') {
+    if (!/^\d+$/.test(songId)) return refuse('bad_song_id')
   }
   // 咪咕畅听：按场景 modelId 上报点亮，去重键用 sceneId，不依赖歌曲 id
   let sceneId = ''
@@ -403,6 +411,25 @@ export async function reportPlayback(input: PlaybackReportInput): Promise<Playba
           failCount.set(acctKey, 0)
         }
         console.log(`[平台账号] 畅听上报｜${acct.label}（${acct.id}）｜场景 ${sceneId}｜${sec.seconds}s：失败（status=${r.status} code=${r.code || '-'}）`)
+        return refuse('upstream_failed', sec.seconds)
+      }
+      if (source === 'kw') {
+        const r = await reportKuwoListening(acct.cookie, sec.seconds)
+        if (r.ok) {
+          lastSongAt.set(sameKey, Date.now())
+          failCount.set(acctKey, 0)
+          recordReported(source, acct.id, acct.label, dedupeKey)
+          console.log(`[平台账号] 酷我听歌上报｜${acct.label}（${acct.id}）｜歌 ${dedupeKey}｜${sec.seconds}s：成功（${r.chunks || 1} 片）`)
+          return { accepted: true, reported: true, seconds: sec.seconds, deduped: false }
+        }
+        if (r.reason === 'no_app_session') return refuse('no_app_session', sec.seconds)
+        const fails = (failCount.get(acctKey) || 0) + 1
+        failCount.set(acctKey, fails)
+        if (fails >= FAIL_THRESHOLD) {
+          cooldownUntil.set(acctKey, Date.now() + FAIL_COOLDOWN_MS)
+          failCount.set(acctKey, 0)
+        }
+        console.log(`[平台账号] 酷我听歌上报｜${acct.label}（${acct.id}）｜歌 ${dedupeKey}｜${sec.seconds}s：失败（reason=${r.reason}）`)
         return refuse('upstream_failed', sec.seconds)
       }
       if (source === 'kg') {

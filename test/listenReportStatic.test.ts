@@ -54,7 +54,7 @@ test('服务端：路由、配置键、默认开', () => {
 
 test('listen_report.js：kglite 通道（mxid 透传 + 32 位 hex 校验）', () => {
   const js = read('public/music/js/listen_report.js')
-  assert.match(js, /snap\.source !== 'wy' && snap\.source !== 'kglite' && snap\.source !== 'mg' && snap\.source !== 'tx'/, '白名单必须含 kglite、mg 与 tx')
+  assert.match(js, /snap\.source !== 'wy' && snap\.source !== 'kglite' && snap\.source !== 'mg' && snap\.source !== 'tx' && snap\.source !== 'kg' && snap\.source !== 'kw'/, '白名单必须含 kglite、mg、tx、kg 与 kw')
   assert.match(js, /albumAudioId/, '上报 body 必须带 albumAudioId（服务端 upload_songs 的 mxid）')
   assert.match(js, /\[0-9a-f\]\{32\}/, 'kglite 的 songId 必须是 32 位 hex（hash）')
 })
@@ -75,6 +75,16 @@ test('账号面板：听歌上报有分平台开关（网易云 + 酷狗概念�
   assert.match(js, /srcPatch\.mg = !!mgEl\.checked/, 'mg 开关必须进保存 patch')
   assert.match(js, /kglite: '酷狗概念版'/, '摘要文案要认得 kglite')
   assert.match(js, /mg: '咪咕'/, '摘要文案要认得 mg')
+  assert.match(js, /kg: '酷狗标准版'/, '摘要文案要认得 kg')
+  assert.match(js, /kw: '酷我'/, '摘要文案要认得 kw')
+  assert.match(js, /srcPatch\.kg = !!kgEl\.checked/, 'kg 开关必须进保存 patch')
+  assert.match(js, /srcPatch\.kw = !!kwEl\.checked/, 'kw 开关必须进保存 patch')
+})
+
+test('listen_report.js：酷我 kw 时长上报通道（数字 rid + 账号取链）', () => {
+  const js = read('public/music/js/listen_report.js')
+  assert.match(js, /source === 'kw'/, '必须处理 kw 的 songId 提取')
+  assert.match(js, /snap\.source === 'kw' && !\/\^\\d\+\$\/\.test/, 'kw 的 songId 必须是数字 rid')
 })
 
 test('meta 透传：kglite 搜索/归一化都要带上 albumAudioId', () => {

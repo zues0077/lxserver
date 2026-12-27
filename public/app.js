@@ -5731,6 +5731,7 @@ class App {
             const isMg = a.id === 'mg';
             const isTx = a.id === 'tx';
             const isKg = a.id === 'kg';
+            const isKw = a.id === 'kw';
             const items = Array.isArray(a.accounts) ? a.accounts : [];
 
             // 两层折叠状态（默认全收起）：切折叠只改 DOM 显示，不整卡重渲染，避免冲掉正在填的表单。
@@ -6083,6 +6084,22 @@ class App {
                    </div>`
                 : '';
 
+            // 酷我卡片内的分平台开关：默认关，走 integralapi.kuwo.cn 每日听歌领金币时长上报
+            const prKwOn = !!(prCfg.sources && prCfg.sources.kw === true);
+            const kuwoPlaybackSection = isKw
+                ? `<div class="music-acc-section">
+                       <div class="music-acc-section-title"><span>听歌上报 · 酷我</span></div>
+                       <div class="music-acc-auto-grid">
+                           <label class="music-acc-auto-field music-acc-auto-field--switch"
+                               title="开启后用酷我账号取链播放满阈值时，上报真实已播秒数到酷我「每日听歌领金币」">
+                               <input type="checkbox" id="wy-playback-source-kw" ${prKwOn ? 'checked' : ''}
+                                   onchange="app.saveNeteasePlaybackReport()"> 同步酷我听歌时长
+                           </label>
+                       </div>
+                       <div class="music-acc-auto-tip">用本平台酷我账号取链播放满 30 秒的歌会按 60 秒分片同步到酷我「每日听歌领金币」任务；不会领会员。</div>
+                   </div>`
+                : '';
+
             const meta = a.configured
                 ? `${ageText || '已保存 Cookie'}${isMg ? ' · 每小时自动保温' : (isTx ? ' · 定期轻量保活' : '')}`
                 : '尚未配置 Cookie';
@@ -6151,6 +6168,7 @@ class App {
                 miguPlaybackSection,
                 txPlaybackSection,
                 kugouPlaybackSection,
+                kuwoPlaybackSection,
             ].filter(Boolean).join('');
             const settingsDrawer = settingsInner || a.configured ? `
                 <div class="${foldBarCls(settingsKey)}" id="acc-fold-bar-${settingsKey}" onclick="app.toggleAccFold('${settingsKey}', this)">
@@ -7452,7 +7470,7 @@ class App {
         const c = cfg || {};
         if (c.enabled === false) return '已关闭（总闸关）';
         const sources = (c.sources && typeof c.sources === 'object') ? c.sources : { wy: true };
-        const names = { wy: '网易云', kglite: '酷狗概念版', mg: '咪咕', tx: 'QQ音乐', kg: '酷狗标准版' };
+        const names = { wy: '网易云', kglite: '酷狗概念版', mg: '咪咕', tx: 'QQ音乐', kg: '酷狗标准版', kw: '酷我' };
         const on = Object.keys(names).filter(k => sources[k] === true);
         if (!on.length) return '已关闭（无平台开启）';
         return `已开启 · ${on.map(k => names[k] || k).join(' / ')}`;
@@ -7497,6 +7515,7 @@ class App {
         const mgEl = document.getElementById('wy-playback-source-mg');
         const txEl = document.getElementById('wy-playback-source-tx');
         const kgEl = document.getElementById('wy-playback-source-kg');
+        const kwEl = document.getElementById('wy-playback-source-kw');
         const patch = {};
         if (onEl) patch.playbackReportEnabled = !!onEl.checked;
         const srcPatch = {};
@@ -7505,6 +7524,7 @@ class App {
         if (mgEl) srcPatch.mg = !!mgEl.checked;
         if (txEl) srcPatch.tx = !!txEl.checked;
         if (kgEl) srcPatch.kg = !!kgEl.checked;
+        if (kwEl) srcPatch.kw = !!kwEl.checked;
         if (Object.keys(srcPatch).length) patch.playbackReportSources = srcPatch;
         try {
             const res = await this.request('/api/music/accounts/config', {
@@ -7553,12 +7573,14 @@ class App {
                 const prMgEl = document.getElementById('wy-playback-source-mg');
                 const prTxEl = document.getElementById('wy-playback-source-tx');
                 const prKgEl = document.getElementById('wy-playback-source-kg');
+                const prKwEl = document.getElementById('wy-playback-source-kw');
                 if (prOnEl) prOnEl.checked = pr.enabled !== false;
                 if (prWyEl) prWyEl.checked = !(pr.sources && pr.sources.wy === false);
                 if (prLiteEl) prLiteEl.checked = !!(pr.sources && pr.sources.kglite === true);
                 if (prMgEl) prMgEl.checked = !!(pr.sources && pr.sources.mg === true);
                 if (prTxEl) prTxEl.checked = !!(pr.sources && pr.sources.tx === true);
                 if (prKgEl) prKgEl.checked = !!(pr.sources && pr.sources.kg === true);
+                if (prKwEl) prKwEl.checked = !!(pr.sources && pr.sources.kw === true);
                 const txKaEl = document.getElementById('tx-keepalive-hours');
                 if (txKaEl && typeof pr.txKeepaliveHours === 'number') txKaEl.value = pr.txKeepaliveHours;
                 const prSum = document.getElementById('wy-playback-summary');

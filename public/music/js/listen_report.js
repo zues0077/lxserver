@@ -101,6 +101,13 @@
             // QQ 音乐：优先取 14 位 songmid（最稳），没有则退到数字 songId；服务端会查详情补齐 songId/auxillaryID
             var txMid = String((song && (song.songmid || (song.meta && song.meta.songmid))) || '').replace(/^tx_/, '').trim();
             songId = txMid || String(rawId || '').replace(/^tx_/, '').trim();
+        } else if (source === 'kg') {
+            // 酷狗标准版：数字 mxid 或 32 位 hash，服务端统一解析成 mxid
+            var kgRaw = String((song && (song.songmid || song.songId || (song.meta && (song.meta.songmid || song.meta.songId)))) || '').replace(/^kg_/, '').trim();
+            songId = /^\d+$/.test(kgRaw) ? kgRaw : (/^[0-9a-f]{32}$/.test(kgRaw.toLowerCase()) ? kgRaw.toLowerCase() : '');
+        } else if (source === 'kw') {
+            // 酷我：时长上报按账号累计，rid 仅用于去重/日志
+            songId = String((song && (song.songmid || song.songId || (song.meta && (song.meta.songmid || song.meta.songId)))) || '').replace(/^kw_/, '').trim();
         } else {
             songId = '';
         }
@@ -143,7 +150,7 @@
     function isEligible(snap) {
         if (!cfg.enabled) return false;
         if (sessionDisabled) return false;
-        if (!snap || (snap.source !== 'wy' && snap.source !== 'kglite' && snap.source !== 'mg' && snap.source !== 'tx')) return false;
+        if (!snap || (snap.source !== 'wy' && snap.source !== 'kglite' && snap.source !== 'mg' && snap.source !== 'tx' && snap.source !== 'kg' && snap.source !== 'kw')) return false;
         // 分平台开关：总闸开着也可能单独关掉某一家（面板里可手动开关）
         if (snap.source === 'mg' ? (!cfg.sources || cfg.sources.mg !== true) : (cfg.sources && cfg.sources[snap.source] === false)) return false;
         if (!snap.sourceId || snap.sourceId !== 'account:' + snap.source) return false;
@@ -153,6 +160,8 @@
         } else if (!snap.songId) return false;
         // kglite：没有 mxid 也允许发（服务端按 hash 现查）；但 hash 不合法就没法查
         if (snap.source === 'kglite' && !/^[0-9a-f]{32}$/.test(String(snap.songId || ''))) return false;
+        // kw：rid 必须是数字
+        if (snap.source === 'kw' && !/^\d+$/.test(String(snap.songId || ''))) return false;
         // 试听片段 / 本地回链（缓存）不算一次完整收听
         if (snap.sourceType && snap.sourceType !== 'normal') return false;
         if (isXiaoAiRouting()) return false;
