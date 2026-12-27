@@ -11,6 +11,7 @@
 
 import * as netease from './netease'
 import * as kugou from './kugou'
+import * as kugouStd from './kugouStd'
 import * as bilibili from './bilibili'
 import { qqDriver, wxDriver } from './qq'
 import * as kgliteSolver from '../resolvers/kglite'
@@ -32,7 +33,7 @@ import type { QrDriver, QrStatus } from './types'
 /** driverId → 实现。platforms.ts 里用同一套 id 声明「这个平台支持哪些扫码方式」 */
 const DRIVERS: Record<string, QrDriver> = {
   wy: { ttlSec: netease.TTL_SEC, pollIntervalMs: netease.POLL_INTERVAL_MS, create: netease.create, check: netease.check },
-  kg: { ttlSec: kugou.TTL_SEC, pollIntervalMs: kugou.POLL_INTERVAL_MS, create: kugou.create, check: kugou.check },
+  kg: { ttlSec: kugouStd.TTL_SEC, pollIntervalMs: kugouStd.POLL_INTERVAL_MS, create: kugouStd.create, check: kugouStd.check },
   // 概念版与标准版共用同一套扫码协议（二维码里本来就嵌的是 lite appid 3116），
   // 拿到的 Cookie 同时含 token/KugooID/mid，正好满足概念版取链需要的四个字段
   kglite: { ttlSec: kugou.TTL_SEC, pollIntervalMs: kugou.POLL_INTERVAL_MS, create: kugou.create, check: kugou.check },
