@@ -1,0 +1,460 @@
+/**
+ * 酷我音乐（kw）—— 「免费畅听时长」编排层
+ *
+ * 设计定稿（2026-12-28，用户拍板三条）：
+ *   1) **核心闸门只有一道：先读 info 看账号还有没有免费时长；有 → 停，没有 → 领一次再停。**
+ *      两条路径都只走这道闸，所以它们天然不会重复领；定时路径在账号本来有时长时
+ *      也会停在第一道读上。
+ *   2) 领取次数**不设硬上限**（dailyMax=0 不限），手填 N 才到数拒；间隔只留
+ *      minGapSeconds=60 防手滑连点 / 循环 bug，不拍「10 分钟」这类无依据的值。
+ *   3) 两条路径都保留：ondemand（默认，取链发现非会员时触发）/ schedule（默认关，集中垫时长）；
+ *      lane 默认 freemium（30 分钟 × 99 次，余量最大），cyp / music 须显式指定。
+ *
+ * 账本落盘（kuwo-free-mode-ledger.json）：容器重启后仍知道今天领过几次、上次什么时候领的。
+ */
+import fs from 'node:fs'
+import path from 'node:path'
+import * as store from './store'
+import { getMusicAccountDataDir } from './store'
+import {
+  probeLane,
+  claimLane,
+  parseUid,
+  type KuwoFreeLane,
+  type KuwoFreeReason,
+} from './resolvers/kuwoFreeMode'
+
+// ---------------- 配置 ----------------
+
+export interface KuwoFreeModeConfig {
+  enabled: boolean
+  lane: KuwoFreeLane
+  mode: 'ondemand' | 'schedule' | 'both'
+  /** 每日领取次数上限；0 = 不限 */
+  dailyMax: number
+  /** 两次领取之间的硬下限（秒）；只防连点，不做业务节流 */
+  minGapSeconds: number
+  /** 0 = 有就停（默认）；填 24 则定时路径补到覆盖 24 小时 */
+  targetHours: number
+  /** 定时路径每天几点起跑（0-23） */
+  startHour: number
+}
+
+function config(): any {
+  return global.lx?.config || {}
+}
+
+function num(key: string, def: number, min: number, max: number): number {
+  const v = Number(config()[key])
+  if (!Number.isFinite(v)) return def
+  return Math.min(max, Math.max(min, Math.floor(v)))
+}
+
+function readLane(): KuwoFreeLane {
+  const raw = String(config()['musicAccount.kw.freeMode.lane'] || '').toLowerCase()
+  if (raw === 'cyp' || raw === 'music') return raw
+  return 'freemium'
+}
+
+function readMode(): 'ondemand' | 'schedule' | 'both' {
+  const raw = String(config()['musicAccount.kw.freeMode.mode'] || '').toLowerCase()
+  if (raw === 'schedule' || raw === 'both') return raw
+  return 'ondemand'
+}
+
+export function getKuwoFreeModeConfig(): KuwoFreeModeConfig {
+  return {
+    enabled: config()['musicAccount.kw.freeMode.enabled'] === true,
+    lane: readLane(),
+    mode: readMode(),
+    // 0 = 不限（合法值，别用 || 兜底把 0 吃掉）
+    dailyMax: num('musicAccount.kw.freeMode.dailyMax', 0, 0, 99),
+    minGapSeconds: num('musicAccount.kw.freeMode.minGapSeconds', 60, 5, 3600),
+    targetHours: num('musicAccount.kw.freeMode.targetHours', 0, 0, 720),
+    startHour: num('musicAccount.kw.freeMode.startHour', 0, 0, 23),
+  }
+}
+
+// ---------------- 账本 ----------------
+
+const LEDGER_FILE = 'kuwo-free-mode-ledger.json'
+/** 保留天数：够看一周趋势，也不会把文件养大 */
+const KEEP_DAYS = 14
+
+export interface KuwoFreeLedgerEntry {
+  at: number
+  lane: KuwoFreeLane
+  source: 'manual' | 'ondemand' | 'schedule'
+  ok: boolean
+  /** 本次到账的分钟数 */
+  gainedMinutes: number
+  /** 领取后的免费时长到期时间（毫秒） */
+  endTime: number
+  dayRemain?: number
+  reason?: string
+}
+
+interface KuwoFreeLedgerDay {
+  date: string
+  entries: KuwoFreeLedgerEntry[]
+  updatedAt: number
+}
+
+interface KuwoFreeLedgerFile {
+  version: number
+  days: Record<string, KuwoFreeLedgerDay>
+}
+
+const EMPTY_LEDGER: KuwoFreeLedgerFile = { version: 1, days: {} }
+
+/** 本地时区的 YYYY-MM-DD（不能用 toISOString，那是 UTC，凌晨 0~8 点会差一天） */
+function dayKey(d: Date = new Date()): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+function ledgerPath(): string {
+  return path.join(getMusicAccountDataDir(), LEDGER_FILE)
+}
+
+function readLedger(): KuwoFreeLedgerFile {
+  const file = ledgerPath()
+  if (!fs.existsSync(file)) return { ...EMPTY_LEDGER, days: {} }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf-8'))
+    if (!parsed || typeof parsed !== 'object' || !parsed.days) return { ...EMPTY_LEDGER, days: {} }
+    return { version: 1, days: parsed.days as Record<string, KuwoFreeLedgerDay> }
+  } catch {
+    // 账本损坏就当没有：它只是限频依据，不能因为它让领取路径抛错
+    return { ...EMPTY_LEDGER, days: {} }
+  }
+}
+
+function writeLedger(data: KuwoFreeLedgerFile): void {
+  const file = ledgerPath()
+  try {
+    const tmp = `${file}.tmp`
+    fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 })
+    fs.renameSync(tmp, file)
+  } catch (e: any) {
+    console.log(`[平台账号] 酷我畅听账本写入失败（忽略）：${e?.message || e}`)
+  }
+}
+
+function pruneLedger(data: KuwoFreeLedgerFile): void {
+  const keys = Object.keys(data.days).sort()
+  if (keys.length <= KEEP_DAYS) return
+  for (const k of keys.slice(0, keys.length - KEEP_DAYS)) delete data.days[k]
+}
+
+function todayEntries(): KuwoFreeLedgerEntry[] {
+  return readLedger().days[dayKey()]?.entries || []
+}
+
+function appendEntry(entry: KuwoFreeLedgerEntry): void {
+  const data = readLedger()
+  const key = dayKey()
+  const day = data.days[key] || { date: key, entries: [], updatedAt: 0 }
+  day.entries = Array.isArray(day.entries) ? day.entries : []
+  day.entries.push(entry)
+  day.updatedAt = Date.now()
+  data.days[key] = day
+  pruneLedger(data)
+  writeLedger(data)
+}
+
+// ---------------- 闸门 ----------------
+
+/** 有免费时长就停的阈值：endTime 比现在晚这么多就视为「还有」 */
+const HAS_TIME_MARGIN_MS = 60_000
+
+export interface KuwoFreeClaimOutcome {
+  ok: boolean
+  /** 没领的原因：has_time=还有免费时长 / daily_max=今日到上限 / min_gap=间隔太短 / disabled / no_account / no_uid */
+  skipped?: 'has_time' | 'daily_max' | 'min_gap' | 'disabled' | 'no_account' | 'no_uid' | 'busy'
+  gainedMinutes?: number
+  endTime?: number
+  dayRemain?: number
+  reason?: KuwoFreeReason | string
+  error?: string
+}
+
+let claimInflight = false
+
+/**
+ * 领一次（两条路径的唯一入口）。
+ *
+ * 顺序：总开关 → 账号 → 日上限/最小间隔（账本）→ 读 info 看还有没有时长 → 写 switches → 落账。
+ * 「有免费时长就停」放在账本闸之后：先查便宜的本地账本，再打平台读接口。
+ */
+export async function claimKuwoFreeMode(opts: {
+  source: 'manual' | 'ondemand' | 'schedule'
+  itemId?: string
+  /** 手动指定 lane（面板/接口用）；省略时读配置 */
+  lane?: KuwoFreeLane
+}): Promise<KuwoFreeClaimOutcome> {
+  const cfg = getKuwoFreeModeConfig()
+  const lane = opts.lane || cfg.lane
+  console.log(`[平台账号] 酷我畅听｜入口 source=${opts.source} lane=${lane} enabled=${cfg.enabled} mode=${cfg.mode} dailyMax=${cfg.dailyMax} minGap=${cfg.minGapSeconds}s`)
+  if (!cfg.enabled && opts.source !== 'manual') {
+    console.log(`[平台账号] 酷我畅听｜跳过：总开关未开（source=${opts.source}）`)
+    return { ok: false, skipped: 'disabled' }
+  }
+  if (!store.hasAccount('kw')) return { ok: false, skipped: 'no_account' }
+  const cookie = opts.itemId ? store.getCookieOf('kw', opts.itemId) : store.getCookie('kw')
+  const uid = parseUid(cookie)
+  if (!uid) return { ok: false, skipped: 'no_uid', error: '酷我账号 Cookie 里没有可用 uid' }
+  if (claimInflight) return { ok: false, skipped: 'busy' }
+  claimInflight = true
+  try {
+    // ① 本地账本闸：今天领过几次 / 上次什么时候领的（重启不丢）
+    const today = todayEntries()
+    if (cfg.dailyMax > 0 && today.length >= cfg.dailyMax) {
+      console.log(`[平台账号] 酷我畅听｜跳过：今日已领 ${today.length} 次，达到上限 ${cfg.dailyMax}`)
+      return { ok: false, skipped: 'daily_max', error: `今日已领 ${today.length} 次，达到上限 ${cfg.dailyMax}` }
+    }
+    const lastAt = today.length ? today[today.length - 1].at : 0
+    if (lastAt && Date.now() - lastAt < cfg.minGapSeconds * 1000) {
+      console.log(`[平台账号] 酷我畅听｜跳过：距上次领取 ${Math.round((Date.now() - lastAt) / 1000)}s，不足 ${cfg.minGapSeconds}s`)
+      return { ok: false, skipped: 'min_gap', error: `距上次领取不足 ${cfg.minGapSeconds} 秒` }
+    }
+
+    // ② 平台侧读：还有没有免费时长（有就停）
+    const before = await probeLane(uid, lane)
+    console.log(`[平台账号] 酷我畅听｜读账 uid=${uid} lane=${lane} ok=${before.ok} endTime=${before.endTime ? new Date(before.endTime).toLocaleString('zh-CN', { hour12: false }) : 0} singleTime=${before.singleTime} dayRemain=${before.dayRemain ?? '-'} reason=${before.reason || '-'}`)
+    if (!before.ok) {
+      // 读不到就不动手：盲领可能把额度浪费在已经垫了很多天的情况下
+      const fail: KuwoFreeLedgerEntry = {
+        at: Date.now(), lane, source: opts.source, ok: false,
+        gainedMinutes: 0, endTime: 0, reason: before.reason || 'probe_failed',
+      }
+      appendEntry(fail)
+      console.log(`[平台账号] 酷我畅听｜读账失败，本轮跳过 reason=${before.reason || 'probe_failed'}`)
+      return { ok: false, reason: before.reason || 'probe_failed', error: '免费时长状态读取失败，本轮跳过' }
+    }
+    if (!shouldClaimByTime(before.endTime, Date.now())) {
+      const leftMin = Math.round((before.endTime - Date.now()) / 60000)
+      console.log(`[平台账号] 酷我畅听｜跳过：还有免费时长（约 ${leftMin} 分钟，到期 ${new Date(before.endTime).toLocaleString('zh-CN', { hour12: false })}）`)
+      return { ok: false, skipped: 'has_time', endTime: before.endTime }
+    }
+
+    // ③ 写 switches
+    const res = await claimLane(uid, lane)
+    console.log(`[平台账号] 酷我畅听｜领奖响应 lane=${lane} ok=${res.ok} code=${res.code ?? '-'} msg=${res.msg || '-'} gainedMinutes=${res.gainedMinutes} endTime=${res.endTime ? new Date(res.endTime).toLocaleString('zh-CN', { hour12: false }) : 0} dayRemain=${res.dayRemain ?? '-'} reason=${res.reason || '-'}`)
+    const entry: KuwoFreeLedgerEntry = {
+      at: Date.now(),
+      lane,
+      source: opts.source,
+      ok: res.ok,
+      gainedMinutes: res.gainedMinutes,
+      endTime: res.endTime,
+      dayRemain: res.dayRemain,
+      reason: res.reason,
+    }
+    appendEntry(entry)
+    if (!res.ok) {
+      return { ok: false, gainedMinutes: 0, dayRemain: res.dayRemain, reason: res.reason, error: res.msg || res.reason }
+    }
+    console.log(`[平台账号] 酷我畅听｜${lane} +${res.gainedMinutes} 分钟（来源 ${opts.source}，到期 ${new Date(res.endTime).toLocaleString('zh-CN', { hour12: false })}）`)
+    return {
+      ok: true,
+      gainedMinutes: res.gainedMinutes,
+      endTime: res.endTime,
+      dayRemain: res.dayRemain,
+    }
+  } finally {
+    claimInflight = false
+  }
+}
+
+/**
+ * 按需路径的挂钩点：lxserver 用平台账号取链失败、且当场复核确认
+ * 「登录正常但 isVip=false」时（index.ts 的 probeAccountAfterFailure）调用一次。
+ *
+ * 只对酷我生效；没开开关 / 模式不含 ondemand 时静默跳过，绝不抛错打断取链链路。
+ */
+export function maybeClaimKuwoFreeModeOnDemand(id: string): void {
+  if (id !== 'kw') return
+  const cfg = getKuwoFreeModeConfig()
+  console.log(`[平台账号] 酷我畅听｜按需入口 id=${id} enabled=${cfg.enabled} mode=${cfg.mode} lane=${cfg.lane}`)
+  if (!cfg.enabled) {
+    console.log(`[平台账号] 酷我畅听｜按需跳过：总开关未开`)
+    return
+  }
+  if (cfg.mode !== 'ondemand' && cfg.mode !== 'both') {
+    console.log(`[平台账号] 酷我畅听｜按需跳过：模式不含 ondemand（${cfg.mode}）`)
+    return
+  }
+  void claimKuwoFreeMode({ source: 'ondemand' }).catch((e: any) => {
+    console.log(`[平台账号] 酷我畅听按需领取出错（忽略）：${e?.message || e}`)
+  })
+}
+
+// ---------------- 定时路径（默认关） ----------------
+
+let scheduleTimer: ReturnType<typeof setTimeout> | null = null
+let nextRunAt = 0
+let roundRunning = false
+
+function sleep(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms))
+}
+
+function pickGapSeconds(min: number, max: number): number {
+  if (max <= min) return min
+  return min + Math.floor(Math.random() * (max - min + 1))
+}
+
+function nextStartAt(startHour: number, now = Date.now()): number {
+  const hour = Math.min(23, Math.max(0, Math.floor(startHour)))
+  const d = new Date(now)
+  d.setHours(hour, 0, 0, 0)
+  if (d.getTime() <= now) d.setDate(d.getDate() + 1)
+  return d.getTime()
+}
+
+export interface KuwoFreeRoundAccountResult {
+  itemId?: string
+  label?: string
+  outcome: KuwoFreeClaimOutcome
+}
+
+export interface KuwoFreeRoundReport {
+  startedAt: number
+  halted?: string
+  accounts: KuwoFreeRoundAccountResult[]
+}
+
+let lastRound: KuwoFreeRoundReport | null = null
+
+/**
+ * 定时路径跑一轮：逐个酷我账号过闸。
+ *
+ * targetHours=0（默认）：过闸一次——有免费时长就停，没有就领一次再停。
+ * targetHours>0：循环补到「剩余时长 ≥ targetHours」，每次之间 300~420 秒随机
+ *   （不一次刷满，避免 endTime 被预支到几个月后）。
+ */
+export async function runKuwoFreeModeRound(): Promise<KuwoFreeRoundReport> {
+  const startedAt = Date.now()
+  const cfg = getKuwoFreeModeConfig()
+  console.log(`[平台账号] 酷我畅听｜定时入口 enabled=${cfg.enabled} mode=${cfg.mode} lane=${cfg.lane} targetHours=${cfg.targetHours} startHour=${cfg.startHour}`)
+  if (!cfg.enabled) return { startedAt, halted: '总开关未开', accounts: [] }
+  if (cfg.mode !== 'schedule' && cfg.mode !== 'both') return { startedAt, halted: '模式不含定时路径', accounts: [] }
+  if (!store.hasAccount('kw')) return { startedAt, halted: '尚未配置酷我账号', accounts: [] }
+  if (roundRunning) return { startedAt, halted: '上一轮还在进行中', accounts: [] }
+  roundRunning = true
+  const accounts: KuwoFreeRoundAccountResult[] = []
+  try {
+    for (const item of store.listAccountItems('kw')) {
+      if (!item.configured) continue
+      const cookie = store.getCookieOf('kw', item.id)
+      const uid = parseUid(cookie)
+      if (!uid) {
+        accounts.push({ itemId: item.id, label: item.label, outcome: { ok: false, skipped: 'no_uid' } })
+        continue
+      }
+      let outcome: KuwoFreeClaimOutcome = { ok: false, skipped: 'has_time' }
+      const maxRounds = cfg.targetHours > 0 ? 60 : 1
+      for (let i = 0; i < maxRounds; i++) {
+        const probed = await probeLane(uid, cfg.lane)
+        if (cfg.targetHours > 0) {
+          const remain = probed.endTime ? probed.endTime - Date.now() : 0
+          if (remain >= cfg.targetHours * 3600_000) break
+        }
+        outcome = await claimKuwoFreeMode({ source: 'schedule', itemId: item.id })
+        if (!outcome.ok) break
+        if (cfg.targetHours <= 0) break
+        // 两次之间随机错峰 300~420 秒，防止把 endTime 一次推到 months 之后
+        await sleep(pickGapSeconds(300, 420) * 1000)
+      }
+      accounts.push({ itemId: item.id, label: item.label, outcome })
+    }
+    lastRound = { startedAt, accounts }
+    return lastRound
+  } finally {
+    roundRunning = false
+  }
+}
+
+export function scheduleNextKuwoFreeMode(): void {
+  if (scheduleTimer) {
+    clearTimeout(scheduleTimer)
+    scheduleTimer = null
+  }
+  nextRunAt = 0
+  const cfg = getKuwoFreeModeConfig()
+  if (!cfg.enabled) return
+  if (cfg.mode !== 'schedule' && cfg.mode !== 'both') return
+  const at = nextStartAt(cfg.startHour)
+  nextRunAt = at
+  const delay = Math.max(1000, at - Date.now())
+  const timer = setTimeout(() => {
+    scheduleTimer = null
+    void runKuwoFreeModeRound()
+      .catch((e: any) => {
+        console.log(`[平台账号] 酷我畅听定时轮出错（忽略）：${e?.message || e}`)
+      })
+      .finally(() => scheduleNextKuwoFreeMode())
+  }, delay)
+  if (typeof timer.unref === 'function') timer.unref()
+  scheduleTimer = timer
+  console.log(`[平台账号] 酷我畅听定时路径下一次：${new Date(at).toLocaleString('zh-CN', { hour12: false })}`)
+}
+
+export function rescheduleKuwoFreeMode(): void {
+  scheduleNextKuwoFreeMode()
+}
+
+// ---------------- 面板状态 ----------------
+
+export interface KuwoFreeModeState {
+  configured: boolean
+  config: KuwoFreeModeConfig
+  running: boolean
+  nextRunAt: number
+  lanes: Record<KuwoFreeLane, { ok: boolean; endTime: number; singleTime: number; dayLimit?: number; dayRemain?: number; dayUseTotal?: number; reason?: string }>
+  today: { date: string; count: number; entries: KuwoFreeLedgerEntry[] }
+  lastRound: KuwoFreeRoundReport | null
+}
+
+/** 读三本账现状 + 生效配置 + 今日账本（供接口/面板直接用，只读） */
+export async function getKuwoFreeModeState(): Promise<KuwoFreeModeState> {
+  const cfg = getKuwoFreeModeConfig()
+  const cookie = store.getCookie('kw')
+  const uid = parseUid(cookie)
+  const lanes = {} as KuwoFreeModeState['lanes']
+  for (const lane of ['freemium', 'cyp', 'music'] as KuwoFreeLane[]) {
+    if (!uid) {
+      lanes[lane] = { ok: false, endTime: 0, singleTime: 0, reason: 'no_uid' }
+      continue
+    }
+    const r = await probeLane(uid, lane)
+    lanes[lane] = r
+  }
+  const today = todayEntries()
+  return {
+    configured: Boolean(cookie),
+    config: cfg,
+    running: roundRunning,
+    nextRunAt,
+    lanes,
+    today: { date: dayKey(), count: today.length, entries: today.slice(-20) },
+    lastRound,
+  }
+}
+
+/** 给面板/状态接口用的账本摘要（只读，不发请求）：今日次数、最近明细、上一轮结果 */
+export function getKuwoFreeModeReport(): {
+  today: { date: string; count: number; entries: KuwoFreeLedgerEntry[] }
+  lastRound: KuwoFreeRoundReport | null
+} {
+  const today = todayEntries()
+  return {
+    today: { date: dayKey(), count: today.length, entries: today.slice(-20) },
+    lastRound,
+  }
+}
+
+/** 给单测用：绕过网络直接判断闸门条件（导出纯函数，便于断言边界） */
+export function shouldClaimByTime(endTime: number, now: number): boolean {
+  return !(endTime && endTime > now + HAS_TIME_MARGIN_MS)
+}

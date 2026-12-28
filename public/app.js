@@ -5395,9 +5395,13 @@ class App {
             if (data.neteaseBenefits) this._wyBenefits = data.neteaseBenefits;
             // 播放上报配置（总闸 + 分平台开关）随列表一起带下来，渲染时直接内联进 wy 卡片
             this._playbackReport = data.playbackReport || {};
+            // 酷我免费畅听：配置 + 今日账本（只读；详细三本账状态在 loadKuwoFreeMode）
+            this._kwFreeMode = data.kwFreeMode || {};
+            this._kwFreeModeReport = data.kwFreeModeReport || {};
             this.renderMusicAccounts(data.accounts || [], data.health || null);
             this.fillMusicAccountCheckSchedule(data.healthCheck || null);
             void this.renderMusicAccountPerms(data.allowedUsers || []);
+            void this.loadKuwoFreeMode();
             void this.loadQishuiSignerStatus();
             void this.loadQishuiProxyStatus();
         } catch (e) {
@@ -6100,6 +6104,65 @@ class App {
                    </div>`
                 : '';
 
+            // 酷我卡片内的免费畅听设置区：三本账 + 唯一闸门（先读 info，有免费时长就停）
+            const kwFree = this._kwFreeMode || {};
+            const kwFreeReport = this._kwFreeModeReport || {};
+            const kwFreeToday = kwFreeReport.today || {};
+            const kwFreeEnabled = kwFree.enabled === true;
+            const kwFreeSection = isKw
+                ? `<div class="music-acc-section">
+                       <div class="music-acc-section-title">
+                           <span>免费畅听 · 酷我</span>
+                           <span class="music-acc-section-sub" id="kw-free-summary" style="display:none;"></span>
+                       </div>
+                       <div class="music-acc-auto-grid">
+                           <label class="music-acc-auto-field music-acc-auto-field--switch"
+                               title="自动领取总开关。默认关；开启后按所选模式触发，且始终遵循「先读 info，还有免费时长就停」这道闸">
+                               <input type="checkbox" id="kw-free-enabled" ${kwFreeEnabled ? 'checked' : ''}
+                                   onchange="app.saveKuwoFreeMode()"> 自动领取免费畅听时长
+                           </label>
+                           <label class="music-acc-auto-field">领取账本
+                               <select id="kw-free-lane" onchange="app.saveKuwoFreeMode()">
+                                   <option value="freemium" ${kwFree.lane === 'freemium' ? 'selected' : ''}>freemium（30分×99次，推荐）</option>
+                                   <option value="cyp" ${kwFree.lane === 'cyp' ? 'selected' : ''}>cyp（30分×50次）</option>
+                                   <option value="music" ${kwFree.lane === 'music' ? 'selected' : ''}>music（App广告账，慎用）</option>
+                               </select>
+                           </label>
+                           <label class="music-acc-auto-field">触发模式
+                               <select id="kw-free-mode" onchange="app.saveKuwoFreeMode()">
+                                   <option value="ondemand" ${kwFree.mode === 'ondemand' ? 'selected' : ''}>按需（取链非会员时）</option>
+                                   <option value="schedule" ${kwFree.mode === 'schedule' ? 'selected' : ''}>定时（每天 startHour 一轮）</option>
+                                   <option value="both" ${kwFree.mode === 'both' ? 'selected' : ''}>两者都开</option>
+                               </select>
+                           </label>
+                           <label class="music-acc-auto-field">每日上限（0=不限）
+                               <input type="number" id="kw-free-daily-max" min="0" max="99" step="1" value="${typeof kwFree.dailyMax === 'number' ? kwFree.dailyMax : 0}"
+                                   onchange="app.saveKuwoFreeMode()">
+                           </label>
+                           <label class="music-acc-auto-field">最短间隔（秒）
+                               <input type="number" id="kw-free-min-gap" min="5" max="3600" step="5" value="${typeof kwFree.minGapSeconds === 'number' ? kwFree.minGapSeconds : 60}"
+                                   onchange="app.saveKuwoFreeMode()">
+                           </label>
+                           <label class="music-acc-auto-field">定时开始时间
+                               <select id="kw-free-start-hour" onchange="app.saveKuwoFreeMode()">
+                                   ${Array.from({ length: 24 }, (_, h) => `<option value="${h}" ${kwFree.startHour === h ? 'selected' : ''}>${String(h).padStart(2, '0')}:00</option>`).join('')}
+                               </select>
+                           </label>
+                           <label class="music-acc-auto-field" title="0=过闸一次就停；填 N 则定时路径循环补到剩余时长 ≥ N 小时">
+                               定时补到（小时，0=一次）
+                               <input type="number" id="kw-free-target-hours" min="0" max="720" step="1" value="${typeof kwFree.targetHours === 'number' ? kwFree.targetHours : 0}"
+                                   onchange="app.saveKuwoFreeMode()">
+                           </label>
+                       </div>
+                       <div class="music-acc-auto-actions">
+                           <button type="button" class="btn-primary" onclick="app.claimKuwoFreeModeNow(this)">立即领取一次</button>
+                           <button type="button" class="btn-secondary" onclick="app.loadKuwoFreeMode()">刷新三本账</button>
+                       </div>
+                       <div class="music-acc-auto-tip" id="kw-free-state">${kwFreeToday.count ? `今日已领 ${kwFreeToday.count} 次 · ` : ''}先读 info 看账号还有没有免费时长，有就停、没有才领一次；手动领取绕过总开关。</div>
+                       <div class="music-acc-last-round" id="kw-free-last-round" style="display:none;"></div>
+                   </div>`
+                : '';
+
             const meta = a.configured
                 ? `${ageText || '已保存 Cookie'}${isMg ? ' · 每小时自动保温' : (isTx ? ' · 定期轻量保活' : '')}`
                 : '尚未配置 Cookie';
@@ -6169,6 +6232,7 @@ class App {
                 txPlaybackSection,
                 kugouPlaybackSection,
                 kuwoPlaybackSection,
+                kwFreeSection,
             ].filter(Boolean).join('');
             const settingsDrawer = settingsInner || a.configured ? `
                 <div class="${foldBarCls(settingsKey)}" id="acc-fold-bar-${settingsKey}" onclick="app.toggleAccFold('${settingsKey}', this)">
@@ -6231,6 +6295,8 @@ class App {
 
         // 概念版会员状态要额外打一次接口才知道，渲染后补上（不阻塞列表出现）
         void this.loadKugouLiteVip();
+        // 酷我免费畅听：三本账状态回填
+        void this.loadKuwoFreeMode();
         // 网易云福利配置与自动听歌设置回填（无对应卡片时直接返回）
         void this.loadNeteaseBenefitsConfig();
         void this.loadNeteaseListening();
@@ -6268,6 +6334,10 @@ class App {
             return `保活 ${h}h · 上报${prOn ? '开' : '关'}`;
         }
         if (a.id === 'mg') return `1h 保温 · 畅听上报${prOn ? '开' : '关'}`;
+        if (a.id === 'kw') {
+            const f = this._kwFreeMode || {};
+            return `畅听${f.enabled === true ? '开' : '关'} · ${f.lane || 'freemium'} · 上报${prOn ? '开' : '关'}`;
+        }
         return `${onNames[a.id] ? '' : ''}长效票 · 被动轮换接住`;
     }
 
@@ -7108,6 +7178,92 @@ class App {
                         + (expanded ? `<div style="margin-top:6px;">${detailRows}</div>` : '');
                 }
             }
+        }
+    }
+
+    /** 酷我免费畅听：读三本账现状 + 配置 + 今日账本，回填到卡片 */
+    async loadKuwoFreeMode() {
+        if (!document.getElementById('kw-free-enabled')) return;
+        try {
+            const res = await this.request('/api/music/accounts/kw/free-mode');
+            const d = (res && res.data) || {};
+            this._kwFreeMode = d.config || {};
+            const cfg = this._kwFreeMode;
+            const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = String(v); };
+            const enEl = document.getElementById('kw-free-enabled');
+            if (enEl) enEl.checked = cfg.enabled === true;
+            setVal('kw-free-lane', cfg.lane || 'freemium');
+            setVal('kw-free-mode', cfg.mode || 'ondemand');
+            setVal('kw-free-daily-max', typeof cfg.dailyMax === 'number' ? cfg.dailyMax : 0);
+            setVal('kw-free-min-gap', typeof cfg.minGapSeconds === 'number' ? cfg.minGapSeconds : 60);
+            setVal('kw-free-start-hour', typeof cfg.startHour === 'number' ? cfg.startHour : 0);
+            setVal('kw-free-target-hours', typeof cfg.targetHours === 'number' ? cfg.targetHours : 0);
+            const lanes = d.lanes || {};
+            const fmtEnd = (ms) => ms ? new Date(ms).toLocaleString('zh-CN', {
+                hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'
+            }) : '无时长';
+            const laneText = ['freemium', 'cyp', 'music'].map(k => {
+                const v = lanes[k] || {};
+                const left = v.endTime ? `至 ${fmtEnd(v.endTime)}` : '空';
+                const quota = v.dayRemain !== undefined ? ` 余${v.dayRemain}/${v.dayLimit}` : '';
+                return `${k}: ${v.ok ? left : '读取失败'}${quota}`;
+            }).join(' ｜ ');
+            const today = d.today || {};
+            const stateEl = document.getElementById('kw-free-state');
+            if (stateEl) {
+                const next = d.nextRunAt ? ` · 下次 ${fmtEnd(d.nextRunAt)}` : '';
+                stateEl.textContent = `今日已领 ${today.count || 0} 次${next} ｜ ${laneText}`;
+            }
+            const sumEl = document.getElementById('kw-free-summary');
+            if (sumEl) sumEl.textContent = `${cfg.enabled === true ? '开' : '关'} · ${cfg.lane || 'freemium'} · ${cfg.mode || 'ondemand'}`;
+            this._syncShortFoldSummaries();
+        } catch (e) { /* 不影响其它卡片 */ }
+    }
+
+    /** 保存酷我免费畅听设置 */
+    async saveKuwoFreeMode() {
+        const numOf = (id, def) => {
+            const el = document.getElementById(id);
+            if (!el || String(el.value).trim() === '') return def;
+            const n = Number(el.value);
+            return Number.isFinite(n) ? n : def;
+        };
+        const body = {
+            kwFreeModeEnabled: !!(document.getElementById('kw-free-enabled') || {}).checked,
+            kwFreeModeLane: (document.getElementById('kw-free-lane') || {}).value,
+            kwFreeModeMode: (document.getElementById('kw-free-mode') || {}).value,
+            kwFreeModeDailyMax: numOf('kw-free-daily-max', 0),
+            kwFreeModeMinGapSeconds: numOf('kw-free-min-gap', 60),
+            kwFreeModeStartHour: numOf('kw-free-start-hour', 0),
+            kwFreeModeTargetHours: numOf('kw-free-target-hours', 0),
+        };
+        try {
+            await this.request('/api/music/accounts/config', { method: 'POST', body: JSON.stringify(body) });
+            await this.loadKuwoFreeMode();
+            showSuccess('已保存，酷我免费畅听按新设置执行');
+        } catch (e) {
+            showError(`保存失败：${e.message}`);
+        }
+    }
+
+    /** 手动领取一次（仍过「还有免费时长就停」这道闸） */
+    async claimKuwoFreeModeNow(btn) {
+        if (btn) btn.disabled = true;
+        try {
+            const laneEl = document.getElementById('kw-free-lane');
+            const payload = laneEl ? { lane: laneEl.value } : {};
+            const res = await this.request('/api/music/accounts/kw/free-mode/claim', {
+                method: 'POST', body: JSON.stringify(payload)
+            });
+            const d = (res && res.data) || {};
+            if (d.ok) showSuccess(`已领取 +${d.gainedMinutes} 分钟`);
+            else if (d.skipped === 'has_time') showSuccess('账号仍有免费时长，已跳过（未扣额度）');
+            else showError(d.error || d.reason || '领取未成功');
+            await this.loadKuwoFreeMode();
+        } catch (e) {
+            showError(`领取失败：${e.message}`);
+        } finally {
+            if (btn) btn.disabled = false;
         }
     }
 

@@ -107,6 +107,19 @@ const config: LX.Config = {
   'musicAccount.kglite.tokenRefreshMinDays': 6,
   'musicAccount.kglite.tokenRefreshMaxDays': 8,
 
+  // 酷我免费畅听时长（2026-12-28 协议实测）：三家各自记账的账本，只能选一本用。
+  //   freemium   30 分钟 × 99 次/天（默认，余量最大、唯一 99 连打无阻）
+  //   cyp        30 分钟 × 50 次/天（覆盖 24h 只剩 2 次余量，易断档）
+  //   music      60 分钟 × 20 次/天（覆盖不满一天；App 广告领奖账，无签写＝跳广告）
+  // 闸门只有一道：读 info 看还有没有免费时长，有就停、没有才领一次。两条路径共用它。
+  'musicAccount.kw.freeMode.enabled': false, // 总开关（默认关，需手动打开）
+  'musicAccount.kw.freeMode.lane': 'freemium', // 用哪本账：freemium / cyp / music
+  'musicAccount.kw.freeMode.mode': 'ondemand', // ondemand=取链发现非会员时触发；schedule=定时垫时长；both
+  'musicAccount.kw.freeMode.dailyMax': 0, // 每日领取次数上限；0=不限（默认），手填 N 才到数拒
+  'musicAccount.kw.freeMode.minGapSeconds': 60, // 两次领取硬下限（秒），只防手滑连点/循环 bug
+  'musicAccount.kw.freeMode.targetHours': 0, // 0=有免费时长就停；填 24 则定时路径补到覆盖 24 小时
+  'musicAccount.kw.freeMode.startHour': 0, // 定时路径每天几点起跑（0-23）
+
   // 网易云每日签到领奖（低风险、幂等）：云贝签到/连签奖励/黑胶乐签/成长值/已完成任务领奖
   // 与「启用账号取链」开关解耦：这是账号自身权益维护，关掉取链也应照常领。
   'musicAccount.netease.benefitsEnabled': true, // 每日签到领奖总开关

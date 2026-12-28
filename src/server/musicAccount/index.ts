@@ -31,6 +31,7 @@ import { summarize, isSnapshotFromOtherVersion } from './health'
 import type { HealthSummary, AccountHealth } from './health'
 import { getAppVersion } from '../../utils/version'
 import { isUserAllowed } from './permission'
+import { maybeClaimKuwoFreeModeOnDemand } from './kuwoFreeMode'
 import type { AccountResolveResult, AccountInfo, PlatformResolver } from './types'
 
 export { PLATFORMS, getPlatform, isSupportedSource } from './platforms'
@@ -314,6 +315,8 @@ function probeAccountAfterFailure(id: string): void {
         if (info.isVip === false) {
           notVipHintAt.set(id, Date.now())
           console.log(`[平台账号] ${name} 取链失败，但登录态正常且为非会员 —— 按「会员权益不足」提示，不标失效、不换号`)
+          // 酷我：无听歌权限时按需触发一次「免费畅听」领取（有免费时长就停，不重复领）
+          if (id === 'kw') maybeClaimKuwoFreeModeOnDemand(id)
         }
         return
       }
@@ -2348,6 +2351,21 @@ export function rescheduleKugouLiteTokenRefresh(): void {
   }
   if (getKugouLiteTokenRefreshConfig().enabled) startKugouLiteTokenRefresh()
 }
+
+// ---- 酷我免费畅听时长（三本账：freemium / freeMode cyp / freeMode music） ----
+export {
+  claimKuwoFreeMode,
+  maybeClaimKuwoFreeModeOnDemand,
+  getKuwoFreeModeConfig,
+  getKuwoFreeModeState,
+  getKuwoFreeModeReport,
+  runKuwoFreeModeRound,
+  scheduleNextKuwoFreeMode,
+  rescheduleKuwoFreeMode,
+  shouldClaimByTime,
+} from './kuwoFreeMode'
+export type { KuwoFreeModeConfig, KuwoFreeModeState, KuwoFreeClaimOutcome, KuwoFreeRoundReport } from './kuwoFreeMode'
+export type { KuwoFreeLane } from './resolvers/kuwoFreeMode'
 
 // ---- 浏览器扩展包（一键同步 Cookie） ----
 export { buildExtensionZip } from './extensionZip'

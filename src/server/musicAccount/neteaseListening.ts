@@ -625,7 +625,7 @@ export async function runNeteaseListening(opts: { force?: boolean; maxSongsPerAc
   // 按原始顺序排列返回
   const order = new Map(list.map((a, i) => [a.id, i]))
   accounts.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0))
-  console.log(`[平台账号] 网易听歌本轮结束：新增成功 ${accounts.reduce((s, a) => s + (a.songs || []).filter(x => x.ok).length, 0)} 首`)
+  console.log(`[平台账号] 网易听歌本轮结束：新增成功 ${accounts.reduce((s, a) => s + (a.songs || []).filter(x => x.ok).length, 0)} 首；按账号明细：${accounts.map(a => `${a.label}=新增${(a.songs || []).filter(x => x.ok).length}首${a.skipped ? `(${a.reason || '跳过'})` : ''}`).join(' ｜ ')}`)
   return { startedAt, accounts }
 }
 

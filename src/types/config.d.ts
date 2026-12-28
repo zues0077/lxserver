@@ -327,6 +327,36 @@ declare namespace LX {
      */
     'musicAccount.kglite.minRemainHours'?: number
 
+    /**
+     * 酷我免费畅听时长：总开关（默认 false）。
+     * 开之前请先想清楚「有免费时长就停」这道闸——它会读 info 看账号还有没有时长，
+     * 有就什么都不做，没有才领一次（一次 30 分钟，看 lane）。
+     */
+    'musicAccount.kw.freeMode.enabled'?: boolean
+
+    /**
+     * 用哪本账：freemium（30 分钟 × 99 次/天，默认）/ cyp（30 分钟 × 50 次）/ music（60 分钟 × 20 次）。
+     * 三本账互不影响，各扣各的 dayRemain；music 是 App 看广告领奖的账，无签写＝跳广告。
+     */
+    'musicAccount.kw.freeMode.lane'?: 'freemium' | 'cyp' | 'music'
+
+    /**
+     * 触发路径：ondemand（默认，取链发现非会员时触发一次）/ schedule（定时垫时长）/ both。
+     */
+    'musicAccount.kw.freeMode.mode'?: 'ondemand' | 'schedule' | 'both'
+
+    /** 每日领取次数上限；0 = 不限（默认），手填 N 就到数拒 */
+    'musicAccount.kw.freeMode.dailyMax'?: number
+
+    /** 两次领取之间的硬下限（秒），默认 60，只防手滑连点 / 循环 bug */
+    'musicAccount.kw.freeMode.minGapSeconds'?: number
+
+    /** 0 = 有免费时长就停（默认）；填 24 则定时路径补到覆盖 24 小时 */
+    'musicAccount.kw.freeMode.targetHours'?: number
+
+    /** 定时路径每天几点起跑（0-23） */
+    'musicAccount.kw.freeMode.startHour'?: number
+
     /** 播放层听歌时长上报（一期 wy）：总开关，默认开 */
     'musicAccount.playbackReport.enabled'?: boolean
     /** 分平台开关：{ wy: true }，一期只开 wy */

@@ -13935,6 +13935,14 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             'musicAccount.kglite.tokenRefresh': musicAccount.getKugouLiteTokenRefreshConfig().enabled,
             'musicAccount.kglite.tokenRefreshMinDays': musicAccount.getKugouLiteTokenRefreshConfig().minDays,
             'musicAccount.kglite.tokenRefreshMaxDays': musicAccount.getKugouLiteTokenRefreshConfig().maxDays,
+            // 酷我免费畅听：三本账 + 唯一闸门（有免费时长就停）
+            'musicAccount.kw.freeMode.enabled': global.lx.config['musicAccount.kw.freeMode.enabled'] === true,
+            'musicAccount.kw.freeMode.lane': musicAccount.getKuwoFreeModeConfig().lane,
+            'musicAccount.kw.freeMode.mode': musicAccount.getKuwoFreeModeConfig().mode,
+            'musicAccount.kw.freeMode.dailyMax': musicAccount.getKuwoFreeModeConfig().dailyMax,
+            'musicAccount.kw.freeMode.minGapSeconds': musicAccount.getKuwoFreeModeConfig().minGapSeconds,
+            'musicAccount.kw.freeMode.targetHours': musicAccount.getKuwoFreeModeConfig().targetHours,
+            'musicAccount.kw.freeMode.startHour': musicAccount.getKuwoFreeModeConfig().startHour,
             subsonicPortConflict: global.lx.subsonicPortConflict || null,
             localMusicIdentifyThreads: global.lx.config['localMusicIdentifyThreads'] ?? 2,
             'customSource.viaPreviewGuard': global.lx.config['customSource.viaPreviewGuard'] === true,
@@ -14335,6 +14343,45 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                 )
               }
               if (kgliteScheduleDirty) musicAccount.rescheduleKugouLiteVipAutoClaim()
+              // 酷我免费畅听：任意一个键变了就重排（定时路径只在开关+模式都满足时才真的挂定时器）
+              if (
+                newConfig['musicAccount.kw.freeMode.enabled'] !== undefined
+                || newConfig['musicAccount.kw.freeMode.lane'] !== undefined
+                || newConfig['musicAccount.kw.freeMode.mode'] !== undefined
+                || newConfig['musicAccount.kw.freeMode.startHour'] !== undefined
+                || newConfig['musicAccount.kw.freeMode.dailyMax'] !== undefined
+                || newConfig['musicAccount.kw.freeMode.minGapSeconds'] !== undefined
+                || newConfig['musicAccount.kw.freeMode.targetHours'] !== undefined
+              ) {
+                if (newConfig['musicAccount.kw.freeMode.enabled'] !== undefined) {
+                  global.lx.config['musicAccount.kw.freeMode.enabled'] = !!newConfig['musicAccount.kw.freeMode.enabled']
+                }
+                if (newConfig['musicAccount.kw.freeMode.lane'] !== undefined) {
+                  const l = String(newConfig['musicAccount.kw.freeMode.lane']).toLowerCase()
+                  global.lx.config['musicAccount.kw.freeMode.lane'] = (l === 'cyp' || l === 'music') ? l : 'freemium'
+                }
+                if (newConfig['musicAccount.kw.freeMode.mode'] !== undefined) {
+                  const m = String(newConfig['musicAccount.kw.freeMode.mode']).toLowerCase()
+                  global.lx.config['musicAccount.kw.freeMode.mode'] = (m === 'schedule' || m === 'both') ? m : 'ondemand'
+                }
+                if (newConfig['musicAccount.kw.freeMode.dailyMax'] !== undefined) {
+                  const n = Number(newConfig['musicAccount.kw.freeMode.dailyMax'])
+                  if (Number.isFinite(n)) global.lx.config['musicAccount.kw.freeMode.dailyMax'] = Math.min(99, Math.max(0, Math.floor(n)))
+                }
+                if (newConfig['musicAccount.kw.freeMode.minGapSeconds'] !== undefined) {
+                  const n = Number(newConfig['musicAccount.kw.freeMode.minGapSeconds'])
+                  if (Number.isFinite(n)) global.lx.config['musicAccount.kw.freeMode.minGapSeconds'] = Math.min(3600, Math.max(5, Math.floor(n)))
+                }
+                if (newConfig['musicAccount.kw.freeMode.targetHours'] !== undefined) {
+                  const n = Number(newConfig['musicAccount.kw.freeMode.targetHours'])
+                  if (Number.isFinite(n)) global.lx.config['musicAccount.kw.freeMode.targetHours'] = Math.min(720, Math.max(0, Math.floor(n)))
+                }
+                if (newConfig['musicAccount.kw.freeMode.startHour'] !== undefined) {
+                  const n = Number(newConfig['musicAccount.kw.freeMode.startHour'])
+                  if (Number.isFinite(n)) global.lx.config['musicAccount.kw.freeMode.startHour'] = Math.min(23, Math.max(0, Math.floor(n)))
+                }
+                musicAccount.rescheduleKuwoFreeMode()
+              }
 
               if (newConfig['musicAccount.netease.accountOverrides'] !== undefined) {
                 global.lx.config['musicAccount.netease.accountOverrides'] = normalizeNeteaseAccountOverrides(newConfig['musicAccount.netease.accountOverrides'])
@@ -14910,6 +14957,9 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             neteaseListeningState: musicAccount.getNeteaseListeningManualState(),
             neteaseBenefitsReport: musicAccount.getNeteaseBenefitsReport(),
             neteaseBenefitsState: musicAccount.getNeteaseBenefitsManualState(),
+            // 酷我免费畅听：配置 + 今日账本（供面板回填，只读、不发领取请求）
+            kwFreeMode: musicAccount.getKuwoFreeModeConfig(),
+            kwFreeModeReport: musicAccount.getKuwoFreeModeReport(),
             // 播放层听歌时长上报（一期 wy）：面板回填 + 当天计数
             playbackReport: { ...musicAccount.getPlaybackReportConfig(), txKeepaliveHours: musicAccount.getQqKeepaliveIntervalHours() },
             playbackReportSummary: musicAccount.getPlaybackReportSummary(),
@@ -15259,6 +15309,36 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             if (typeof patch.kgliteMinRemainHours === 'number' && Number.isFinite(patch.kgliteMinRemainHours)) {
               global.lx.config['musicAccount.kglite.minRemainHours'] = Math.min(720, Math.max(0, Math.floor(patch.kgliteMinRemainHours)))
             }
+            // 酷我免费畅听：enabled / lane / mode / dailyMax / minGapSeconds / targetHours / startHour
+            let kwFreeDirty = false
+            if (typeof patch.kwFreeModeEnabled === 'boolean') {
+              global.lx.config['musicAccount.kw.freeMode.enabled'] = patch.kwFreeModeEnabled
+              kwFreeDirty = true
+            }
+            if (typeof patch.kwFreeModeLane === 'string') {
+              const l = patch.kwFreeModeLane.toLowerCase()
+              global.lx.config['musicAccount.kw.freeMode.lane'] = (l === 'cyp' || l === 'music') ? l : 'freemium'
+            }
+            if (typeof patch.kwFreeModeMode === 'string') {
+              const m = patch.kwFreeModeMode.toLowerCase()
+              global.lx.config['musicAccount.kw.freeMode.mode'] = (m === 'schedule' || m === 'both') ? m : 'ondemand'
+              kwFreeDirty = true
+            }
+            if (typeof patch.kwFreeModeDailyMax === 'number' && Number.isFinite(patch.kwFreeModeDailyMax)) {
+              global.lx.config['musicAccount.kw.freeMode.dailyMax'] = Math.min(99, Math.max(0, Math.floor(patch.kwFreeModeDailyMax)))
+            }
+            if (typeof patch.kwFreeModeMinGapSeconds === 'number' && Number.isFinite(patch.kwFreeModeMinGapSeconds)) {
+              global.lx.config['musicAccount.kw.freeMode.minGapSeconds'] = Math.min(3600, Math.max(5, Math.floor(patch.kwFreeModeMinGapSeconds)))
+            }
+            if (typeof patch.kwFreeModeTargetHours === 'number' && Number.isFinite(patch.kwFreeModeTargetHours)) {
+              global.lx.config['musicAccount.kw.freeMode.targetHours'] = Math.min(720, Math.max(0, Math.floor(patch.kwFreeModeTargetHours)))
+            }
+            if (typeof patch.kwFreeModeStartHour === 'number' && Number.isFinite(patch.kwFreeModeStartHour)) {
+              global.lx.config['musicAccount.kw.freeMode.startHour'] = Math.min(23, Math.max(0, Math.floor(patch.kwFreeModeStartHour)))
+              kwFreeDirty = true
+            }
+            if (kwFreeDirty) musicAccount.rescheduleKuwoFreeMode()
+
             // 播放层听歌时长上报（一期 wy）：总开关 + 阈值
             if (typeof patch.playbackReportEnabled === 'boolean') {
               global.lx.config['musicAccount.playbackReport.enabled'] = patch.playbackReportEnabled
@@ -15277,6 +15357,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               global.lx.config['musicAccount.kglite.rounds'] = Math.min(24, Math.max(1, Math.floor(patch.kgliteRounds)))
               kgliteDirty = true
             }
+
             // 登录态续期：开关与天数区间。改完立即重排（否则要等下次重启才生效）
             let refreshDirty = false
             if (typeof patch.kgliteTokenRefresh === 'boolean') {
@@ -15410,6 +15491,14 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               kgliteTokenRefresh: musicAccount.getKugouLiteTokenRefreshConfig().enabled,
               kgliteTokenRefreshMinDays: musicAccount.getKugouLiteTokenRefreshConfig().minDays,
               kgliteTokenRefreshMaxDays: musicAccount.getKugouLiteTokenRefreshConfig().maxDays,
+              // 酷我免费畅听
+              kwFreeModeEnabled: musicAccount.getKuwoFreeModeConfig().enabled,
+              kwFreeModeLane: musicAccount.getKuwoFreeModeConfig().lane,
+              kwFreeModeMode: musicAccount.getKuwoFreeModeConfig().mode,
+              kwFreeModeDailyMax: musicAccount.getKuwoFreeModeConfig().dailyMax,
+              kwFreeModeMinGapSeconds: musicAccount.getKuwoFreeModeConfig().minGapSeconds,
+              kwFreeModeTargetHours: musicAccount.getKuwoFreeModeConfig().targetHours,
+              kwFreeModeStartHour: musicAccount.getKuwoFreeModeConfig().startHour,
               neteaseBenefitsEnabled: neteaseBenefitsCfg.enabled,
               neteaseBenefitsStartHour: neteaseBenefitsCfg.startHour,
               neteaseBenefitsGapMin: neteaseBenefitsCfg.gapMinSeconds,
@@ -15593,6 +15682,53 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             res.writeHead(500, { 'Content-Type': 'application/json' })
             res.end(JSON.stringify({ success: false, error: e?.message || String(e) }))
           }
+        })
+        return
+      }
+
+      // 酷我免费畅听：读三本账现状 + 生效配置 + 今日账本（GET 只读，不发领取请求）
+      if (pathname === '/api/music/accounts/kw/free-mode' && req.method === 'GET') {
+        const auth = req.headers['x-frontend-auth']
+        if (auth !== global.lx.config['admin.password']) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        void musicAccount.getKuwoFreeModeState()
+          .then(data => {
+            res.writeHead(200, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ success: true, data }))
+          })
+          .catch((e: any) => {
+            res.writeHead(500, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ success: false, error: e?.message || String(e) }))
+          })
+        return
+      }
+
+      // 酷我免费畅听：手动领一次（body 可 {itemId, lane}；省略 lane 用配置里的值）
+      // 走同一道闸：还有免费时长就直接回 skipped:'has_time'，不会把额度白白垫出去
+      if (pathname === '/api/music/accounts/kw/free-mode/claim' && req.method === 'POST') {
+        const auth = req.headers['x-frontend-auth']
+        if (auth !== global.lx.config['admin.password']) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        void readBody(req).then(async raw => {
+          let body: any = {}
+          try { body = raw ? JSON.parse(raw) : {} } catch { body = {} }
+          const lane = body.lane === 'cyp' || body.lane === 'music' || body.lane === 'freemium' ? body.lane : undefined
+          const data = await musicAccount.claimKuwoFreeMode({
+            source: 'manual',
+            itemId: body.itemId ? String(body.itemId) : undefined,
+            lane,
+          })
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: true, data }))
+        }).catch((e: any) => {
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, error: e?.message || String(e) }))
         })
         return
       }
@@ -17149,6 +17285,12 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
       musicAccount.startKugouLiteTokenRefresh()
     } catch (e: any) {
       console.warn('[平台账号] 概念版登录态续期启动失败（不影响服务运行）:', e?.message || e)
+    }
+    // 酷我免费畅听：定时路径默认关（「有免费时长就停」的闸门），开了才排程
+    try {
+      musicAccount.scheduleNextKuwoFreeMode()
+    } catch (e: any) {
+      console.warn('[平台账号] 酷我畅听定时路径启动失败（不影响服务运行）:', e?.message || e)
     }
     // 网易云每日签到领奖：云贝签到/连签奖励/黑胶乐签/成长值/任务领奖（默认开、幂等）
     try {

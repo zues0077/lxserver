@@ -495,22 +495,20 @@ export interface NeteaseBenefitsAccountResult {
  * 跑一个 wy 账号的全部签到领奖任务。
  * 单个任务失败不影响后续任务；整个账号的异常由调用方捕获。
  */
+const BENEFITS_TASKS: Array<[string, (cookie: string) => Promise<string>]> = [
+  ['红心会员单曲', taskVipHeart],
+  ['听歌得云贝', taskYunbeiListen],
+  ['云贝签到', taskYunbeiSign],
+  ['签到日历', taskSignCalendar],
+  ['连签奖励', taskContinuousSignReward],
+  ['黑胶乐签', taskVipSign],
+  ['VIP成长任务', taskVipMissions],
+  ['成长值', taskVipGrowth],
+  ['任务领奖', taskYunbeiTodo],
+]
+
 async function runAccountBenefits(acct: { id: string; label: string; cookie: string }): Promise<{ results: Record<string, string>; details: Record<string, BenefitsTaskDetail> }> {
-  // 顺序：红心会员单曲（快，推 VIP 成长任务）→ 听歌得云贝（每首等 30s，最长约 6 分钟）→ 签到领奖 → 成长值一键领
-  // 顺序：VIP 成长任务（页面类提交）→ 红心会员单曲（推 VIP 成长任务）→ 听歌得云贝（每首等 30s）
-  // → 签到领奖 → 成长值一键领（放最后，前面完成的成长任务一起领掉）
-  // 顺序注意：红心会员单曲先做，VIP 成长任务汇总回读放后面，否则摘要永远显示「红心 0/3」落后于实际进度。
-  const tasks: Array<[string, (cookie: string) => Promise<string>]> = [
-    ['红心会员单曲', taskVipHeart],
-    ['听歌得云贝', taskYunbeiListen],
-    ['云贝签到', taskYunbeiSign],
-    ['签到日历', taskSignCalendar],
-    ['连签奖励', taskContinuousSignReward],
-    ['黑胶乐签', taskVipSign],
-    ['VIP成长任务', taskVipMissions],
-    ['成长值', taskVipGrowth],
-    ['任务领奖', taskYunbeiTodo],
-  ]
+  const tasks = BENEFITS_TASKS
   const results: Record<string, string> = {}
   const details: Record<string, BenefitsTaskDetail> = {}
   for (const [name, fn] of tasks) {
@@ -562,9 +560,14 @@ export async function runNeteaseBenefits(opts: { force?: boolean } = {}): Promis
       accounts.push({ id: acct.id, label: acct.label, skipped: true, reason: '今日已执行' })
       continue
     }
-    console.log(`[平台账号] 网易云福利｜${acct.label}：开始每日签到领奖`)
+    console.log(`[平台账号] 网易云福利｜${acct.label}：开始每日签到领奖（${BENEFITS_TASKS.map(([n]) => n).join(' / ')}）`)
     try {
       const { results, details } = await runAccountBenefits(acct)
+      const summary = BENEFITS_TASKS.map(([n]) => {
+        const d = details[n]
+        return `${n}=${d ? d.summary : results[n] || '-'}[${d ? d.status : 'info'}]`
+      }).join('；')
+      console.log(`[平台账号] 网易云福利｜${acct.label}｜本账号汇总：${summary}`)
       // 只有真正执行过才落账本（force 也落，避免后续定时轮次重复）
       markRan(acct.id, acct.label, results, details)
       accounts.push({ id: acct.id, label: acct.label, results, details })
@@ -574,7 +577,7 @@ export async function runNeteaseBenefits(opts: { force?: boolean } = {}): Promis
       accounts.push({ id: acct.id, label: acct.label, skipped: true, reason })
     }
   }
-  console.log(`[平台账号] 网易云福利本轮结束：${accounts.filter(a => !a.skipped).length}/${accounts.length} 个账号执行`)
+  console.log(`[平台账号] 网易云福利本轮结束：${accounts.filter(a => !a.skipped).length}/${accounts.length} 个账号执行；明细：${accounts.map(a => `${a.label}=${a.skipped ? (a.reason || '跳过') : Object.entries(a.details || {}).filter(([, d]) => d.status !== 'info' && d.status !== 'skip').map(([k, d]) => `${k}:${d.summary}`).join('/') || '已执行'}`).join(' ｜ ')}`)
   return { startedAt, accounts }
 }
 
