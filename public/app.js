@@ -6153,6 +6153,16 @@ class App {
                                <input type="number" id="kw-free-target-hours" min="0" max="720" step="1" value="${typeof kwFree.targetHours === 'number' ? kwFree.targetHours : 0}"
                                    onchange="app.saveKuwoFreeMode()">
                            </label>
+                           <label class="music-acc-auto-field" title="定时路径多账号之间的随机错峰下限（秒），防同 IP 短时连打被风控">
+                               账号错峰最短（秒）
+                               <input type="number" id="kw-free-gap-min" min="5" max="3600" step="5" value="${typeof kwFree.accountGapMinSeconds === 'number' ? kwFree.accountGapMinSeconds : 60}"
+                                   onchange="app.saveKuwoFreeMode()">
+                           </label>
+                           <label class="music-acc-auto-field" title="定时路径多账号之间的随机错峰上限（秒），与下限构成随机区间">
+                               账号错峰最长（秒）
+                               <input type="number" id="kw-free-gap-max" min="5" max="3600" step="5" value="${typeof kwFree.accountGapMaxSeconds === 'number' ? kwFree.accountGapMaxSeconds : 600}"
+                                   onchange="app.saveKuwoFreeMode()">
+                           </label>
                        </div>
                        <div class="music-acc-auto-actions">
                            <button type="button" class="btn-primary" onclick="app.claimKuwoFreeModeNow(this)">立即领取一次</button>
@@ -7198,6 +7208,8 @@ class App {
             setVal('kw-free-min-gap', typeof cfg.minGapSeconds === 'number' ? cfg.minGapSeconds : 60);
             setVal('kw-free-start-hour', typeof cfg.startHour === 'number' ? cfg.startHour : 0);
             setVal('kw-free-target-hours', typeof cfg.targetHours === 'number' ? cfg.targetHours : 0);
+            setVal('kw-free-gap-min', typeof cfg.accountGapMinSeconds === 'number' ? cfg.accountGapMinSeconds : 60);
+            setVal('kw-free-gap-max', typeof cfg.accountGapMaxSeconds === 'number' ? cfg.accountGapMaxSeconds : 600);
             const lanes = d.lanes || {};
             const fmtEnd = (ms) => ms ? new Date(ms).toLocaleString('zh-CN', {
                 hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'
@@ -7236,6 +7248,8 @@ class App {
             kwFreeModeMinGapSeconds: numOf('kw-free-min-gap', 60),
             kwFreeModeStartHour: numOf('kw-free-start-hour', 0),
             kwFreeModeTargetHours: numOf('kw-free-target-hours', 0),
+            kwFreeModeAccountGapMinSeconds: numOf('kw-free-gap-min', 60),
+            kwFreeModeAccountGapMaxSeconds: numOf('kw-free-gap-max', 600),
         };
         try {
             await this.request('/api/music/accounts/config', { method: 'POST', body: JSON.stringify(body) });

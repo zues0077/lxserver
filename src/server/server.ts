@@ -15337,6 +15337,12 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               global.lx.config['musicAccount.kw.freeMode.startHour'] = Math.min(23, Math.max(0, Math.floor(patch.kwFreeModeStartHour)))
               kwFreeDirty = true
             }
+            if (typeof patch.kwFreeModeAccountGapMinSeconds === 'number' && Number.isFinite(patch.kwFreeModeAccountGapMinSeconds)) {
+              global.lx.config['musicAccount.kw.freeMode.accountGapMinSeconds'] = Math.min(3600, Math.max(5, Math.floor(patch.kwFreeModeAccountGapMinSeconds)))
+            }
+            if (typeof patch.kwFreeModeAccountGapMaxSeconds === 'number' && Number.isFinite(patch.kwFreeModeAccountGapMaxSeconds)) {
+              global.lx.config['musicAccount.kw.freeMode.accountGapMaxSeconds'] = Math.min(3600, Math.max(5, Math.floor(patch.kwFreeModeAccountGapMaxSeconds)))
+            }
             if (kwFreeDirty) musicAccount.rescheduleKuwoFreeMode()
 
             // 播放层听歌时长上报（一期 wy）：总开关 + 阈值
@@ -15499,6 +15505,8 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               kwFreeModeMinGapSeconds: musicAccount.getKuwoFreeModeConfig().minGapSeconds,
               kwFreeModeTargetHours: musicAccount.getKuwoFreeModeConfig().targetHours,
               kwFreeModeStartHour: musicAccount.getKuwoFreeModeConfig().startHour,
+              kwFreeModeAccountGapMinSeconds: musicAccount.getKuwoFreeModeConfig().accountGapMinSeconds,
+              kwFreeModeAccountGapMaxSeconds: musicAccount.getKuwoFreeModeConfig().accountGapMaxSeconds,
               neteaseBenefitsEnabled: neteaseBenefitsCfg.enabled,
               neteaseBenefitsStartHour: neteaseBenefitsCfg.startHour,
               neteaseBenefitsGapMin: neteaseBenefitsCfg.gapMinSeconds,

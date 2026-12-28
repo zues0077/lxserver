@@ -356,6 +356,8 @@ declare namespace LX {
 
     /** 定时路径每天几点起跑（0-23） */
     'musicAccount.kw.freeMode.startHour'?: number
+'musicAccount.kw.freeMode.accountGapMinSeconds'?: number
+'musicAccount.kw.freeMode.accountGapMaxSeconds'?: number
 
     /** 播放层听歌时长上报（一期 wy）：总开关，默认开 */
     'musicAccount.playbackReport.enabled'?: boolean

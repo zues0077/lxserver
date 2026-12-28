@@ -119,6 +119,8 @@ const config: LX.Config = {
   'musicAccount.kw.freeMode.minGapSeconds': 60, // 两次领取硬下限（秒），只防手滑连点/循环 bug
   'musicAccount.kw.freeMode.targetHours': 0, // 0=有免费时长就停；填 24 则定时路径补到覆盖 24 小时
   'musicAccount.kw.freeMode.startHour': 0, // 定时路径每天几点起跑（0-23）
+  'musicAccount.kw.freeMode.accountGapMinSeconds': 60, // 定时路径多账号间随机错峰下限（秒）
+  'musicAccount.kw.freeMode.accountGapMaxSeconds': 600, // 定时路径多账号间随机错峰上限（秒）
 
   // 网易云每日签到领奖（低风险、幂等）：云贝签到/连签奖励/黑胶乐签/成长值/已完成任务领奖
   // 与「启用账号取链」开关解耦：这是账号自身权益维护，关掉取链也应照常领。

@@ -38,6 +38,10 @@ export interface KuwoFreeModeConfig {
   targetHours: number
   /** 定时路径每天几点起跑（0-23） */
   startHour: number
+  /** 定时路径多账号之间的随机错峰下限（秒），参考概念版/网易云多号风控经验 */
+  accountGapMinSeconds: number
+  /** 定时路径多账号之间的随机错峰上限（秒） */
+  accountGapMaxSeconds: number
 }
 
 function config(): any {
@@ -72,6 +76,8 @@ export function getKuwoFreeModeConfig(): KuwoFreeModeConfig {
     minGapSeconds: num('musicAccount.kw.freeMode.minGapSeconds', 60, 5, 3600),
     targetHours: num('musicAccount.kw.freeMode.targetHours', 0, 0, 720),
     startHour: num('musicAccount.kw.freeMode.startHour', 0, 0, 23),
+    accountGapMinSeconds: num('musicAccount.kw.freeMode.accountGapMinSeconds', 60, 5, 3600),
+    accountGapMaxSeconds: num('musicAccount.kw.freeMode.accountGapMaxSeconds', 600, 5, 3600),
   }
 }
 
@@ -336,16 +342,24 @@ let lastRound: KuwoFreeRoundReport | null = null
 export async function runKuwoFreeModeRound(): Promise<KuwoFreeRoundReport> {
   const startedAt = Date.now()
   const cfg = getKuwoFreeModeConfig()
-  console.log(`[平台账号] 酷我畅听｜定时入口 enabled=${cfg.enabled} mode=${cfg.mode} lane=${cfg.lane} targetHours=${cfg.targetHours} startHour=${cfg.startHour}`)
+  console.log(`[平台账号] 酷我畅听｜定时入口 enabled=${cfg.enabled} mode=${cfg.mode} lane=${cfg.lane} targetHours=${cfg.targetHours} startHour=${cfg.startHour} gap=${cfg.accountGapMinSeconds}~${cfg.accountGapMaxSeconds}s`)
   if (!cfg.enabled) return { startedAt, halted: '总开关未开', accounts: [] }
   if (cfg.mode !== 'schedule' && cfg.mode !== 'both') return { startedAt, halted: '模式不含定时路径', accounts: [] }
   if (!store.hasAccount('kw')) return { startedAt, halted: '尚未配置酷我账号', accounts: [] }
   if (roundRunning) return { startedAt, halted: '上一轮还在进行中', accounts: [] }
   roundRunning = true
   const accounts: KuwoFreeRoundAccountResult[] = []
+  let handled = 0
   try {
     for (const item of store.listAccountItems('kw')) {
       if (!item.configured) continue
+      // 多账号间随机错峰：同一 IP/设备短时间连打同接口容易被风控（概念版 60~600s、网易云 60~600s 同口径）
+      if (handled > 0 && cfg.accountGapMaxSeconds > 0) {
+        const gap = pickGapSeconds(cfg.accountGapMinSeconds, cfg.accountGapMaxSeconds)
+        console.log(`[平台账号] 酷我畅听｜下一个账号等 ${gap} 秒（区间 ${cfg.accountGapMinSeconds}~${cfg.accountGapMaxSeconds} 秒随机）`)
+        await sleep(gap * 1000)
+      }
+      handled++
       const cookie = store.getCookieOf('kw', item.id)
       const uid = parseUid(cookie)
       if (!uid) {
