@@ -5400,6 +5400,7 @@ class App {
             this._kwFreeModeReport = data.kwFreeModeReport || {};
             // 咪咕 AI豆兑换：配置 + 攒豆状态
             this._mgAiBean = data.mgAiBean || {};
+            this._kgCheckIn = data.kgCheckIn || {};
             this.renderMusicAccounts(data.accounts || [], data.health || null);
             this.fillMusicAccountCheckSchedule(data.healthCheck || null);
             void this.renderMusicAccountPerms(data.allowedUsers || []);
@@ -6045,6 +6046,38 @@ class App {
                    </div>`
                 : '';
 
+            // 酷狗标准版卡片内的签到领时长设置区
+            const kgCheckIn = this._kgCheckIn || {};
+            const kgCheckInSection = isKg
+                ? `<div class="music-acc-section">
+                       <div class="music-acc-section-title">
+                           <span>签到领时长 · 酷狗标准版</span>
+                           <span class="music-acc-section-sub" id="kg-checkin-summary" style="display:none;"></span>
+                       </div>
+                       <div class="music-acc-auto-grid">
+                           <label class="music-acc-auto-field music-acc-auto-field--switch"
+                               title="自动签到领 2 小时免费听（check_in 签名已对拍）。先读资格，有时长或今日已签就停">
+                               <input type="checkbox" id="kg-checkin-enabled" ${kgCheckIn.enabled === true ? 'checked' : ''}
+                                   onchange="app.saveKugouStdCheckIn()"> 自动签到领 2 小时
+                           </label>
+                           <label class="music-acc-auto-field" title="自动路径每天几点起跑">开始时间
+                               <select id="kg-checkin-start-hour" onchange="app.saveKugouStdCheckIn()">
+                                   ${Array.from({ length: 24 }, (_, h) => `<option value="${h}" ${kgCheckIn.startHour === h ? 'selected' : ''}>${String(h).padStart(2, '0')}:00</option>`).join('')}
+                               </select>
+                           </label>
+                           <label class="music-acc-auto-field" title="自动路径两次签到最短间隔（秒）">最短间隔（秒）
+                               <input type="number" id="kg-checkin-min-gap" min="30" max="3600" step="30" value="${typeof kgCheckIn.minGapSeconds === 'number' ? kgCheckIn.minGapSeconds : 300}"
+                                   onchange="app.saveKugouStdCheckIn()">
+                           </label>
+                       </div>
+                       <div class="music-acc-auto-actions">
+                           <button type="button" class="btn-primary" onclick="app.claimKugouStdCheckInNow(this)">立即签到一次</button>
+                           <button type="button" class="btn-secondary" onclick="app.loadKugouStdCheckIn()">刷新资格</button>
+                       </div>
+                       <div class="music-acc-auto-tip" id="kg-checkin-state">先读资格，有免费时长或今日已签到就跳过；手动签到绕过总开关。</div>
+                   </div>`
+                : '';
+
             // 咪咕卡片内的 AI豆兑换设置区：攒够豆自动兑 1 天天籁体验会员
             const mgBean = this._mgAiBean || {};
             const mgBeanCfg = mgBean.config || {};
@@ -6282,6 +6315,7 @@ class App {
                 wyPlaybackSection,
                 kglitePlaybackSection,
                 miguPlaybackSection,
+                kgCheckInSection,
                 mgBeanSection,
                 txPlaybackSection,
                 kugouPlaybackSection,
@@ -6351,6 +6385,8 @@ class App {
         void this.loadKugouLiteVip();
         // 酷我免费畅听：三本账状态回填
         void this.loadKuwoFreeMode();
+        // 酷狗标准版签到：资格回填
+        void this.loadKugouStdCheckIn();
         // 咪咕 AI豆兑换：攒豆状态回填
         void this.loadMiguAiBean();
         // 网易云福利配置与自动听歌设置回填（无对应卡片时直接返回）
@@ -7328,6 +7364,62 @@ class App {
         } finally {
             if (btn) btn.disabled = false;
         }
+    }
+
+    /** 酷狗标准版签到：读资格 + 配置 + 今日账本 */
+    async loadKugouStdCheckIn() {
+        if (!document.getElementById('kg-checkin-enabled')) return;
+        try {
+            const res = await this.request('/api/music/accounts/kg/check-in');
+            const d = (res && res.data) || {};
+            const cfg = d.config || {};
+            const enEl = document.getElementById('kg-checkin-enabled');
+            if (enEl) enEl.checked = cfg.enabled === true;
+            const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = String(v); };
+            setVal('kg-checkin-start-hour', typeof cfg.startHour === 'number' ? cfg.startHour : 8);
+            setVal('kg-checkin-min-gap', typeof cfg.minGapSeconds === 'number' ? cfg.minGapSeconds : 300);
+            const q = (d.probe && d.probe.qualification) || {};
+            const idn = (d.probe && d.probe.identity) || {};
+            const stateEl = document.getElementById('kg-checkin-state');
+            if (stateEl) {
+                stateEl.textContent = `今日 ${q.usedTimes ?? 0}/${q.number ?? '-'} 次 · 剩余 ${q.authLeftSeconds ?? 0} 秒 · 到期 ${idn.expiredAt ? new Date(idn.expiredAt * 1000).toLocaleString('zh-CN', { hour12: false }) : '无'}；手动签到绕过总开关。`;
+            }
+            const sumEl = document.getElementById('kg-checkin-summary');
+            if (sumEl) sumEl.textContent = cfg.enabled === true ? '开' : '关';
+        } catch (e) { /* 不影响其它卡片 */ }
+    }
+
+    /** 保存酷狗标准版签到设置 */
+    async saveKugouStdCheckIn() {
+        const numOf = (id, def) => {
+            const el = document.getElementById(id);
+            if (!el || String(el.value).trim() === '') return def;
+            const n = Number(el.value);
+            return Number.isFinite(n) ? n : def;
+        };
+        const body = {
+            kgCheckInEnabled: !!(document.getElementById('kg-checkin-enabled') || {}).checked,
+            kgCheckInStartHour: numOf('kg-checkin-start-hour', 8),
+            kgCheckInMinGapSeconds: numOf('kg-checkin-min-gap', 300),
+        };
+        try {
+            await this.request('/api/music/accounts/config', { method: 'POST', body: JSON.stringify(body) });
+            await this.loadKugouStdCheckIn();
+            showSuccess('已保存，酷狗标准版签到按新设置执行');
+        } catch (e) { showError(`保存失败：${e.message}`); }
+    }
+
+    /** 手动签到一次 */
+    async claimKugouStdCheckInNow(btn) {
+        if (btn) btn.disabled = true;
+        try {
+            const res = await this.request('/api/music/accounts/kg/check-in/claim', { method: 'POST', body: '{}' });
+            const d = (res && res.data) || {};
+            if (d.ok) showSuccess(d.alreadyCheckedIn ? '今日已签到' : `签到成功 +${Math.round((d.duration || 0) / 60)} 分钟`);
+            else showError(d.message || '签到未成功');
+            await this.loadKugouStdCheckIn();
+        } catch (e) { showError(`签到失败：${e.message}`); }
+        finally { if (btn) btn.disabled = false; }
     }
 
     /** 咪咕 AI豆兑换：读任务表 + 配置 + 今日账本，回填到卡片 */

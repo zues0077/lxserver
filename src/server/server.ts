@@ -13957,6 +13957,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             'musicAccount.kw.freeMode.targetHours': musicAccount.getKuwoFreeModeConfig().targetHours,
             'musicAccount.kw.freeMode.startHour': musicAccount.getKuwoFreeModeConfig().startHour,
             // 咪咕 AI豆自动兑换
+            'musicAccount.kg.checkIn.enabled': musicAccount.getKugouStdCheckInConfig().enabled,
             'musicAccount.mg.aiBean.enabled': musicAccount.getMiguAiBeanConfig().enabled,
             'musicAccount.mg.aiBean.minBeans': musicAccount.getMiguAiBeanConfig().minBeans,
             subsonicPortConflict: global.lx.subsonicPortConflict || null,
@@ -14398,6 +14399,26 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                 }
                 musicAccount.rescheduleKuwoFreeMode()
               }
+              // 酷狗标准版签到：改完立即重排
+              if (newConfig['musicAccount.kg.checkIn.enabled'] !== undefined) {
+                global.lx.config['musicAccount.kg.checkIn.enabled'] = !!newConfig['musicAccount.kg.checkIn.enabled']
+                musicAccount.rescheduleKugouStdCheckIn()
+              }
+              // 酷狗标准版签到：改完立即重排
+              let kgCheckInDirty = false
+              if (typeof patch.kgCheckInEnabled === 'boolean') {
+                global.lx.config['musicAccount.kg.checkIn.enabled'] = patch.kgCheckInEnabled
+                kgCheckInDirty = true
+              }
+              if (typeof patch.kgCheckInMinGapSeconds === 'number' && Number.isFinite(patch.kgCheckInMinGapSeconds)) {
+                global.lx.config['musicAccount.kg.checkIn.minGapSeconds'] = Math.min(3600, Math.max(30, Math.floor(patch.kgCheckInMinGapSeconds)))
+              }
+              if (typeof patch.kgCheckInStartHour === 'number' && Number.isFinite(patch.kgCheckInStartHour)) {
+                global.lx.config['musicAccount.kg.checkIn.startHour'] = Math.min(23, Math.max(0, Math.floor(patch.kgCheckInStartHour)))
+                kgCheckInDirty = true
+              }
+              if (kgCheckInDirty) musicAccount.rescheduleKugouStdCheckIn()
+
               // 咪咕 AI豆自动兑换
               if (
                 newConfig['musicAccount.mg.aiBean.enabled'] !== undefined
@@ -15010,6 +15031,8 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             // 酷我免费畅听：配置 + 今日账本（供面板回填，只读、不发领取请求）
             kwFreeMode: musicAccount.getKuwoFreeModeConfig(),
             kwFreeModeReport: musicAccount.getKuwoFreeModeReport(),
+            // 酷狗标准版签到：配置（供面板回填，只读）
+            kgCheckIn: musicAccount.getKugouStdCheckInConfig(),
             // 咪咕 AI豆兑换：配置（供面板回填，只读）
             mgAiBean: musicAccount.getMiguAiBeanConfig(),
             // 播放层听歌时长上报（一期 wy）：面板回填 + 当天计数
@@ -15583,6 +15606,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               kwFreeModeStartHour: musicAccount.getKuwoFreeModeConfig().startHour,
               kwFreeModeAccountGapMinSeconds: musicAccount.getKuwoFreeModeConfig().accountGapMinSeconds,
               kwFreeModeAccountGapMaxSeconds: musicAccount.getKuwoFreeModeConfig().accountGapMaxSeconds,
+              kgCheckIn: musicAccount.getKugouStdCheckInConfig(),
               mgAiBean: musicAccount.getMiguAiBeanConfig(),
               neteaseBenefitsEnabled: neteaseBenefitsCfg.enabled,
               neteaseBenefitsStartHour: neteaseBenefitsCfg.startHour,
@@ -15835,6 +15859,34 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           res.writeHead(500, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ success: false, error: e?.message || String(e) }))
         })
+        return
+      }
+
+      // 酷狗标准版签到：读资格 + 配置 + 今日账本（GET 只读）
+      if (pathname === '/api/music/accounts/kg/check-in' && req.method === 'GET') {
+        const auth = req.headers['x-frontend-auth']
+        if (auth !== global.lx.config['admin.password']) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        void musicAccount.getKugouStdCheckInState()
+          .then(data => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ success: true, data })) })
+          .catch((e: any) => { res.writeHead(500, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ success: false, error: e?.message || String(e) })) })
+        return
+      }
+
+      // 酷狗标准版签到：手动签到一次（仍过资格闸门）
+      if (pathname === '/api/music/accounts/kg/check-in/claim' && req.method === 'POST') {
+        const auth = req.headers['x-frontend-auth']
+        if (auth !== global.lx.config['admin.password']) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        void musicAccount.claimKugouStdCheckInOnce({ source: 'manual' })
+          .then(data => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ success: true, data })) })
+          .catch((e: any) => { res.writeHead(500, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ success: false, error: e?.message || String(e) })) })
         return
       }
 
@@ -17436,6 +17488,12 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
       musicAccount.scheduleNextKuwoFreeMode()
     } catch (e: any) {
       console.warn('[平台账号] 酷我畅听定时路径启动失败（不影响服务运行）:', e?.message || e)
+    }
+    // 酷狗标准版签到自动任务（默认关，开了才排程）
+    try {
+      musicAccount.scheduleNextKugouStdCheckIn()
+    } catch (e: any) {
+      console.warn('[平台账号] 酷狗标准版签到启动失败（不影响服务运行）:', e?.message || e)
     }
     // 咪咕 AI豆自动兑换（默认关，开了才排程）
     try {

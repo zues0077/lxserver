@@ -122,6 +122,14 @@ const config: LX.Config = {
   'musicAccount.kw.freeMode.accountGapMinSeconds': 60, // 定时路径多账号间随机错峰下限（秒）
   'musicAccount.kw.freeMode.accountGapMaxSeconds': 600, // 定时路径多账号间随机错峰上限（秒）
 
+  // 酷狗标准版签到领 2 小时免费听（2026-12-28 双盐签名 14/14 对拍 + 真凭据重放）：
+  // 先读 qualification / identity，有时长或今日已签到就停；check_in 仅在可领时发一次。
+  'musicAccount.kg.checkIn.enabled': false,
+  'musicAccount.kg.checkIn.minGapSeconds': 300,
+  'musicAccount.kg.checkIn.startHour': 8,
+  'musicAccount.kg.checkIn.accountGapMinSeconds': 60,
+  'musicAccount.kg.checkIn.accountGapMaxSeconds': 600,
+
   // 咪咕 AI豆兑换 1 天天籁体验会员（2026-12-28 真机签名逐字节对拍）：
   // 先读 /act-jbzx/song-task/v2.0 攒豆数，够 minBeans 再查 prize-and-status，最后打 member/redeem。
   'musicAccount.mg.aiBean.enabled': false, // 自动兑换总开关（默认关，需手动打开）

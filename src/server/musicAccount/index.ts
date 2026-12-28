@@ -2368,6 +2368,10 @@ export type { KuwoFreeModeConfig, KuwoFreeModeState, KuwoFreeClaimOutcome, KuwoF
 export type { KuwoFreeLane } from './resolvers/kuwoFreeMode'
 export { probeKugouStdFreeMode } from './resolvers/kugouStdFreeMode'
 
+// ---- 酷狗标准版签到领免费听时长 ----
+export { claimKugouStdCheckInOnce, getKugouStdCheckInState, runKugouStdCheckInRound, scheduleNextKugouStdCheckIn, rescheduleKugouStdCheckIn, getKugouStdCheckInConfig } from './kugouStdFreeCheckIn'
+export type { KugouStdCheckInConfig, KugouStdCheckInState } from './kugouStdFreeCheckIn'
+
 // ---- 咪咕 AI豆兑换 1 天天籁体验会员 ----
 export { claimMiguAiBean, getMiguAiBeanState, runMiguAiBeanRound, scheduleNextMiguAiBean, rescheduleMiguAiBean, getMiguAiBeanConfig } from './miguAiBeanSchedule'
 export type { MiguAiBeanConfig, MiguAiBeanState } from './miguAiBeanSchedule'

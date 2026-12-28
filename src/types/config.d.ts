@@ -359,6 +359,13 @@ declare namespace LX {
 'musicAccount.kw.freeMode.accountGapMinSeconds'?: number
 'musicAccount.kw.freeMode.accountGapMaxSeconds'?: number
 
+    /** 酷狗标准版签到领 2 小时免费听：总开关（默认 false） */
+    'musicAccount.kg.checkIn.enabled'?: boolean
+    'musicAccount.kg.checkIn.minGapSeconds'?: number
+    'musicAccount.kg.checkIn.startHour'?: number
+    'musicAccount.kg.checkIn.accountGapMinSeconds'?: number
+    'musicAccount.kg.checkIn.accountGapMaxSeconds'?: number
+
     /** 咪咕 AI豆自动兑换 1 天天籁体验会员：总开关（默认 false） */
     'musicAccount.mg.aiBean.enabled'?: boolean
     /** 自动兑换阈值（豆数，默认 5） */
