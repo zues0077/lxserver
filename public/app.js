@@ -6123,9 +6123,9 @@ class App {
                            </label>
                            <label class="music-acc-auto-field">领取账本
                                <select id="kw-free-lane" onchange="app.saveKuwoFreeMode()">
-                                   <option value="freemium" ${kwFree.lane === 'freemium' ? 'selected' : ''}>freemium（30分×99次，推荐）</option>
-                                   <option value="cyp" ${kwFree.lane === 'cyp' ? 'selected' : ''}>cyp（30分×50次）</option>
-                                   <option value="music" ${kwFree.lane === 'music' ? 'selected' : ''}>music（App广告账，慎用）</option>
+                                   <option value="freemium" ${kwFree.lane === 'freemium' ? 'selected' : ''}>freemium · 会员歌曲（30分×99次，推荐）</option>
+                                   <option value="cyp" ${kwFree.lane === 'cyp' ? 'selected' : ''}>cyp · 听书/畅听会员（30分×50次）</option>
+                                   <option value="music" ${kwFree.lane === 'music' ? 'selected' : ''}>music · App广告畅听（慎用）</option>
                                </select>
                            </label>
                            <label class="music-acc-auto-field">触发模式
