@@ -2366,6 +2366,7 @@ export {
 } from './kuwoFreeMode'
 export type { KuwoFreeModeConfig, KuwoFreeModeState, KuwoFreeClaimOutcome, KuwoFreeRoundReport } from './kuwoFreeMode'
 export type { KuwoFreeLane } from './resolvers/kuwoFreeMode'
+export { probeKugouStdFreeMode } from './resolvers/kugouStdFreeMode'
 
 // ---- 浏览器扩展包（一键同步 Cookie） ----
 export { buildExtensionZip } from './extensionZip'

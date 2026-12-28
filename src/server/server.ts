@@ -15694,6 +15694,26 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         return
       }
 
+      // 酷狗标准版免费听资格/到期：只读 GET，不发领取请求
+      if (pathname === '/api/music/accounts/kg/free-mode' && req.method === 'GET') {
+        const auth = req.headers['x-frontend-auth']
+        if (auth !== global.lx.config['admin.password']) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        void musicAccount.probeKugouStdFreeMode(musicAccount.getCookie('kg'))
+          .then(data => {
+            res.writeHead(200, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ success: true, data }))
+          })
+          .catch((e: any) => {
+            res.writeHead(500, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ success: false, error: e?.message || String(e) }))
+          })
+        return
+      }
+
       // 酷我免费畅听：读三本账现状 + 生效配置 + 今日账本（GET 只读，不发领取请求）
       if (pathname === '/api/music/accounts/kw/free-mode' && req.method === 'GET') {
         const auth = req.headers['x-frontend-auth']
