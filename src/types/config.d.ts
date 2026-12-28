@@ -341,11 +341,17 @@ declare namespace LX {
     'musicAccount.kw.freeMode.lane'?: 'freemium' | 'cyp' | 'music'
 
     /**
+     * 按需路径启用的账本：freemium=会员歌曲（默认开）、cyp=听书/小说（有声书功能栏必需，默认开）、
+     * music=会员歌曲广告账（发放不稳，默认关）。三本账按业务域各自触发、按 lane 独立计次。
+     */
+    'musicAccount.kw.freeMode.lanes'?: Partial<Record<'freemium' | 'cyp' | 'music', boolean>>
+
+    /**
      * 触发路径：ondemand（默认，取链发现非会员时触发一次）/ schedule（定时垫时长）/ both。
      */
     'musicAccount.kw.freeMode.mode'?: 'ondemand' | 'schedule' | 'both'
 
-    /** 每日领取次数上限；0 = 不限（默认），手填 N 就到数拒 */
+    /** 每日领取次数上限（按 lane 分别计）；0 = 不限（默认），手填 N 就到数拒 */
     'musicAccount.kw.freeMode.dailyMax'?: number
 
     /** 两次领取之间的硬下限（秒），默认 60，只防手滑连点 / 循环 bug */

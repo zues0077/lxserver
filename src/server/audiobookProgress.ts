@@ -145,6 +145,8 @@ export function setChapterProgress(username: string, input: {
     position: 0, duration: 0, updatedAt: 0, chapters: {},
   }
   const position = num(input.position)
+  // 无声明时长时 dur=0（server.ts 已过滤高码率短试听流时长）；此时不判「已播完」，
+  // 但仍保存 position 供续播，绝不清零。
   const duration = num(input.duration)
   // 播到 95% 视为已播完，续播时从头（与 Ting Reader 一致）
   const finished = duration > 0 && position / duration >= 0.95

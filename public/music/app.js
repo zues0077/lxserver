@@ -9758,7 +9758,12 @@ audio.addEventListener('timeupdate', () => {
             window._lastAbProgSave = now;
             try {
                 if (typeof window.AudiobookManager?.reportProgress === 'function') {
-                    window.AudiobookManager.reportProgress(window.currentPlayingSong._abProgress, current, duration);
+                    const meta = window.currentPlayingSong._abProgress;
+                    const chapter = (window.AudiobookManager.getState().chapters || []).find(c => String(c.id) === String(meta.chapterId));
+                    const rawDur = chapter ? (chapter.durationSec || chapter.duration) : '';
+                    const declaredSec = chapter ? (typeof rawDur === 'number' ? Math.floor(rawDur) : (String(rawDur).split(':').map(Number).every(Number.isFinite) ? String(rawDur).split(':').map(Number).reduce((a, b) => a * 60 + b, 0) : 0)) : 0;
+                    const isPreview = !!(window.currentPlayingSong._abIsPreview || (chapter && chapter.permission === 'preview'));
+                    window.AudiobookManager.reportProgress(meta, current, duration, { declaredSec, isPreview });
                 }
             } catch (_) {}
         }

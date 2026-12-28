@@ -159,7 +159,9 @@ async function detailKw(bookId: string, page: number): Promise<AudiobookDetail> 
       title: cleanText(it.name ?? `第${i + 1}集`),
       duration: normalizeDuration(it.interval || it.duration),
       source: 'kw' as const,
-      songInfo: it,
+      // 酷我有声书章节标记：server.ts 的 _abNoCrossBookSwitch 靠它识别「有声书章节禁止跨书换源」
+      // 并让取链失败返回 audiobookReason:'VIP_REQUIRED'，进而按业务域触发 cyp 按需领取。
+      songInfo: { ...it, _abKwChapter: true },
       needPay,
       permission: needPay ? 'vip' : 'free',
       payLabel: '酷我听书 VIP',

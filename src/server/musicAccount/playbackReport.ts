@@ -245,6 +245,8 @@ export interface PlaybackReportInput {
   durationSec?: number
   playlistId?: string
   playId?: string
+  /** 业务域：song=会员歌曲，audiobook=有声书章节（用于日志区分与验收 cyp 按需链路） */
+  category?: 'song' | 'audiobook'
   /** 已通过鉴权的用户名（路由层传入）；空表示未认证，由路由层拦截 */
   username?: string | null
 }
@@ -262,8 +264,67 @@ export interface PlaybackReportResult {
   reason?: string
 }
 
+/** 结构化事件日志：成功/失败/拒绝全记录，出问题时可直接按账号/原因回溯 */
+const EVENTS_FILE = 'playback-report-events.jsonl'
+const EVENTS_KEEP_DAYS = 14
+
+function appendEvent(rec: {
+  source: string
+  accountId?: string
+  songId?: string
+  seconds?: number
+  accepted: boolean
+  reported: boolean
+  reason?: string
+  detail?: string
+  category?: string
+}): void {
+  try {
+    const file = path.join(getMusicAccountDataDir(), EVENTS_FILE)
+    const line = JSON.stringify({
+      ts: new Date().toISOString(),
+      source: rec.source || '',
+      accountId: rec.accountId || '',
+      songId: rec.songId || '',
+      seconds: rec.seconds || 0,
+      accepted: rec.accepted,
+      reported: rec.reported,
+      ...(rec.reason ? { reason: rec.reason } : {}),
+      ...(rec.detail ? { detail: rec.detail } : {}),
+      ...(rec.category ? { category: rec.category } : {}),
+    }) + '\n'
+    fs.appendFileSync(file, line, { mode: 0o600 })
+    pruneEvents(file)
+  } catch (e: any) {
+    console.log(`[平台账号] 播放上报事件日志写入失败（忽略）：${e?.message || e}`)
+  }
+}
+
+/** 保留 14 天事件行，避免文件无限增长 */
+function pruneEvents(file: string): void {
+  try {
+    const stat = fs.statSync(file)
+    if (stat.size < 2 * 1024 * 1024) return
+    const lines = fs.readFileSync(file, 'utf-8').split('\n').filter(Boolean)
+    const cutoff = Date.now() - EVENTS_KEEP_DAYS * 24 * 3600_000
+    const kept = lines.filter(l => {
+      try { return Date.parse(JSON.parse(l).ts) >= cutoff } catch { return false }
+    })
+    fs.writeFileSync(file, kept.join('\n') + (kept.length ? '\n' : ''), { mode: 0o600 })
+  } catch { /* 忽略 */ }
+}
+
 function refuse(reason: string, seconds = 0, deduped = false): PlaybackReportResult {
   return { accepted: false, reported: false, seconds, deduped, reason }
+}
+
+/** 带日志的拒绝：前置拒绝此前全静默，出问题查不到原因 */
+function refuseWithLog(reason: string, input: PlaybackReportInput, seconds = 0, deduped = false, detail?: string): PlaybackReportResult {
+  const source = String(input.source || '').trim().toLowerCase()
+  const songId = String(input.songId || '')
+  console.log(`[平台账号] 播放上报拒绝｜source=${source || '-'}｜reason=${reason}｜歌=${songId || '-'}｜${seconds}s${detail ? `｜${detail}` : ''}`)
+  appendEvent({ source, songId, seconds, accepted: false, reported: false, reason, detail, category: input.category })
+  return refuse(reason, seconds, deduped)
 }
 
 /** 秒数上界夹取：≥minSeconds 才够格；≤durationSec；再夹到 600 秒（平台侧合理单次时长） */
@@ -284,19 +345,19 @@ export function clampReportSeconds(playedSeconds: any, durationSec: any, minSeco
 
 export async function reportPlayback(input: PlaybackReportInput): Promise<PlaybackReportResult> {
   const cfg = getPlaybackReportConfig()
-  if (!cfg.enabled) return refuse('switch_off')
+  if (!cfg.enabled) return refuseWithLog('switch_off', input)
   const source = String(input.source || '').trim().toLowerCase()
-  if (!source) return refuse('source_off')
+  if (!source) return refuseWithLog('source_off', input)
   // 白名单：只有显式开了的平台才上报（默认 wy 开、kglite 关，面板可手点）
-  if (cfg.sources[source] !== true) return refuse('source_off')
+  if (cfg.sources[source] !== true) return refuseWithLog('source_off', input)
   // 只认账号取链：sourceId 必须原样是 account:<source>
-  if (String(input.sourceId || '') !== `account:${source}`) return refuse('not_account_channel')
+  if (String(input.sourceId || '') !== `account:${source}`) return refuseWithLog('not_account_channel', input, 0, false, `sourceId=${input.sourceId || '-'}`)
   // 账号通道开关：总开关关掉后不该再往平台发
-  if (config()['musicAccount.enabled'] !== true) return refuse('account_channel_off')
+  if (config()['musicAccount.enabled'] !== true) return refuseWithLog('account_channel_off', input)
 
   const rawSongId = String(input.songId || '').trim()
   const songId = rawSongId.replace(/^wy_/, '')
-  if (source === 'wy' && !/^\d+$/.test(songId)) return refuse('bad_song_id')
+  if (source === 'wy' && !/^\d+$/.test(songId)) return refuseWithLog('bad_song_id', input)
   // 酷狗概念版：songId 是 32 位 hash（前端 kglite_<hash> / kg_<hash>），真正的上报 id 是 mxid
   // 酷狗标准版 kg：songId 可能是数字 mxid 或 32 位 hash，上报 id 统一是 mxid
   // 酷我 kw：songId 是数字 rid（时长上报按账号累计，rid 仅用于去重/日志）
@@ -305,44 +366,44 @@ export async function reportPlayback(input: PlaybackReportInput): Promise<Playba
   const stdHash = source === 'kg' ? normalizeKgliteHash(rawSongId) : ''
   if (source === 'kglite') {
     if (!mxid && /^\d+$/.test(songId)) mxid = Number(songId)
-    if (!mxid && !liteHash) return refuse('bad_song_id')
+    if (!mxid && !liteHash) return refuseWithLog('bad_song_id', input)
   }
   if (source === 'kg') {
     if (!mxid && /^\d+$/.test(songId)) mxid = Number(songId)
-    if (!mxid && !stdHash) return refuse('bad_song_id')
+    if (!mxid && !stdHash) return refuseWithLog('bad_song_id', input)
   }
   if (source === 'kw') {
-    if (!/^\d+$/.test(songId)) return refuse('bad_song_id')
+    if (!/^\d+$/.test(songId)) return refuseWithLog('bad_song_id', input)
   }
   // 咪咕畅听：按场景 modelId 上报点亮，去重键用 sceneId，不依赖歌曲 id
   let sceneId = ''
   if (source === 'mg') {
     sceneId = String(input.sceneId || '701000').trim() || '701000'
-    if (!MIGU_LISTEN_MODEL_IDS.has(sceneId)) return refuse('bad_scene_id')
+    if (!MIGU_LISTEN_MODEL_IDS.has(sceneId)) return refuseWithLog('bad_scene_id', input)
   }
   // QQ 音乐：songId 传数字 id 或 14 位 songmid（或去前缀 tx_ 后的 mid），去重键用它
   if (source === 'tx') {
     const txKey = String(input.songmid || rawSongId.replace(/^tx_/, '')).trim()
-    if (!/^\d+$/.test(txKey) && !/^[A-Za-z0-9]{10,20}$/.test(txKey)) return refuse('bad_song_id')
+    if (!/^\d+$/.test(txKey) && !/^[A-Za-z0-9]{10,20}$/.test(txKey)) return refuseWithLog('bad_song_id', input)
   }
   // 去重/冷却键：wy 用歌曲 id；kglite/kg 优先用 mxid（拿不到才退回 hash）；mg 用场景 id；tx 用 songId/mid
   const dedupeKey = source === 'mg'
     ? `scene${sceneId}`
     : ((source === 'kglite' || source === 'kg') ? (mxid ? `mx${mxid}` : `h${stdHash || liteHash}`) : (source === 'tx' ? songId.replace(/^tx_/, '') || songId : songId))
-  if (!dedupeKey) return refuse('bad_song_id')
+  if (!dedupeKey) return refuseWithLog('bad_song_id', input)
 
   const sec = clampReportSeconds(input.playedSeconds, input.durationSec, cfg.minSeconds)
-  if (!sec.ok) return refuse('too_short', sec.seconds)
+  if (!sec.ok) return refuseWithLog('too_short', input, sec.seconds)
 
-  if (!isUserAllowed(input.username)) return refuse('not_allowed')
+  if (!isUserAllowed(input.username)) return refuseWithLog('not_allowed', input, sec.seconds)
 
   const acct = pickPrimaryAccount(source)
-  if (!acct) return refuse('no_account')
+  if (!acct) return refuseWithLog('no_account', input, sec.seconds)
   const acctKey = `${source}|${acct.id}`
 
   const now = Date.now()
   const cool = cooldownUntil.get(acctKey) || 0
-  if (now < cool) return refuse('cooldown', sec.seconds)
+  if (now < cool) return refuseWithLog('cooldown', input, sec.seconds, false, `冷却至 ${new Date(cool).toLocaleTimeString('zh-CN', { hour12: false })}`)
 
   const sameKey = `${acctKey}|${dedupeKey}`
   const memSongAt = lastSongAt.get(sameKey) || 0
@@ -350,16 +411,16 @@ export async function reportPlayback(input: PlaybackReportInput): Promise<Playba
   const songAt = Math.max(memSongAt, ledSongAt)
   // 咪咕畅听按场景累计点亮（同一场景需多次上报才点亮），不做 30 分钟同歌冷却，由最小间隔约束频率
   if (source !== 'mg' && cfg.sameSongCooldownMinutes > 0 && songAt && now - songAt < cfg.sameSongCooldownMinutes * 60_000) {
-    return refuse('same_song_cooldown', sec.seconds, true)
+    return refuseWithLog('same_song_cooldown', input, sec.seconds, true, `剩余 ${Math.ceil((cfg.sameSongCooldownMinutes * 60_000 - (now - songAt)) / 1000)}s`)
   }
 
   const entry = todayEntry(source, acct.id)
-  if (entry && entry.count >= cfg.dailyLimit) return refuse('daily_limit', sec.seconds)
+  if (entry && entry.count >= cfg.dailyLimit) return refuseWithLog('daily_limit', input, sec.seconds, false, `account=${acct.id}`)
 
   const lastAt = lastReportAt.get(acctKey) || 0
   const minGapSec = source === 'mg' ? Math.max(cfg.minIntervalSeconds, 20) : cfg.minIntervalSeconds
   if (minGapSec > 0 && lastAt && now - lastAt < minGapSec * 1000) {
-    return refuse('rate_limited', sec.seconds)
+    return refuseWithLog('rate_limited', input, sec.seconds, false, `account=${acct.id}`)
   }
 
   const playlistId = String(input.playlistId || '0') || '0'
@@ -369,145 +430,73 @@ export async function reportPlayback(input: PlaybackReportInput): Promise<Playba
     const qNow = Date.now()
     const qSong = Math.max(lastSongAt.get(sameKey) || 0, Number(todayEntry(source, acct.id)?.songAt?.[dedupeKey] || 0))
     if (source !== 'mg' && cfg.sameSongCooldownMinutes > 0 && qSong && qNow - qSong < cfg.sameSongCooldownMinutes * 60_000) {
-      return refuse('same_song_cooldown', sec.seconds, true)
+      return refuseWithLog('same_song_cooldown', input, sec.seconds, true)
     }
     lastReportAt.set(acctKey, qNow)
+    const ok = (detail?: string): PlaybackReportResult => {
+      lastSongAt.set(sameKey, Date.now())
+      failCount.set(acctKey, 0)
+      recordReported(source, acct.id, acct.label, dedupeKey)
+      console.log(`[平台账号] 播放上报成功｜source=${source}｜${acct.label}（${acct.id}）｜歌 ${dedupeKey}｜${sec.seconds}s${input.category ? `｜${input.category}` : ''}${detail ? `｜${detail}` : ''}`)
+      appendEvent({ source, accountId: acct.id, songId: dedupeKey, seconds: sec.seconds, accepted: true, reported: true, detail, category: input.category })
+      return { accepted: true, reported: true, seconds: sec.seconds, deduped: false }
+    }
+    const failed = (reason: string, detail?: string): PlaybackReportResult => {
+      const fails = (failCount.get(acctKey) || 0) + 1
+      failCount.set(acctKey, fails)
+      if (fails >= FAIL_THRESHOLD) {
+        cooldownUntil.set(acctKey, Date.now() + FAIL_COOLDOWN_MS)
+        failCount.set(acctKey, 0)
+      }
+      console.log(`[平台账号] 播放上报失败｜source=${source}｜${acct.label}（${acct.id}）｜歌 ${dedupeKey}｜${sec.seconds}s｜reason=${reason}${detail ? `｜${detail}` : ''}`)
+      appendEvent({ source, accountId: acct.id, songId: dedupeKey, seconds: sec.seconds, accepted: false, reported: false, reason, detail, category: input.category })
+      return refuse(reason, sec.seconds)
+    }
     try {
       if (source === 'tx') {
         const r = await reportQqListening({ songId: rawSongId, songmid: input.songmid, playedSeconds: sec.seconds })
-        if (r.ok) {
-          lastSongAt.set(sameKey, Date.now())
-          failCount.set(acctKey, 0)
-          recordReported(source, acct.id, acct.label, dedupeKey)
-          console.log(`[平台账号] QQ播放上报｜${acct.label}（${acct.id}）｜歌 ${dedupeKey}｜${sec.seconds}s：成功（听歌行为+最近播放成对已发）`)
-          return { accepted: true, reported: true, seconds: sec.seconds, deduped: false }
-        }
+        if (r.ok) return ok('听歌行为+最近播放成对已发')
         // 未导入 App 凭证 / 微信登录已禁用：不计入熔断失败次数，直接回绝原因供前端提示
         if (r.reason === 'no_app_session' || r.reason === 'app_session_disabled' || r.reason === 'wx_login_disabled' || r.reason === 'track_meta_failed') {
-          return refuse(r.reason, sec.seconds)
+          return refuseWithLog(r.reason, input, sec.seconds, false, `account=${acct.id}`)
         }
-        const fails = (failCount.get(acctKey) || 0) + 1
-        failCount.set(acctKey, fails)
-        if (fails >= FAIL_THRESHOLD) {
-          cooldownUntil.set(acctKey, Date.now() + FAIL_COOLDOWN_MS)
-          failCount.set(acctKey, 0)
-        }
-        console.log(`[平台账号] QQ播放上报｜${acct.label}（${acct.id}）｜歌 ${dedupeKey}｜${sec.seconds}s：失败（reason=${r.reason}）`)
-        return refuse('upstream_failed', sec.seconds)
+        return failed('upstream_failed', `reason=${r.reason}`)
       }
       if (source === 'mg') {
         const r = await reportMiguListenFreely(acct.cookie, sec.seconds, sceneId, acct.uid)
-        if (r.ok) {
-          lastSongAt.set(sameKey, Date.now())
-          failCount.set(acctKey, 0)
-          recordReported(source, acct.id, acct.label, dedupeKey)
-          console.log(`[平台账号] 畅听上报｜${acct.label}（${acct.id}）｜场景 ${sceneId}｜${sec.seconds}s：成功（lightStatus=${r.lightStatus || '-'}）`)
-          return { accepted: true, reported: true, seconds: sec.seconds, deduped: false }
-        }
-        const fails = (failCount.get(acctKey) || 0) + 1
-        failCount.set(acctKey, fails)
-        if (fails >= FAIL_THRESHOLD) {
-          cooldownUntil.set(acctKey, Date.now() + FAIL_COOLDOWN_MS)
-          failCount.set(acctKey, 0)
-        }
-        console.log(`[平台账号] 畅听上报｜${acct.label}（${acct.id}）｜场景 ${sceneId}｜${sec.seconds}s：失败（status=${r.status} code=${r.code || '-'}）`)
-        return refuse('upstream_failed', sec.seconds)
+        if (r.ok) return ok(`场景 ${sceneId} lightStatus=${r.lightStatus || '-'}`)
+        return failed('upstream_failed', `status=${r.status} code=${r.code || '-'}`)
       }
       if (source === 'kw') {
         const r = await reportKuwoListening(acct.cookie, sec.seconds)
-        if (r.ok) {
-          lastSongAt.set(sameKey, Date.now())
-          failCount.set(acctKey, 0)
-          recordReported(source, acct.id, acct.label, dedupeKey)
-          console.log(`[平台账号] 酷我听歌上报｜${acct.label}（${acct.id}）｜歌 ${dedupeKey}｜${sec.seconds}s：成功（${r.chunks || 1} 片）`)
-          return { accepted: true, reported: true, seconds: sec.seconds, deduped: false }
-        }
-        if (r.reason === 'no_app_session') return refuse('no_app_session', sec.seconds)
-        const fails = (failCount.get(acctKey) || 0) + 1
-        failCount.set(acctKey, fails)
-        if (fails >= FAIL_THRESHOLD) {
-          cooldownUntil.set(acctKey, Date.now() + FAIL_COOLDOWN_MS)
-          failCount.set(acctKey, 0)
-        }
-        console.log(`[平台账号] 酷我听歌上报｜${acct.label}（${acct.id}）｜歌 ${dedupeKey}｜${sec.seconds}s：失败（reason=${r.reason}）`)
-        return refuse('upstream_failed', sec.seconds)
+        if (r.ok) return ok(`${r.chunks || 1} 片`)
+        if (r.reason === 'no_app_session') return refuseWithLog('no_app_session', input, sec.seconds, false, `account=${acct.id}`)
+        return failed('upstream_failed', `reason=${r.reason}`)
       }
       if (source === 'kg') {
         // mxid 缺失时按 hash 现查（老歌单/其它入口来的歌没有 albumAudioId）
         if (!mxid && stdHash) mxid = await lookupAlbumAudioId(stdHash, acct.cookie)
-        if (!mxid) {
-          console.log(`[平台账号] 酷狗标准版播放上报｜${acct.label}（${acct.id}）｜歌 ${dedupeKey}｜${sec.seconds}s：失败（查不到 mxid）`)
-          return refuse('missing_mxid', sec.seconds)
-        }
+        if (!mxid) return failed('missing_mxid', '查不到 mxid')
         const r = await reportKugouStdPlay(acct.cookie, mxid, { playedSeconds: sec.seconds })
-        if (r.ok) {
-          lastSongAt.set(`${acctKey}|mx${mxid}`, Date.now())
-          lastSongAt.set(sameKey, Date.now())
-          failCount.set(acctKey, 0)
-          recordReported(source, acct.id, acct.label, `mx${mxid}`)
-          console.log(`[平台账号] 酷狗标准版播放上报｜${acct.label}（${acct.id}）｜mxid ${mxid}｜${sec.seconds}s：成功`)
-          return { accepted: true, reported: true, seconds: sec.seconds, deduped: false }
-        }
-        if (r.reason === 'no_app_token') return refuse('no_app_token', sec.seconds)
-        const fails = (failCount.get(acctKey) || 0) + 1
-        failCount.set(acctKey, fails)
-        if (fails >= FAIL_THRESHOLD) {
-          cooldownUntil.set(acctKey, Date.now() + FAIL_COOLDOWN_MS)
-          failCount.set(acctKey, 0)
-        }
-        console.log(`[平台账号] 酷狗标准版播放上报｜${acct.label}（${acct.id}）｜mxid ${mxid}｜${sec.seconds}s：失败（status=${r.status ?? '-'} error_code=${r.errorCode ?? '-'}）`)
-        return refuse('upstream_failed', sec.seconds)
+        if (r.ok) return ok(`mxid ${mxid}`)
+        if (r.reason === 'no_app_token') return refuseWithLog('no_app_token', input, sec.seconds, false, `account=${acct.id}`)
+        return failed('upstream_failed', `status=${r.status ?? '-'} error_code=${r.errorCode ?? '-'}`)
       }
       if (source === 'kglite') {
         // mxid 缺失时按 hash 现查（老歌单/其它入口来的歌没有 albumAudioId）
         if (!mxid && liteHash) mxid = await lookupAlbumAudioId(liteHash, acct.cookie)
-        if (!mxid) {
-          console.log(`[平台账号] 播放上报｜${acct.label}（${acct.id}）｜歌 ${dedupeKey}｜${sec.seconds}s：失败（查不到 mxid）`)
-          return refuse('missing_mxid', sec.seconds)
-        }
+        if (!mxid) return failed('missing_mxid', '查不到 mxid')
         lastSongAt.set(`${acctKey}|mx${mxid}`, Date.now())
         lastSongAt.set(sameKey, Date.now())
         const r = await reportLitePlay(acct.cookie, mxid, { playedSeconds: sec.seconds })
-        if (r.ok) {
-          failCount.set(acctKey, 0)
-          recordReported(source, acct.id, acct.label, `mx${mxid}`)
-          console.log(`[平台账号] 播放上报｜${acct.label}（${acct.id}）｜mxid ${mxid}｜${sec.seconds}s：成功${r.bp ? `（bp=${r.bp}）` : ''}`)
-          return { accepted: true, reported: true, seconds: sec.seconds, deduped: false }
-        }
-        const fails = (failCount.get(acctKey) || 0) + 1
-        failCount.set(acctKey, fails)
-        if (fails >= FAIL_THRESHOLD) {
-          cooldownUntil.set(acctKey, Date.now() + FAIL_COOLDOWN_MS)
-          failCount.set(acctKey, 0)
-        }
-        console.log(`[平台账号] 播放上报｜${acct.label}（${acct.id}）｜mxid ${mxid}｜${sec.seconds}s：失败（status=${r.status ?? '-'} error_code=${r.errorCode ?? '-'}）`)
-        return refuse('upstream_failed', sec.seconds)
+        if (r.ok) return ok(`mxid ${mxid}${r.bp ? ` bp=${r.bp}` : ''}`)
+        return failed('upstream_failed', `status=${r.status ?? '-'} error_code=${r.errorCode ?? '-'}`)
       }
       const r = await reportNeteasePlay(acct.cookie, songId, playlistId, sec.seconds)
-      if (r.ok) {
-        lastSongAt.set(sameKey, Date.now())
-        failCount.set(acctKey, 0)
-        recordReported(source, acct.id, acct.label, dedupeKey)
-        console.log(`[平台账号] 播放上报｜${acct.label}（${acct.id}）｜歌 ${songId}｜${sec.seconds}s：成功`)
-        return { accepted: true, reported: true, seconds: sec.seconds, deduped: false }
-      }
-      const fails = (failCount.get(acctKey) || 0) + 1
-      failCount.set(acctKey, fails)
-      if (fails >= FAIL_THRESHOLD) {
-        cooldownUntil.set(acctKey, Date.now() + FAIL_COOLDOWN_MS)
-        failCount.set(acctKey, 0)
-      }
-      console.log(`[平台账号] 播放上报｜${acct.label}（${acct.id}）｜歌 ${songId}｜${sec.seconds}s：失败（start=${r.startCode ?? '-'} play=${r.playCode ?? '-'}）`)
-      return refuse('upstream_failed', sec.seconds)
+      if (r.ok) return ok('')
+      return failed('upstream_failed', `start=${r.startCode ?? '-'} play=${r.playCode ?? '-'}`)
     } catch (e: any) {
-      const fails = (failCount.get(acctKey) || 0) + 1
-      failCount.set(acctKey, fails)
-      if (fails >= FAIL_THRESHOLD) {
-        cooldownUntil.set(acctKey, Date.now() + FAIL_COOLDOWN_MS)
-        failCount.set(acctKey, 0)
-      }
-      console.log(`[平台账号] 播放上报｜${acct.label}（${acct.id}）｜歌 ${dedupeKey}｜${sec.seconds}s：异常（${e?.message || e}）`)
-      return refuse('upstream_failed', sec.seconds)
+      return failed('upstream_failed', `异常 ${e?.message || e}`)
     }
   })
 }

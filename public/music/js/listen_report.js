@@ -219,6 +219,9 @@
         } catch (e) {
             return;
         }
+        var snap = snapshotContext();
+        var category = (snap.source === 'kw' && (typeof currentSourceType !== 'undefined' && currentSourceType === 'audiobook'))
+            ? 'audiobook' : 'song';
         var body = JSON.stringify({
             source: snap.source,
             sourceId: snap.sourceId,
@@ -230,6 +233,7 @@
             durationSec: snap.durationSec || 0,
             playlistId: '0',
             playId: snap.sourceId + '|' + snap.songId + '|' + todayKey(),
+            category: category,
         });
         try {
             fetch(REPORT_PATH, { method: 'POST', headers: headers, body: body, credentials: 'same-origin' })

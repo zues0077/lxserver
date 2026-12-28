@@ -29,8 +29,10 @@ import {
 export interface KuwoFreeModeConfig {
   enabled: boolean
   lane: KuwoFreeLane
+  /** 按需路径启用的账本：freemium=会员歌曲、cyp=听书/小说、music=歌曲广告账（默认关） */
+  lanes: Record<KuwoFreeLane, boolean>
   mode: 'ondemand' | 'schedule' | 'both'
-  /** 每日领取次数上限；0 = 不限 */
+  /** 每日领取次数上限（按 lane 分别计）；0 = 不限 */
   dailyMax: number
   /** 两次领取之间的硬下限（秒）；只防连点，不做业务节流 */
   minGapSeconds: number
@@ -66,10 +68,22 @@ function readMode(): 'ondemand' | 'schedule' | 'both' {
   return 'ondemand'
 }
 
+function readLanes(): Record<KuwoFreeLane, boolean> {
+  const raw = config()['musicAccount.kw.freeMode.lanes']
+  const out: Record<KuwoFreeLane, boolean> = { freemium: true, cyp: true, music: false }
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    for (const lane of ['freemium', 'cyp', 'music'] as KuwoFreeLane[]) {
+      if (typeof raw[lane] === 'boolean') out[lane] = raw[lane]
+    }
+  }
+  return out
+}
+
 export function getKuwoFreeModeConfig(): KuwoFreeModeConfig {
   return {
     enabled: config()['musicAccount.kw.freeMode.enabled'] === true,
     lane: readLane(),
+    lanes: readLanes(),
     mode: readMode(),
     // 0 = 不限（合法值，别用 || 兜底把 0 吃掉）
     dailyMax: num('musicAccount.kw.freeMode.dailyMax', 0, 0, 99),
@@ -152,8 +166,9 @@ function pruneLedger(data: KuwoFreeLedgerFile): void {
   for (const k of keys.slice(0, keys.length - KEEP_DAYS)) delete data.days[k]
 }
 
-function todayEntries(): KuwoFreeLedgerEntry[] {
-  return readLedger().days[dayKey()]?.entries || []
+function todayEntries(lane?: KuwoFreeLane): KuwoFreeLedgerEntry[] {
+  const all = readLedger().days[dayKey()]?.entries || []
+  return lane ? all.filter(e => e.lane === lane) : all
 }
 
 function appendEntry(entry: KuwoFreeLedgerEntry): void {
@@ -176,7 +191,7 @@ const HAS_TIME_MARGIN_MS = 60_000
 export interface KuwoFreeClaimOutcome {
   ok: boolean
   /** 没领的原因：has_time=还有免费时长 / daily_max=今日到上限 / min_gap=间隔太短 / disabled / no_account / no_uid */
-  skipped?: 'has_time' | 'daily_max' | 'min_gap' | 'disabled' | 'no_account' | 'no_uid' | 'busy'
+  skipped?: 'has_time' | 'daily_max' | 'min_gap' | 'disabled' | 'lane_disabled' | 'no_account' | 'no_uid' | 'busy'
   gainedMinutes?: number
   endTime?: number
   dayRemain?: number
@@ -184,7 +199,8 @@ export interface KuwoFreeClaimOutcome {
   error?: string
 }
 
-let claimInflight = false
+/** 按 lane 加锁：歌曲(freemium) 与听书(cyp) 同时触发时互不阻塞 */
+const claimInflight = new Set<KuwoFreeLane>()
 
 /**
  * 领一次（两条路径的唯一入口）。
@@ -205,18 +221,25 @@ export async function claimKuwoFreeMode(opts: {
     console.log(`[平台账号] 酷我畅听｜跳过：总开关未开（source=${opts.source}）`)
     return { ok: false, skipped: 'disabled' }
   }
+  if (opts.source !== 'manual' && cfg.lanes[lane] !== true) {
+    console.log(`[平台账号] 酷我畅听｜跳过：lane=${lane} 未启用（按需账本开关）`)
+    return { ok: false, skipped: 'lane_disabled' }
+  }
   if (!store.hasAccount('kw')) return { ok: false, skipped: 'no_account' }
   const cookie = opts.itemId ? store.getCookieOf('kw', opts.itemId) : store.getCookie('kw')
   const uid = parseUid(cookie)
   if (!uid) return { ok: false, skipped: 'no_uid', error: '酷我账号 Cookie 里没有可用 uid' }
-  if (claimInflight) return { ok: false, skipped: 'busy' }
-  claimInflight = true
+  if (claimInflight.has(lane)) {
+    console.log(`[平台账号] 酷我畅听｜跳过：lane=${lane} 已有领取在进行中（busy）`)
+    return { ok: false, skipped: 'busy' }
+  }
+  claimInflight.add(lane)
   try {
-    // ① 本地账本闸：今天领过几次 / 上次什么时候领的（重启不丢）
-    const today = todayEntries()
+    // ① 本地账本闸（按 lane 独立计次）：今天领过几次 / 上次什么时候领的（重启不丢）
+    const today = todayEntries(lane)
     if (cfg.dailyMax > 0 && today.length >= cfg.dailyMax) {
-      console.log(`[平台账号] 酷我畅听｜跳过：今日已领 ${today.length} 次，达到上限 ${cfg.dailyMax}`)
-      return { ok: false, skipped: 'daily_max', error: `今日已领 ${today.length} 次，达到上限 ${cfg.dailyMax}` }
+      console.log(`[平台账号] 酷我畅听｜跳过：lane=${lane} 今日已领 ${today.length} 次，达到上限 ${cfg.dailyMax}`)
+      return { ok: false, skipped: 'daily_max', error: `lane=${lane} 今日已领 ${today.length} 次，达到上限 ${cfg.dailyMax}` }
     }
     const lastAt = today.length ? today[today.length - 1].at : 0
     if (lastAt && Date.now() - lastAt < cfg.minGapSeconds * 1000) {
@@ -268,20 +291,20 @@ export async function claimKuwoFreeMode(opts: {
       dayRemain: res.dayRemain,
     }
   } finally {
-    claimInflight = false
+    claimInflight.delete(lane)
   }
 }
 
 /**
- * 按需路径的挂钩点：lxserver 用平台账号取链失败、且当场复核确认
- * 「登录正常但 isVip=false」时（index.ts 的 probeAccountAfterFailure）调用一次。
+ * 按需路径的挂钩点：按业务域选账本（歌曲 → freemium，听书 → cyp）。
  *
- * 只对酷我生效；没开开关 / 模式不含 ondemand 时静默跳过，绝不抛错打断取链链路。
+ * 只对酷我生效；没开开关 / 模式不含 ondemand / 对应 lane 未启用时静默跳过，绝不抛错打断取链链路。
  */
-export function maybeClaimKuwoFreeModeOnDemand(id: string): void {
+export function maybeClaimKuwoFreeModeOnDemand(id: string, lane?: KuwoFreeLane): void {
   if (id !== 'kw') return
   const cfg = getKuwoFreeModeConfig()
-  console.log(`[平台账号] 酷我畅听｜按需入口 id=${id} enabled=${cfg.enabled} mode=${cfg.mode} lane=${cfg.lane}`)
+  const target = lane || cfg.lane
+  console.log(`[平台账号] 酷我畅听｜按需入口 id=${id} lane=${target} enabled=${cfg.enabled} mode=${cfg.mode} laneEnabled=${cfg.lanes[target]}`)
   if (!cfg.enabled) {
     console.log(`[平台账号] 酷我畅听｜按需跳过：总开关未开`)
     return
@@ -290,7 +313,11 @@ export function maybeClaimKuwoFreeModeOnDemand(id: string): void {
     console.log(`[平台账号] 酷我畅听｜按需跳过：模式不含 ondemand（${cfg.mode}）`)
     return
   }
-  void claimKuwoFreeMode({ source: 'ondemand' }).catch((e: any) => {
+  if (cfg.lanes[target] !== true) {
+    console.log(`[平台账号] 酷我畅听｜按需跳过：lane=${target} 未启用`)
+    return
+  }
+  void claimKuwoFreeMode({ source: 'ondemand', lane: target }).catch((e: any) => {
     console.log(`[平台账号] 酷我畅听按需领取出错（忽略）：${e?.message || e}`)
   })
 }
@@ -374,7 +401,7 @@ export async function runKuwoFreeModeRound(): Promise<KuwoFreeRoundReport> {
           const remain = probed.endTime ? probed.endTime - Date.now() : 0
           if (remain >= cfg.targetHours * 3600_000) break
         }
-        outcome = await claimKuwoFreeMode({ source: 'schedule', itemId: item.id })
+        outcome = await claimKuwoFreeMode({ source: 'schedule', itemId: item.id, lane: cfg.lane })
         if (!outcome.ok) break
         if (cfg.targetHours <= 0) break
         // 两次之间随机错峰 300~420 秒，防止把 endTime 一次推到 months 之后
@@ -444,7 +471,7 @@ export async function getKuwoFreeModeState(): Promise<KuwoFreeModeState> {
     const r = await probeLane(uid, lane)
     lanes[lane] = r
   }
-  const today = todayEntries()
+  const today = todayEntries().filter(e => e.lane === cfg.lane)
   return {
     configured: Boolean(cookie),
     config: cfg,

@@ -300,12 +300,13 @@ export function noteSodaAnonymousLink(via?: string): void {
   probeAccountAfterFailure('soda')
 }
 
-function probeAccountAfterFailure(id: string): void {
-  const last = lastAuthProbeAt.get(id) ?? 0
+export function probeAccountAfterFailure(id: string, opts?: { category?: 'song' | 'audiobook'; itemId?: string }): void {
+  const laneKey = `${id}|${opts?.category || 'song'}|${opts?.itemId || ''}`
+  const last = lastAuthProbeAt.get(laneKey) ?? 0
   if (Date.now() - last < AUTH_PROBE_COOLDOWN_MS) return
-  lastAuthProbeAt.set(id, Date.now())
+  lastAuthProbeAt.set(laneKey, Date.now())
 
-  void verifyAccount(id)
+  void verifyAccount(id, opts?.itemId)
     .then(info => {
       const name = getPlatform(id)?.name ?? id
       if (info.ok) {
@@ -316,7 +317,8 @@ function probeAccountAfterFailure(id: string): void {
           notVipHintAt.set(id, Date.now())
           console.log(`[平台账号] ${name} 取链失败，但登录态正常且为非会员 —— 按「会员权益不足」提示，不标失效、不换号`)
           // 酷我：无听歌权限时按需触发一次「免费畅听」领取（有免费时长就停，不重复领）
-          if (id === 'kw') maybeClaimKuwoFreeModeOnDemand(id)
+          // 按业务域选账本：有声书章节 → cyp（听书会员）；会员歌曲 → freemium。
+          if (id === 'kw') maybeClaimKuwoFreeModeOnDemand(id, opts?.category === 'audiobook' ? 'cyp' : 'freemium')
         }
         return
       }

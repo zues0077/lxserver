@@ -6209,12 +6209,27 @@ class App {
                                <input type="checkbox" id="kw-free-enabled" ${kwFreeEnabled ? 'checked' : ''}
                                    onchange="app.saveKuwoFreeMode()"> 自动领取免费畅听时长
                            </label>
-                           <label class="music-acc-auto-field">领取账本
+                           <label class="music-acc-auto-field">手动/定时账本
                                <select id="kw-free-lane" onchange="app.saveKuwoFreeMode()">
                                    <option value="freemium" ${kwFree.lane === 'freemium' ? 'selected' : ''}>freemium · 会员歌曲（30分×99次，推荐）</option>
-                                   <option value="cyp" ${kwFree.lane === 'cyp' ? 'selected' : ''}>cyp · 听书/畅听会员（30分×50次）</option>
+                                   <option value="cyp" ${kwFree.lane === 'cyp' ? 'selected' : ''}>cyp · 听书/小说（30分×50次）</option>
                                    <option value="music" ${kwFree.lane === 'music' ? 'selected' : ''}>music · App广告畅听（慎用）</option>
                                </select>
+                           </label>
+                           <label class="music-acc-auto-field music-acc-auto-field--switch"
+                               title="按需路径启用的账本：歌曲非会员触发 freemium，有声书 VIP_REQUIRED 触发 cyp">
+                               <input type="checkbox" id="kw-free-lane-freemium" ${kwFree.lanes?.freemium !== false ? 'checked' : ''}
+                                   onchange="app.saveKuwoFreeMode()"> 按需·歌曲(freemium)
+                           </label>
+                           <label class="music-acc-auto-field music-acc-auto-field--switch"
+                               title="有声书功能栏酷我源必需：章节 VIP_REQUIRED 时按 cyp 领听书时长">
+                               <input type="checkbox" id="kw-free-lane-cyp" ${kwFree.lanes?.cyp !== false ? 'checked' : ''}
+                                   onchange="app.saveKuwoFreeMode()"> 按需·听书(cyp)
+                           </label>
+                           <label class="music-acc-auto-field music-acc-auto-field--switch"
+                               title="App 广告畅听账，发放不稳（首发整天、后续 singleTime=0 仍扣次数），默认关">
+                               <input type="checkbox" id="kw-free-lane-music" ${kwFree.lanes?.music === true ? 'checked' : ''}
+                                   onchange="app.saveKuwoFreeMode()"> 按需·广告(music)
                            </label>
                            <label class="music-acc-auto-field">触发模式
                                <select id="kw-free-mode" onchange="app.saveKuwoFreeMode()">
@@ -6223,7 +6238,7 @@ class App {
                                    <option value="both" ${kwFree.mode === 'both' ? 'selected' : ''}>两者都开</option>
                                </select>
                            </label>
-                           <label class="music-acc-auto-field">每日上限（0=不限）
+                           <label class="music-acc-auto-field" title="每日上限（按三本账分别计）：0=不限">每日上限（0=不限，按账分计）
                                <input type="number" id="kw-free-daily-max" min="0" max="99" step="1" value="${typeof kwFree.dailyMax === 'number' ? kwFree.dailyMax : 0}"
                                    onchange="app.saveKuwoFreeMode()">
                            </label>
@@ -7340,6 +7355,11 @@ class App {
         const body = {
             kwFreeModeEnabled: !!(document.getElementById('kw-free-enabled') || {}).checked,
             kwFreeModeLane: (document.getElementById('kw-free-lane') || {}).value,
+            kwFreeModeLanes: {
+                freemium: !!(document.getElementById('kw-free-lane-freemium') || {}).checked,
+                cyp: !!(document.getElementById('kw-free-lane-cyp') || {}).checked,
+                music: !!(document.getElementById('kw-free-lane-music') || {}).checked,
+            },
             kwFreeModeMode: (document.getElementById('kw-free-mode') || {}).value,
             kwFreeModeDailyMax: numOf('kw-free-daily-max', 0),
             kwFreeModeMinGapSeconds: numOf('kw-free-min-gap', 60),

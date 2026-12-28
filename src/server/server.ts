@@ -9706,10 +9706,23 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                 res.end(JSON.stringify({ success: true }))
                 return
               }
+              // G7-06：试听片段不是整集，门禁掉进度（避免流结尾 95% 判据误标「已播完」并清零断点）
+              if (b.isPreview === true) {
+                res.writeHead(200, { 'Content-Type': 'application/json' })
+                res.end(JSON.stringify({ success: true, skipped: 'preview' }))
+                return
+              }
+              // G7-06：声明时长（/detail）优先于流时长；无声明时长且流时长明显过短（<60s）时
+              // 不把流时长当分母，避免高码率短试听被误判「已播完」。
+              const declaredSec = Number(b.declaredSec)
+              const streamSec = Number(b.duration)
+              const dur = Number.isFinite(declaredSec) && declaredSec > 0
+                ? declaredSec
+                : (Number.isFinite(streamSec) && streamSec >= 60 ? streamSec : 0)
               const saved = setChapterProgress(username, {
                 source: b.source, bookId: b.bookId, title: b.title,
                 chapterId: b.chapterId, chapterTitle: b.chapterTitle,
-                position: b.position, duration: b.duration,
+                position: b.position, duration: dur,
               })
               res.writeHead(200, { 'Content-Type': 'application/json' })
               res.end(JSON.stringify({ success: !!saved, book: saved }))
@@ -11373,6 +11386,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           let sseFailed = false
           // 有声书章节禁止跨书换源：即使 JSON 解析或 ID 补全阶段提前抛错，也要给前端结构化 UNAVAILABLE
           let _abNoCrossBookSwitch = false
+          let _abSongInfo: any = null
           const pushProgress = async (attempt: any, retries = 10): Promise<void> => {
             if (!reqId || sseFailed) return
             if (musicProgressClients.has(reqId)) {
@@ -11398,7 +11412,8 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             const source = songInfo.source
             // 有声书章节禁止跨书换源：章节 songInfo 无 singer、name 多为「第X集」，
             // 按「歌名+歌手」全网匹配极易命中别书/别歌（#P1-5）。上游失败就如实报错，由前端标单章不可用。
-            _abNoCrossBookSwitch = !!(songInfo && (songInfo._abProgress || songInfo._qqAudiobookAlbumId || songInfo._mgAudiobook || songInfo._gwChapterId || songInfo._tingChapterId || songInfo._abOfflineChapter))
+            _abNoCrossBookSwitch = !!(songInfo && (songInfo._abProgress || songInfo._qqAudiobookAlbumId || songInfo._mgAudiobook || songInfo._gwChapterId || songInfo._tingChapterId || songInfo._abOfflineChapter || songInfo._abKwChapter))
+            _abSongInfo = songInfo
 
             // 缺平台 ID 先补一次（歌单导入 / 本地文件 / 第三方同步的曲子只有名字）。（歌单导入 / 本地文件 / 第三方同步的曲子只有名字）。
             // 不补的话，公开自定义源和平台账号都会报「缺少 songId/songmid/rid」，
@@ -12123,6 +12138,13 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               : ''
             // G9-1：有声书章节取链失败回填统计（不新增上游请求）
             if (abReason) audiobookStats.recordUrlFail(abReason)
+            // 酷我有声书章节 VIP_REQUIRED：走登录态复查 + 30min 节流后按业务域触发 cyp 按需领取
+            // （放在返回 500 之前，不打断原有错误响应，内部永不抛错）
+            if (abReason === 'VIP_REQUIRED' && _abSongInfo?.source === 'kw') {
+              try {
+                musicAccount.probeAccountAfterFailure('kw', { category: 'audiobook' })
+              } catch { /* 忽略，不影响错误返回 */ }
+            }
             // [Fix] Return 500 but with specific error JSON to let frontend show detailed toast
             res.writeHead(500, { 'Content-Type': 'application/json' })
             res.end(JSON.stringify({
@@ -13149,6 +13171,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
       if (pathname === '/api/music/playback/report' && req.method === 'POST') {
         const username = verifyUserAuth(req)
         if (!username) {
+          console.warn('[平台账号] 播放上报拒绝｜source=-｜reason=unauthorized｜401 未认证')
           res.writeHead(401, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
           return
@@ -13951,6 +13974,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             // 酷我免费畅听：三本账 + 唯一闸门（有免费时长就停）
             'musicAccount.kw.freeMode.enabled': global.lx.config['musicAccount.kw.freeMode.enabled'] === true,
             'musicAccount.kw.freeMode.lane': musicAccount.getKuwoFreeModeConfig().lane,
+            'musicAccount.kw.freeMode.lanes': musicAccount.getKuwoFreeModeConfig().lanes,
             'musicAccount.kw.freeMode.mode': musicAccount.getKuwoFreeModeConfig().mode,
             'musicAccount.kw.freeMode.dailyMax': musicAccount.getKuwoFreeModeConfig().dailyMax,
             'musicAccount.kw.freeMode.minGapSeconds': musicAccount.getKuwoFreeModeConfig().minGapSeconds,
@@ -15406,6 +15430,14 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               const l = patch.kwFreeModeLane.toLowerCase()
               global.lx.config['musicAccount.kw.freeMode.lane'] = (l === 'cyp' || l === 'music') ? l : 'freemium'
             }
+            if (patch.kwFreeModeLanes && typeof patch.kwFreeModeLanes === 'object' && !Array.isArray(patch.kwFreeModeLanes)) {
+              const prev = global.lx.config['musicAccount.kw.freeMode.lanes'] || {}
+              const next: Record<string, boolean> = { ...prev }
+              for (const lane of ['freemium', 'cyp', 'music']) {
+                if (typeof patch.kwFreeModeLanes[lane] === 'boolean') next[lane] = patch.kwFreeModeLanes[lane]
+              }
+              global.lx.config['musicAccount.kw.freeMode.lanes'] = next
+            }
             if (typeof patch.kwFreeModeMode === 'string') {
               const m = patch.kwFreeModeMode.toLowerCase()
               global.lx.config['musicAccount.kw.freeMode.mode'] = (m === 'schedule' || m === 'both') ? m : 'ondemand'
@@ -15614,6 +15646,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               // 酷我免费畅听
               kwFreeModeEnabled: musicAccount.getKuwoFreeModeConfig().enabled,
               kwFreeModeLane: musicAccount.getKuwoFreeModeConfig().lane,
+              kwFreeModeLanes: musicAccount.getKuwoFreeModeConfig().lanes,
               kwFreeModeMode: musicAccount.getKuwoFreeModeConfig().mode,
               kwFreeModeDailyMax: musicAccount.getKuwoFreeModeConfig().dailyMax,
               kwFreeModeMinGapSeconds: musicAccount.getKuwoFreeModeConfig().minGapSeconds,

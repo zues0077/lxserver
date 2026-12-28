@@ -182,12 +182,19 @@
     }
 
     // 播放器 timeupdate 节流调用；上报当前章播放秒数（仅登录用户，后端鉴权）
-    function reportProgress(meta, position, duration) {
+    // G7-06：duration 可能是高码率短试听的流时长（388KB 片段 ≈ 24s），而 /detail 声明时长缺失。
+    // 直接把流时长当分母上报，播到 95% 会被后端判「已播完」并清零断点。
+    // 这里带 declaredSec（/detail 声明时长）和 isPreview，供后端做分母校正 / 门禁。
+    function reportProgress(meta, position, duration, opts) {
         if (!meta || !meta.source || !meta.bookId || !meta.chapterId) return
+        const declaredSec = opts && Number(opts.declaredSec) > 0 ? Math.floor(Number(opts.declaredSec)) : 0
+        const isPreview = !!(opts && opts.isPreview)
         void apiProgress({
             source: meta.source, bookId: meta.bookId, title: meta.bookTitle,
             chapterId: meta.chapterId, chapterTitle: meta.chapterTitle,
             position: Math.floor(position), duration: Math.floor(duration),
+            declaredSec,
+            isPreview,
         })
     }
 
@@ -1307,7 +1314,12 @@
             : bound
                 ? `该章节需「${payLabelOfChapter(c)}」或单独购买，当前账号权益可能不含本专辑`
                 : `该章节需「${payLabelOfChapter(c)}」，可在平台账号页绑定会员账号后播放`
-        toast('warning', msg + '；平台看广告权益需在各平台 App 内领取，不支持代领有声书会员')
+        // 酷我 cyp 账（听书会员 30 分钟 × 50 次/天）已按业务域接入按需领取：
+        // 提示按「按需·听书(cyp)」开关动态显示，不再无条件说「不支持代领」。
+        const kwCypTip = (c.source === 'kw' || state.detail?.source === 'kw' || state.source === 'kw')
+            ? '；可在「平台账号 → 免费畅听 · 酷我」开启「按需·听书(cyp)」，听书章节权益不足时自动领取 30 分钟'
+            : '；平台看广告权益需在各平台 App 内领取，不支持代领有声书会员'
+        toast('warning', msg + kwCypTip)
         // B11 尾巴：低频节流刷新能力位，避免重登/失效后一直用旧状态
         refreshCapabilitiesThrottled()
         const btn = $('ab-account-locked')
