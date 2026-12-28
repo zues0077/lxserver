@@ -359,6 +359,18 @@ declare namespace LX {
 'musicAccount.kw.freeMode.accountGapMinSeconds'?: number
 'musicAccount.kw.freeMode.accountGapMaxSeconds'?: number
 
+    /** 咪咕 AI豆自动兑换 1 天天籁体验会员：总开关（默认 false） */
+    'musicAccount.mg.aiBean.enabled'?: boolean
+    /** 自动兑换阈值（豆数，默认 5） */
+    'musicAccount.mg.aiBean.minBeans'?: number
+    /** 自动路径两次兑换最短间隔（秒） */
+    'musicAccount.mg.aiBean.minGapSeconds'?: number
+    /** 自动任务每天几点起跑（0-23） */
+    'musicAccount.mg.aiBean.startHour'?: number
+    /** 多账号随机错峰区间（秒） */
+    'musicAccount.mg.aiBean.accountGapMinSeconds'?: number
+    'musicAccount.mg.aiBean.accountGapMaxSeconds'?: number
+
     /** 播放层听歌时长上报（一期 wy）：总开关，默认开 */
     'musicAccount.playbackReport.enabled'?: boolean
     /** 分平台开关：{ wy: true }，一期只开 wy */

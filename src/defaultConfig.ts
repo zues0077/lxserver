@@ -122,6 +122,15 @@ const config: LX.Config = {
   'musicAccount.kw.freeMode.accountGapMinSeconds': 60, // 定时路径多账号间随机错峰下限（秒）
   'musicAccount.kw.freeMode.accountGapMaxSeconds': 600, // 定时路径多账号间随机错峰上限（秒）
 
+  // 咪咕 AI豆兑换 1 天天籁体验会员（2026-12-28 真机签名逐字节对拍）：
+  // 先读 /act-jbzx/song-task/v2.0 攒豆数，够 minBeans 再查 prize-and-status，最后打 member/redeem。
+  'musicAccount.mg.aiBean.enabled': false, // 自动兑换总开关（默认关，需手动打开）
+  'musicAccount.mg.aiBean.minBeans': 5, // 自动兑换阈值（真机 5 豆兑 1 天体验会员）
+  'musicAccount.mg.aiBean.minGapSeconds': 300, // 自动路径两次兑换最短间隔（秒）
+  'musicAccount.mg.aiBean.startHour': 8, // 自动任务每天几点起跑（0-23）
+  'musicAccount.mg.aiBean.accountGapMinSeconds': 60, // 多账号随机错峰下限（秒）
+  'musicAccount.mg.aiBean.accountGapMaxSeconds': 600, // 多账号随机错峰上限（秒）
+
   // 网易云每日签到领奖（低风险、幂等）：云贝签到/连签奖励/黑胶乐签/成长值/已完成任务领奖
   // 与「启用账号取链」开关解耦：这是账号自身权益维护，关掉取链也应照常领。
   'musicAccount.netease.benefitsEnabled': true, // 每日签到领奖总开关

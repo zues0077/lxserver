@@ -2368,6 +2368,11 @@ export type { KuwoFreeModeConfig, KuwoFreeModeState, KuwoFreeClaimOutcome, KuwoF
 export type { KuwoFreeLane } from './resolvers/kuwoFreeMode'
 export { probeKugouStdFreeMode } from './resolvers/kugouStdFreeMode'
 
+// ---- 咪咕 AI豆兑换 1 天天籁体验会员 ----
+export { claimMiguAiBean, getMiguAiBeanState, runMiguAiBeanRound, scheduleNextMiguAiBean, rescheduleMiguAiBean, getMiguAiBeanConfig } from './miguAiBeanSchedule'
+export type { MiguAiBeanConfig, MiguAiBeanState } from './miguAiBeanSchedule'
+export { fetchMiguAiBeanTasks, redeemMiguAiBean } from './miguAiBean'
+
 // ---- 浏览器扩展包（一键同步 Cookie） ----
 export { buildExtensionZip } from './extensionZip'
 

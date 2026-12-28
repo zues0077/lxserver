@@ -5398,10 +5398,13 @@ class App {
             // 酷我免费畅听：配置 + 今日账本（只读；详细三本账状态在 loadKuwoFreeMode）
             this._kwFreeMode = data.kwFreeMode || {};
             this._kwFreeModeReport = data.kwFreeModeReport || {};
+            // 咪咕 AI豆兑换：配置 + 攒豆状态
+            this._mgAiBean = data.mgAiBean || {};
             this.renderMusicAccounts(data.accounts || [], data.health || null);
             this.fillMusicAccountCheckSchedule(data.healthCheck || null);
             void this.renderMusicAccountPerms(data.allowedUsers || []);
             void this.loadKuwoFreeMode();
+            void this.loadMiguAiBean();
             void this.loadQishuiSignerStatus();
             void this.loadQishuiProxyStatus();
         } catch (e) {
@@ -6042,6 +6045,46 @@ class App {
                    </div>`
                 : '';
 
+            // 咪咕卡片内的 AI豆兑换设置区：攒够豆自动兑 1 天天籁体验会员
+            const mgBean = this._mgAiBean || {};
+            const mgBeanCfg = mgBean.config || {};
+            const mgBeanTask = mgBean.task || {};
+            const mgBeanToday = mgBean.today || {};
+            const mgBeanSection = isMg
+                ? `<div class="music-acc-section">
+                       <div class="music-acc-section-title">
+                           <span>AI豆兑换 · 咪咕</span>
+                           <span class="music-acc-section-sub" id="mg-bean-summary" style="display:none;"></span>
+                       </div>
+                       <div class="music-acc-auto-grid">
+                           <label class="music-acc-auto-field music-acc-auto-field--switch"
+                               title="自动兑换总开关。默认关；先读 song-task 攒豆数，够阈值且今天未兑才调 member/redeem">
+                               <input type="checkbox" id="mg-bean-enabled" ${mgBeanCfg.enabled === true ? 'checked' : ''}
+                                   onchange="app.saveMiguAiBean()"> 自动兑换 1 天天籁体验会员
+                           </label>
+                           <label class="music-acc-auto-field" title="攒够几颗 AI豆才自动兑换（真机 5 豆兑 1 天体验会员）">兑换阈值（AI豆）
+                               <input type="number" id="mg-bean-min" min="1" max="100" step="1" value="${typeof mgBeanCfg.minBeans === 'number' ? mgBeanCfg.minBeans : 5}"
+                                   onchange="app.saveMiguAiBean()">
+                           </label>
+                           <label class="music-acc-auto-field" title="自动路径每天几点起跑">开始时间
+                               <select id="mg-bean-start-hour" onchange="app.saveMiguAiBean()">
+                                   ${Array.from({ length: 24 }, (_, h) => `<option value="${h}" ${mgBeanCfg.startHour === h ? 'selected' : ''}>${String(h).padStart(2, '0')}:00</option>`).join('')}
+                               </select>
+                           </label>
+                           <label class="music-acc-auto-field" title="自动路径两次兑换最短间隔（秒）">最短间隔（秒）
+                               <input type="number" id="mg-bean-min-gap" min="30" max="3600" step="30" value="${typeof mgBeanCfg.minGapSeconds === 'number' ? mgBeanCfg.minGapSeconds : 300}"
+                                   onchange="app.saveMiguAiBean()">
+                           </label>
+                       </div>
+                       <div class="music-acc-auto-actions">
+                           <button type="button" class="btn-primary" onclick="app.claimMiguAiBeanNow(this)">立即兑换一次</button>
+                           <button type="button" class="btn-secondary" onclick="app.loadMiguAiBean()">刷新 AI豆</button>
+                       </div>
+                       <div class="music-acc-auto-tip" id="mg-bean-state">${mgBeanTask.ok ? `当前 ${mgBeanTask.aiBeanNum || 0} 豆 · ` : ''}今日兑换 ${mgBeanToday.okCount || 0} 次；手动兑换绕过总开关，但仍走余额闸门。</div>
+                       <div class="music-acc-last-round" id="mg-bean-last-round" style="display:none;"></div>
+                   </div>`
+                : '';
+
             // QQ 音乐卡片：听歌上报开关。QQ 扫码登录统一走卡片「QQ 扫码」入口，一次同时更新取链网页票与 App 上报票。
             // App 凭证只存 store 的 appSessionEnc（内含 p_skey），每 24h 服务端自动重换网页取链票与 159 位 App musickey。
             const prTxOn = !!(prCfg.sources && prCfg.sources.tx === true);
@@ -6239,6 +6282,7 @@ class App {
                 wyPlaybackSection,
                 kglitePlaybackSection,
                 miguPlaybackSection,
+                mgBeanSection,
                 txPlaybackSection,
                 kugouPlaybackSection,
                 kuwoPlaybackSection,
@@ -6307,6 +6351,8 @@ class App {
         void this.loadKugouLiteVip();
         // 酷我免费畅听：三本账状态回填
         void this.loadKuwoFreeMode();
+        // 咪咕 AI豆兑换：攒豆状态回填
+        void this.loadMiguAiBean();
         // 网易云福利配置与自动听歌设置回填（无对应卡片时直接返回）
         void this.loadNeteaseBenefitsConfig();
         void this.loadNeteaseListening();
@@ -6343,7 +6389,10 @@ class App {
             const h = (prCfg && prCfg.txKeepaliveHours) || 48;
             return `保活 ${h}h · 上报${prOn ? '开' : '关'}`;
         }
-        if (a.id === 'mg') return `1h 保温 · 畅听上报${prOn ? '开' : '关'}`;
+        if (a.id === 'mg') {
+            const bean = (this._mgAiBean || {}).config || {};
+            return `AI豆${bean.enabled === true ? '开' : '关'} · 保温1h · 上报${prOn ? '开' : '关'}`;
+        }
         if (a.id === 'kw') {
             const f = this._kwFreeMode || {};
             return `畅听${f.enabled === true ? '开' : '关'} · ${f.lane || 'freemium'} · 上报${prOn ? '开' : '关'}`;
@@ -7276,6 +7325,72 @@ class App {
             await this.loadKuwoFreeMode();
         } catch (e) {
             showError(`领取失败：${e.message}`);
+        } finally {
+            if (btn) btn.disabled = false;
+        }
+    }
+
+    /** 咪咕 AI豆兑换：读任务表 + 配置 + 今日账本，回填到卡片 */
+    async loadMiguAiBean() {
+        if (!document.getElementById('mg-bean-enabled')) return;
+        try {
+            const res = await this.request('/api/music/accounts/mg/ai-bean');
+            const d = (res && res.data) || {};
+            this._mgAiBean = d;
+            const cfg = d.config || {};
+            const enEl = document.getElementById('mg-bean-enabled');
+            if (enEl) enEl.checked = cfg.enabled === true;
+            const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = String(v); };
+            setVal('mg-bean-min', typeof cfg.minBeans === 'number' ? cfg.minBeans : 5);
+            setVal('mg-bean-start-hour', typeof cfg.startHour === 'number' ? cfg.startHour : 8);
+            setVal('mg-bean-min-gap', typeof cfg.minGapSeconds === 'number' ? cfg.minGapSeconds : 300);
+            const task = d.task || {};
+            const today = d.today || {};
+            const stateEl = document.getElementById('mg-bean-state');
+            if (stateEl) {
+                const beans = task.ok ? `当前 ${task.aiBeanNum || 0} AI豆 · ${task.currentTaskId || ''} · ` : '';
+                stateEl.textContent = `${beans}今日兑换 ${today.okCount || 0} 次；手动兑换绕过总开关，但仍走余额闸门。`;
+            }
+            const sumEl = document.getElementById('mg-bean-summary');
+            if (sumEl) sumEl.textContent = `${cfg.enabled === true ? '开' : '关'} · ≥${cfg.minBeans || 5}豆`;
+            this._syncShortFoldSummaries();
+        } catch (e) { /* 不影响其它卡片 */ }
+    }
+
+    /** 保存咪咕 AI豆自动兑换设置 */
+    async saveMiguAiBean() {
+        const numOf = (id, def) => {
+            const el = document.getElementById(id);
+            if (!el || String(el.value).trim() === '') return def;
+            const n = Number(el.value);
+            return Number.isFinite(n) ? n : def;
+        };
+        const body = {
+            mgAiBeanEnabled: !!(document.getElementById('mg-bean-enabled') || {}).checked,
+            mgAiBeanMinBeans: numOf('mg-bean-min', 5),
+            mgAiBeanStartHour: numOf('mg-bean-start-hour', 8),
+            mgAiBeanMinGapSeconds: numOf('mg-bean-min-gap', 300),
+        };
+        try {
+            await this.request('/api/music/accounts/config', { method: 'POST', body: JSON.stringify(body) });
+            await this.loadMiguAiBean();
+            showSuccess('已保存，咪咕 AI豆兑换按新设置执行');
+        } catch (e) {
+            showError(`保存失败：${e.message}`);
+        }
+    }
+
+    /** 手动兑换一次（仍过 aiBeanNum 余额闸门） */
+    async claimMiguAiBeanNow(btn) {
+        if (btn) btn.disabled = true;
+        try {
+            const res = await this.request('/api/music/accounts/mg/ai-bean/claim', { method: 'POST', body: '{}' });
+            const d = (res && res.data) || {};
+            if (d.ok) showSuccess(`兑换成功：${d.prizeName || '1天天籁体验会员'}`);
+            else showError(d.error || '兑换未成功');
+            await this.loadMiguAiBean();
+        } catch (e) {
+            showError(`兑换失败：${e.message}`);
         } finally {
             if (btn) btn.disabled = false;
         }
