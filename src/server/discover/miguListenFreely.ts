@@ -20,6 +20,7 @@ import { httpFetch } from '../../modules/utils/request'
 import { pickPacmTokenFromHeaders } from '../musicAccount/resolvers/migu'
 
 const TAB_URL = 'https://app.c.nf.migu.cn/bmw/page/view/listen-freely/v1.0'
+const SCENE_URL = 'https://app.c.nf.migu.cn//page/listening-scene/v1.0'
 const FEED_URL = 'https://app.c.nf.migu.cn/resource-dataloader/recommend/listen-freely/v2.0'
 const TIMEOUT = 10000
 const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'
@@ -109,10 +110,14 @@ export function normalizeMiguTrack(raw: any): any | null {
     for (const f of src.audioFormats) {
       const bytes = Number(f?.asize ?? f?.isize ?? 0)
       const size = bytes > 0 ? sizeText(bytes) : ''
-      if (f?.formatType === 'PQ') { types.push({ type: '128k', size }); _types['128k'] = { size } }
-      else if (f?.formatType === 'HQ') { types.push({ type: '320k', size }); _types['320k'] = { size } }
-      else if (f?.formatType === 'SQ') { types.push({ type: 'flac', size }); _types.flac = { size } }
-      else if (f?.formatType === 'ZQ24') { types.push({ type: 'flac24bit', size }); _types.flac24bit = { size } }
+      const fmt = String(f?.formatType || '')
+      const addType = (k: string) => {
+        if (!_types[k]) { types.push({ type: k, size }); _types[k] = { size } }
+      }
+      if (fmt === 'PQ') addType('128k')
+      else if (fmt === 'HQ') addType('320k')
+      else if (fmt === 'SQ') addType('flac')
+      else if (fmt === 'ZQ24' || fmt === 'Z3D') addType('flac24bit')
     }
   }
   const copyrightId = String(src?.copyrightId || '').trim()
@@ -189,6 +194,52 @@ export async function fetchMiguListenFreely(
   // 真实返回（2026-12-22 120 实测）：data.dataList[].song，兼容旧字段名兜底。
   // 注意别把 data.isRecommend=0 当成「没有推荐」提前返回：实测 0 就是正常出歌，
   // 之前那行 `isRecommend === 0 → return []` 把 6 首歌直接丢光了。
+  const rawList: any[] = Array.isArray(body?.data?.dataList)
+    ? body.data.dataList
+    : (Array.isArray(body?.data?.songs)
+      ? body.data.songs
+      : (Array.isArray(body?.data?.songList) ? body.data.songList : (Array.isArray(body?.data?.list) ? body.data.list : [])))
+  return rawList.map(normalizeMiguTrack).filter((t): t is any => t !== null)
+}
+
+/** App 真机 8.11.2 畅听页场景表：//page/listening-scene/v1.0 返回 sceneId + dataId */
+export async function fetchMiguListeningScenes(pacmtoken: string): Promise<{
+  list: Array<{ sceneId: string; sceneName: string; dataId: string; lightStatus?: string }>
+  newPacmtoken: string
+}> {
+  const token = pickPacmToken(pacmtoken)
+  if (!token) throw new Error('咪咕畅听需要先配置咪咕账号')
+  const { body, headers } = await miguGet(SCENE_URL, token)
+  if (String(body?.code ?? '') !== '000000') throw new Error(`咪咕畅听场景表返回异常 code=${body?.code}`)
+  const d = body?.data || {}
+  const list = [...(Array.isArray(d.fixedScenes) ? d.fixedScenes : []), ...(Array.isArray(d.allScenes) ? d.allScenes : [])]
+    .map((s: any) => ({
+      sceneId: String(s?.sceneId || ''),
+      sceneName: String(s?.sceneName || ''),
+      dataId: String(s?.dataId || ''),
+      lightStatus: s?.lightStatus ? String(s.lightStatus) : undefined,
+    }))
+    .filter((s: any) => s.sceneId && s.dataId)
+  return { list, newPacmtoken: pickPacmTokenFromHeaders(headers) }
+}
+
+/**
+ * 取咪咕畅听推荐歌曲（App 真机口径：优先 dataId，缺省回退 modelId）。
+ * 2026-12-28 真机校验：dataId 曲目池与音质档位（SQ/ZQ24/Z3D 覆盖更高）优于 modelId 直查。
+ */
+export async function fetchMiguListenFreelyByDataId(
+  pacmtoken: string,
+  dataId: string,
+  onNewPacmtoken?: (token: string) => void,
+): Promise<any[]> {
+  const token = pickPacmToken(pacmtoken)
+  if (!token) throw new Error('咪咕畅听需要先配置咪咕账号')
+  const did = String(dataId || '').trim()
+  if (!did) throw new Error('咪咕畅听 dataId 不能为空')
+  const { body, headers } = await miguGet(`${FEED_URL}?dataId=${encodeURIComponent(did)}`, token)
+  if (String(body?.code ?? '') !== '000000') throw new Error(`咪咕畅听返回异常 code=${body?.code}`)
+  const newToken = pickPacmTokenFromHeaders(headers)
+  if (newToken && typeof onNewPacmtoken === 'function') onNewPacmtoken(newToken)
   const rawList: any[] = Array.isArray(body?.data?.dataList)
     ? body.data.dataList
     : (Array.isArray(body?.data?.songs)

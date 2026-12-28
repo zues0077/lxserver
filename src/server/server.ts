@@ -93,7 +93,7 @@ import * as scheduler from './scheduler'
 import { getUpdatedListIds, removeUpdatedListId } from './task/networkListTask'
 import { setSongResolver, getSyncDownloadData, saveSyncDownloadData, getPinnedLeaderboards, savePinnedLeaderboards, getQishuiRoamPreference, saveQishuiRoamPreference, getUserSyncProgress, triggerUserSync, cancelUserSync, getUserSyncStorageLocation, isUserSyncRunning, migrateSyncStorage } from './task/syncDownloadTask'
 import { fetchQishuiRoam, fetchQishuiScenes, safeRoamProfile } from './discover/qishuiRoam'
-import { MIGU_LISTEN_MODES, fetchMiguListenFreely, pickPacmToken } from './discover/miguListenFreely'
+import { MIGU_LISTEN_MODES, fetchMiguListenFreely, fetchMiguListenFreelyByDataId, fetchMiguListeningScenes, pickPacmToken } from './discover/miguListenFreely'
 import { fetchNeteaseHeartbeat } from './discover/neteaseHeartbeat'
 import { fetchQqRadio } from './discover/qqRadio'
 import { getDownloadQualityCandidates } from './downloadQuality'
@@ -13073,23 +13073,36 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           return
         }
         const modelId = urlObj.searchParams.get('modelId') || '701000'
+        const queryDataId = urlObj.searchParams.get('dataId') || ''
         try {
           const cookie = musicAccount.getCookie('mg') || ''
           // 取票与 resolvers/migu.authHeaders 同口径：个别导入的 Cookie 把 pacmtoken
           // 挤在别的字段值里，只按分号切会漏票（120 实测：明明有票却回「需要先配置咪咕账号」）
           const token = pickPacmToken(cookie)
+          const onNewPacmtoken = (newToken: string) => {
+            // 咪咕每次响应可能续一张新 pacmtoken，立刻写回账号存储（复用保活口径：
+            // 只替换 pacmtoken 项、保留 LTToken 等设备/会话字段，绝不拼坏 Cookie）
+            try {
+              const cur = musicAccount.getCookie('mg') || ''
+              const next = musicAccount.mergePacmToken(cur, newToken)
+              if (next !== cur) musicAccount.setCookie('mg', next)
+            } catch (e) { console.warn('[咪咕畅听] 新票写回失败:', e) }
+          }
+          // App 真机口径：优先 dataId 拉推荐流（曲目池与音质档位优于 modelId 直查）
+          let dataId = queryDataId
+          if (!dataId) {
+            try {
+              const scenes = await withRouteTimeout(fetchMiguListeningScenes(token), SONG_LIST_ROUTE_TIMEOUT_MS, '咪咕畅听场景表')
+              if (scenes.newPacmtoken) onNewPacmtoken(scenes.newPacmtoken)
+              dataId = (scenes.list.find((s: any) => s.sceneId === modelId) || {}).dataId || ''
+            } catch (e) { console.warn('[咪咕畅听] 场景表解析失败，回退 modelId:', e) }
+          }
           const list = await withRouteTimeout(
-            fetchMiguListenFreely(token, modelId, (newToken) => {
-              // 咪咕每次响应可能续一张新 pacmtoken，立刻写回账号存储（复用保活口径：
-              // 只替换 pacmtoken 项、保留 LTToken 等设备/会话字段，绝不拼坏 Cookie）
-              try {
-                const cur = musicAccount.getCookie('mg') || ''
-                const next = musicAccount.mergePacmToken(cur, newToken)
-                if (next !== cur) musicAccount.setCookie('mg', next)
-              } catch (e) { console.warn('[咪咕畅听] 新票写回失败:', e) }
-            }),
+            dataId
+              ? fetchMiguListenFreelyByDataId(token, dataId, onNewPacmtoken)
+              : fetchMiguListenFreely(token, modelId, onNewPacmtoken),
             SONG_LIST_ROUTE_TIMEOUT_MS,
-            `咪咕畅听 ${modelId}`,
+            `咪咕畅听 ${dataId ? 'dataId=' + dataId : modelId}`,
           )
           res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
           res.end(JSON.stringify({ success: true, available: true, modelId, list, total: list.length }))
