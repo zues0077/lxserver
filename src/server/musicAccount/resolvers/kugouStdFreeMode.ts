@@ -123,12 +123,14 @@ export async function claimKugouStdFreeCheckIn(cookie: string): Promise<KugouStd
     token: c.token,
   }
   const bodyStr = JSON.stringify({ order_num: crypto.randomUUID() })
+  console.log(`[平台账号][酷狗标准版][签到] check_in 入参 kugouid=${c.userid} srcappid=2919 clienttime=${params.clienttime} clienttoken=${c.token.slice(0, 8)}… body=${bodyStr}`)
   const body = await kgPost('/ads.service/v1/freemode/check_in', params, bodyStr, CHECKIN_UA, c, {
     salt: SIGN_SALT_HIPPY,
     contentType: 'application/json',
     thash: '44c6847',
   })
   const errorCode = Number(body?.error_code ?? body?.errcode ?? 0)
+  console.log(`[平台账号][酷狗标准版][签到] check_in 响应 status=${body?.status} error_code=${errorCode} duration=${body?.data?.duration ?? '-'} reward_type=${body?.data?.reward_type ?? '-'} message=${body?.data?.message || '-'}`)
   const d = body?.data || {}
   if (errorCode === 30054) return { ok: true, alreadyCheckedIn: true, errorCode, message: '今日已签到' }
   return {

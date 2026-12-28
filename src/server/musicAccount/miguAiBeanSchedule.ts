@@ -17,6 +17,8 @@ export interface MiguAiBeanConfig {
   enabled: boolean
   /** 攒够几颗 AI豆才自动兑换（真机兑 1 天天籁体验会员对应 5 豆） */
   minBeans: number
+  /** 会员剩余时长小于等于这个小时数才兑换（0 = 不限制；类似概念版 minRemainHours） */
+  aheadHours: number
   /** 自动路径两次兑换之间的最短间隔（秒），只防循环打接口 */
   minGapSeconds: number
   /** 自动任务每天几点起跑（0-23） */
@@ -37,6 +39,7 @@ export function getMiguAiBeanConfig(): MiguAiBeanConfig {
   return {
     enabled: config()['musicAccount.mg.aiBean.enabled'] === true,
     minBeans: num('musicAccount.mg.aiBean.minBeans', 5, 1, 100),
+    aheadHours: num('musicAccount.mg.aiBean.aheadHours', 24, 0, 720),
     minGapSeconds: num('musicAccount.mg.aiBean.minGapSeconds', 300, 30, 3600),
     startHour: num('musicAccount.mg.aiBean.startHour', 8, 0, 23),
     accountGapMinSeconds: num('musicAccount.mg.aiBean.accountGapMinSeconds', 60, 5, 3600),
@@ -111,8 +114,14 @@ let nextTimer: ReturnType<typeof setTimeout> | null = null
 export async function getMiguAiBeanState(): Promise<MiguAiBeanState> {
   const cfg = getMiguAiBeanConfig()
   let task: MiguTaskState | null = null
+  console.log(`[平台账号][咪咕][AI豆] 读状态入口 enabled=${cfg.enabled} minBeans=${cfg.minBeans} hasAccount=${store.hasAccount('mg')}`)
   if (store.hasAccount('mg')) {
     task = await fetchMiguAiBeanTasks(store.getCookie('mg'))
+    console.log(
+      `[平台账号][咪咕][AI豆] 任务表 ok=${task.ok} aiBeanNum=${task.aiBeanNum} songTime=${task.songTime} `
+      + `currentTaskId=${task.currentTaskId} allCompleted=${task.allCompleted} 已完成档位=${task.tasks.filter(t => t.status === 1).map(t => t.id).join(',') || '无'} `
+      + `uid=${task.uid} newPacmtoken=${task.newPacmtoken ? '已续票' : '无'} error=${task.error || '-'}`,
+    )
     if (task.newPacmtoken) {
       try {
         const cur = store.getCookie('mg') || ''
@@ -122,14 +131,12 @@ export async function getMiguAiBeanState(): Promise<MiguAiBeanState> {
     }
   }
   const entries = todayEntries()
+  const okCount = entries.filter(e => e.ok).length
+  console.log(`[平台账号][咪咕][AI豆] 今日账本 记录=${entries.length} 成功=${okCount} 下次排程=${nextTimer ? new Date((nextTimer as any)._miguAiBeanAt).toLocaleString('zh-CN', { hour12: false }) : '无'}`)
   return {
     config: cfg,
     task,
-    today: {
-      count: entries.length,
-      okCount: entries.filter(e => e.ok).length,
-      entries: entries.slice(-20).reverse(),
-    },
+    today: { count: entries.length, okCount, entries: entries.slice(-20).reverse() },
     nextRunAt: nextTimer ? (nextTimer as any)._miguAiBeanAt || null : null,
   }
 }
@@ -140,7 +147,7 @@ export async function claimMiguAiBean(opts: {
   itemId?: string
 }): Promise<MiguAiBeanRedeemResult> {
   const cfg = getMiguAiBeanConfig()
-  console.log(`[平台账号] 咪咕 AI豆｜入口 source=${opts.source} enabled=${cfg.enabled} minBeans=${cfg.minBeans} minGap=${cfg.minGapSeconds}s`)
+  console.log(`[平台账号] 咪咕 AI豆｜入口 source=${opts.source} enabled=${cfg.enabled} minBeans=${cfg.minBeans} aheadHours=${cfg.aheadHours} minGap=${cfg.minGapSeconds}s`)
   if (!cfg.enabled && opts.source !== 'manual') {
     console.log('[平台账号] 咪咕 AI豆｜跳过：总开关未开')
     return { ok: false, skipped: 'no_account', error: '总开关未开' }
@@ -155,7 +162,12 @@ export async function claimMiguAiBean(opts: {
     }
   }
   try {
-    const result = await redeemMiguAiBean({ cookie, minBeans: cfg.minBeans })
+    console.log(`[平台账号][咪咕][AI豆] 发兑换请求前 source=${opts.source} minBeans=${cfg.minBeans} itemId=${opts.itemId || '主账号'}`)
+    const result = await redeemMiguAiBean({ cookie, minBeans: cfg.minBeans, aheadHours: cfg.aheadHours })
+    console.log(
+      `[平台账号][咪咕][AI豆] 兑换结果 ok=${result.ok} prize=${result.prizeName || '-'} prizeId=${result.prizeId || '-'} `
+      + `prizeLogId=${result.prizeLogId || '-'} aiBeanNum=${result.aiBeanNum ?? '-'} skipped=${result.skipped || '-'} uid=${result.uid || '-'} error=${result.error || '-'}`,
+    )
     appendEntry({
       at: Date.now(), source: opts.source, ok: result.ok,
       prizeName: result.prizeName, aiBeanNum: result.aiBeanNum,
@@ -186,6 +198,7 @@ export async function runMiguAiBeanRound(): Promise<{ accounts: Array<{ itemId: 
       const gap = Math.floor(cfg.accountGapMinSeconds + Math.random() * (cfg.accountGapMaxSeconds - cfg.accountGapMinSeconds))
       await new Promise(r => setTimeout(r, gap * 1000))
     }
+    console.log(`[平台账号][咪咕][AI豆] 定时轮 第${idx + 1}/${items.length}个账号 id=${it.id} label=${it.label}`)
     const result = await claimMiguAiBean({ source: 'schedule', itemId: it.id })
     out.push({ itemId: it.id, result })
   }

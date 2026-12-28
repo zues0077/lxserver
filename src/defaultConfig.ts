@@ -125,6 +125,7 @@ const config: LX.Config = {
   // 酷狗标准版签到领 2 小时免费听（2026-12-28 双盐签名 14/14 对拍 + 真凭据重放）：
   // 先读 qualification / identity，有时长或今日已签到就停；check_in 仅在可领时发一次。
   'musicAccount.kg.checkIn.enabled': false,
+  'musicAccount.kg.checkIn.minRemainHours': 0, // 0=不限；填 N 则仅剩余时长 ≤ N 小时才签到（类概念版）
   'musicAccount.kg.checkIn.minGapSeconds': 300,
   'musicAccount.kg.checkIn.startHour': 8,
   'musicAccount.kg.checkIn.accountGapMinSeconds': 60,
@@ -134,6 +135,7 @@ const config: LX.Config = {
   // 先读 /act-jbzx/song-task/v2.0 攒豆数，够 minBeans 再查 prize-and-status，最后打 member/redeem。
   'musicAccount.mg.aiBean.enabled': false, // 自动兑换总开关（默认关，需手动打开）
   'musicAccount.mg.aiBean.minBeans': 5, // 自动兑换阈值（真机 5 豆兑 1 天体验会员）
+  'musicAccount.mg.aiBean.aheadHours': 24, // 会员剩余 ≤ 这个小时数才兑换（0=不限，类概念版 minRemainHours）
   'musicAccount.mg.aiBean.minGapSeconds': 300, // 自动路径两次兑换最短间隔（秒）
   'musicAccount.mg.aiBean.startHour': 8, // 自动任务每天几点起跑（0-23）
   'musicAccount.mg.aiBean.accountGapMinSeconds': 60, // 多账号随机错峰下限（秒）

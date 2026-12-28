@@ -7106,6 +7106,33 @@ input:-webkit-autofill:active {
     top: calc(100% + 6px);
 }
 
+/* 酷狗标准版 / 咪咕账号行悬停气泡：与概念版 data-gain-tip、网易云 data-wy-tip 同口径 */
+.music-acc-acct[data-kg-tip]:hover::after,
+.music-acc-acct[data-mg-tip]:hover::after {
+    content: attr(data-kg-tip);
+    position: absolute;
+    right: 0.35rem;
+    bottom: calc(100% + 6px);
+    z-index: 40;
+    padding: 0.26rem 0.55rem;
+    border-radius: 6px;
+    background: #1f2937;
+    color: #f8fafc;
+    font-size: 0.72rem;
+    font-weight: 500;
+    line-height: 1.5;
+    white-space: pre-line;
+    max-width: 24rem;
+    pointer-events: none;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+}
+.music-acc-acct[data-mg-tip]:hover::after { content: attr(data-mg-tip); }
+.music-acc-acct:first-child[data-kg-tip]:hover::after,
+.music-acc-acct:first-child[data-mg-tip]:hover::after {
+    bottom: auto;
+    top: calc(100% + 6px);
+}
+
 .music-acc-acct.is-primary {
     border-color: rgba(16, 185, 129, 0.45);
     background: rgba(16, 185, 129, 0.07);

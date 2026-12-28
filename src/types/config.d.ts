@@ -361,6 +361,7 @@ declare namespace LX {
 
     /** 酷狗标准版签到领 2 小时免费听：总开关（默认 false） */
     'musicAccount.kg.checkIn.enabled'?: boolean
+    'musicAccount.kg.checkIn.minRemainHours'?: number
     'musicAccount.kg.checkIn.minGapSeconds'?: number
     'musicAccount.kg.checkIn.startHour'?: number
     'musicAccount.kg.checkIn.accountGapMinSeconds'?: number
@@ -370,6 +371,7 @@ declare namespace LX {
     'musicAccount.mg.aiBean.enabled'?: boolean
     /** 自动兑换阈值（豆数，默认 5） */
     'musicAccount.mg.aiBean.minBeans'?: number
+    'musicAccount.mg.aiBean.aheadHours'?: number
     /** 自动路径两次兑换最短间隔（秒） */
     'musicAccount.mg.aiBean.minGapSeconds'?: number
     /** 自动任务每天几点起跑（0-23） */

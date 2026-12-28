@@ -25,6 +25,8 @@ const BASE = 'https://app.c.nf.migu.cn'
 const SONG_TASK_PATH = '/act-jbzx/song-task/v2.0'
 const PRIZE_STATUS_PATH = '/act-xyhlhythree-public/prize-and-status'
 const REDEEM_PATH = '/act-jbzx/member/redeem'
+const IDENTITY_PATH = '/member/api/user/identity/v1.0?userId='
+const IDENTITY_BASE = 'https://app.u.nf.migu.cn'
 const TIMEOUT = 10000
 const UA = 'Mozilla/5.0 (Linux; U; Android 9; zh-cn; sp1099x Build/PPR1.180610.011) AppleWebKit/533.1 (KHTML, like Gecko) Version/5.0 Mobile Safari/533.1'
 
@@ -102,6 +104,7 @@ async function callV005(cookie: string, method: 'get' | 'post', path: string, ac
   const ce = buildMiguCe(cePlainOf(cookie, uid))
   const timestamp = String(Date.now())
   const sign = mgSignV005(path, ce, timestamp, '')
+  console.log(`[平台账号][咪咕][AI豆] V005 请求 ${method} ${path} uid=${uid} ce=${ce.slice(0, 16)}… ts=${timestamp} sign=${sign} hasToken=${!!tokenOf(cookie)}`)
   const res = await withTimeout(request(BASE + path, {
     method,
     timeout: TIMEOUT,
@@ -111,6 +114,7 @@ async function callV005(cookie: string, method: 'get' | 'post', path: string, ac
     },
   }), TIMEOUT, `咪咕 AI豆 ${path}`)
   const newToken = pickPacmTokenFromHeaders(res?.headers)
+  console.log(`[平台账号][咪咕][AI豆] V005 响应 ${method} ${path} status=${res?.statusCode} code=${res?.body?.code} info=${res?.body?.info} 续票=${!!newToken}`)
   return { statusCode: res?.statusCode ?? 0, body: res?.body || {}, uid, newPacmtoken: newToken }
 }
 
@@ -154,9 +158,50 @@ export async function fetchMiguPrizeStatus(cookie: string, accountUid?: string):
   return { ...res.body, uid: res.uid, newPacmtoken: res.newPacmtoken || undefined }
 }
 
+/** 读咪咕会员身份到期时间（天籁体验会员）；用于「快到期才兑换」闸门 */
+export async function fetchMiguMemberExpire(cookie: string, uid: string, ce: string, token: string): Promise<{
+  ok: boolean
+  expireTime: number | null
+  serviceName: string
+  error?: string
+}> {
+  const path = IDENTITY_PATH + uid
+  const ts = String(Date.now())
+  const data = (path + ce + ts).encode('utf-8')
+  const sign = mgSignRaw(data, MIGU_V005_KEY)
+  const res = await withTimeout(request(IDENTITY_BASE + path, {
+    method: 'get',
+    timeout: TIMEOUT,
+    headers: {
+      ...appHeaders(ce, ts, sign, token, false),
+      os: 'Android 9',
+      Cookie: cookie,
+    },
+  }), TIMEOUT, '咪咕会员身份')
+  const body: any = res?.body || {}
+  const services: any[] = Array.isArray(body?.data?.userServices) ? body.data.userServices : []
+  const hit = services.find(s => String(s?.serviceName || '').includes('天籁')) || services[0]
+  const expireRaw = hit?.expireTime ? String(hit.expireTime) : ''
+  // 格式 yyyyMMddHHmmss
+  let expireTime: number | null = null
+  if (/^\d{14}$/.test(expireRaw)) {
+    expireTime = new Date(
+      Number(expireRaw.slice(0, 4)), Number(expireRaw.slice(4, 6)) - 1, Number(expireRaw.slice(6, 8)),
+      Number(expireRaw.slice(8, 10)), Number(expireRaw.slice(10, 12)), Number(expireRaw.slice(12, 14)),
+    ).getTime()
+  }
+  console.log(`[平台账号][咪咕][AI豆] 会员身份查询 code=${body?.code} service=${hit?.serviceName || '-'} expireRaw=${expireRaw || '-'} expireTime=${expireTime ? new Date(expireTime).toLocaleString('zh-CN', { hour12: false }) : '-'}`)
+  return {
+    ok: String(body?.code ?? '') === '000000',
+    expireTime,
+    serviceName: String(hit?.serviceName || ''),
+    error: body?.info ? String(body.info) : undefined,
+  }
+}
+
 export interface MiguAiBeanRedeemResult {
   ok: boolean
-  skipped?: 'no_account' | 'no_uid' | 'below_threshold' | 'already_redeemed' | 'busy'
+  skipped?: 'no_account' | 'no_uid' | 'below_threshold' | 'already_redeemed' | 'has_member' | 'busy'
   prizeName?: string
   prizeId?: string
   prizeLogId?: string
@@ -172,6 +217,8 @@ export async function redeemMiguAiBean(opts: {
   cookie: string
   accountUid?: string
   minBeans?: number
+  /** 会员剩余时长大于这个小时数就不兑换（默认 0 = 不检查，由编排层传 aheadHours） */
+  aheadHours?: number
   skipStatusCheck?: boolean
 }): Promise<MiguAiBeanRedeemResult> {
   if (redeemInflight) return { ok: false, skipped: 'busy', error: '兑换进行中' }
@@ -181,13 +228,31 @@ export async function redeemMiguAiBean(opts: {
     if (!uid) return { ok: false, skipped: 'no_uid', error: '未解析到咪咕 uid' }
     if (!opts.skipStatusCheck) {
       const task = await fetchMiguAiBeanTasks(opts.cookie, uid)
-      if (!task.ok) return { ok: false, aiBeanNum: 0, uid, error: task.error || '任务表读取失败' }
+      if (!task.ok) {
+        console.log(`[平台账号][咪咕][AI豆] 闸门拒绝：任务表读取失败 ${task.error || '-'}`)
+        return { ok: false, aiBeanNum: 0, uid, error: task.error || '任务表读取失败' }
+      }
       const threshold = Number.isFinite(opts.minBeans) ? Math.max(0, Number(opts.minBeans)) : 5
       if (task.aiBeanNum < threshold) {
+        console.log(`[平台账号][咪咕][AI豆] 闸门拒绝：豆数不足 aiBeanNum=${task.aiBeanNum} < minBeans=${threshold}`)
         return { ok: false, skipped: 'below_threshold', aiBeanNum: task.aiBeanNum, uid, error: `当前 ${task.aiBeanNum} 豆，未达阈值 ${threshold}` }
       }
+      console.log(`[平台账号][咪咕][AI豆] 豆数闸通过 aiBeanNum=${task.aiBeanNum} >= minBeans=${threshold}，查询今日兑换状态`)
+      const aheadHours = Number(opts.aheadHours || 0)
+      if (aheadHours > 0) {
+        const ce = buildMiguCe(cePlainOf(opts.cookie, uid))
+        const identity = await fetchMiguMemberExpire(opts.cookie, uid, ce, tokenOf(opts.cookie))
+        const remainMs = identity.expireTime ? identity.expireTime - Date.now() : 0
+        const remainHours = remainMs / 3600_000
+        if (identity.ok && remainHours > aheadHours) {
+          console.log(`[平台账号][咪咕][AI豆] 闸门拒绝：会员仍有效 ${remainHours.toFixed(1)}h > 阈值 ${aheadHours}h，不浪费豆`)
+          return { ok: false, skipped: 'has_member', aiBeanNum: task.aiBeanNum, uid, error: `会员剩余 ${remainHours.toFixed(1)} 小时，未到兑换窗口（≤${aheadHours}小时）` }
+        }
+      }
       const status = await fetchMiguPrizeStatus(opts.cookie, uid)
+      console.log(`[平台账号][咪咕][AI豆] 今日兑换状态 newGift=${status?.data?.newGift} score=${status?.data?.score} code=${status?.code}`)
       if (status?.data?.newGift === false) {
+        console.log('[平台账号][咪咕][AI豆] 闸门拒绝：今日会员已兑换')
         return { ok: false, skipped: 'already_redeemed', aiBeanNum: task.aiBeanNum, uid, error: '今日会员已兑换' }
       }
     }

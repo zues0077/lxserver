@@ -13956,10 +13956,12 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             'musicAccount.kw.freeMode.minGapSeconds': musicAccount.getKuwoFreeModeConfig().minGapSeconds,
             'musicAccount.kw.freeMode.targetHours': musicAccount.getKuwoFreeModeConfig().targetHours,
             'musicAccount.kw.freeMode.startHour': musicAccount.getKuwoFreeModeConfig().startHour,
-            // 咪咕 AI豆自动兑换
+            // 酷狗标准版签到 / 咪咕 AI豆自动兑换
             'musicAccount.kg.checkIn.enabled': musicAccount.getKugouStdCheckInConfig().enabled,
+            'musicAccount.kg.checkIn.minRemainHours': musicAccount.getKugouStdCheckInConfig().minRemainHours,
             'musicAccount.mg.aiBean.enabled': musicAccount.getMiguAiBeanConfig().enabled,
             'musicAccount.mg.aiBean.minBeans': musicAccount.getMiguAiBeanConfig().minBeans,
+            'musicAccount.mg.aiBean.aheadHours': musicAccount.getMiguAiBeanConfig().aheadHours,
             subsonicPortConflict: global.lx.subsonicPortConflict || null,
             localMusicIdentifyThreads: global.lx.config['localMusicIdentifyThreads'] ?? 2,
             'customSource.viaPreviewGuard': global.lx.config['customSource.viaPreviewGuard'] === true,
@@ -14410,6 +14412,9 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                 global.lx.config['musicAccount.kg.checkIn.enabled'] = patch.kgCheckInEnabled
                 kgCheckInDirty = true
               }
+              if (typeof patch.kgCheckInMinRemainHours === 'number' && Number.isFinite(patch.kgCheckInMinRemainHours)) {
+                global.lx.config['musicAccount.kg.checkIn.minRemainHours'] = Math.min(720, Math.max(0, Math.floor(patch.kgCheckInMinRemainHours)))
+              }
               if (typeof patch.kgCheckInMinGapSeconds === 'number' && Number.isFinite(patch.kgCheckInMinGapSeconds)) {
                 global.lx.config['musicAccount.kg.checkIn.minGapSeconds'] = Math.min(3600, Math.max(30, Math.floor(patch.kgCheckInMinGapSeconds)))
               }
@@ -14423,6 +14428,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               if (
                 newConfig['musicAccount.mg.aiBean.enabled'] !== undefined
                 || newConfig['musicAccount.mg.aiBean.minBeans'] !== undefined
+                || newConfig['musicAccount.mg.aiBean.aheadHours'] !== undefined
                 || newConfig['musicAccount.mg.aiBean.minGapSeconds'] !== undefined
                 || newConfig['musicAccount.mg.aiBean.startHour'] !== undefined
                 || newConfig['musicAccount.mg.aiBean.accountGapMinSeconds'] !== undefined
@@ -14434,6 +14440,10 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                 if (newConfig['musicAccount.mg.aiBean.minBeans'] !== undefined) {
                   const n = Number(newConfig['musicAccount.mg.aiBean.minBeans'])
                   if (Number.isFinite(n)) global.lx.config['musicAccount.mg.aiBean.minBeans'] = Math.min(100, Math.max(1, Math.floor(n)))
+                }
+                if (newConfig['musicAccount.mg.aiBean.aheadHours'] !== undefined) {
+                  const n = Number(newConfig['musicAccount.mg.aiBean.aheadHours'])
+                  if (Number.isFinite(n)) global.lx.config['musicAccount.mg.aiBean.aheadHours'] = Math.min(720, Math.max(0, Math.floor(n)))
                 }
                 if (newConfig['musicAccount.mg.aiBean.minGapSeconds'] !== undefined) {
                   const n = Number(newConfig['musicAccount.mg.aiBean.minGapSeconds'])
@@ -15031,10 +15041,12 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             // 酷我免费畅听：配置 + 今日账本（供面板回填，只读、不发领取请求）
             kwFreeMode: musicAccount.getKuwoFreeModeConfig(),
             kwFreeModeReport: musicAccount.getKuwoFreeModeReport(),
-            // 酷狗标准版签到：配置（供面板回填，只读）
+            // 酷狗标准版签到：配置 + 资格/账本（供账号悬停气泡）
             kgCheckIn: musicAccount.getKugouStdCheckInConfig(),
-            // 咪咕 AI豆兑换：配置（供面板回填，只读）
+            kgCheckInState: await musicAccount.getKugouStdCheckInState(),
+            // 咪咕 AI豆兑换：配置 + 攒豆/账本（供账号悬停气泡）
             mgAiBean: musicAccount.getMiguAiBeanConfig(),
+            mgAiBeanState: await musicAccount.getMiguAiBeanState(),
             // 播放层听歌时长上报（一期 wy）：面板回填 + 当天计数
             playbackReport: { ...musicAccount.getPlaybackReportConfig(), txKeepaliveHours: musicAccount.getQqKeepaliveIntervalHours() },
             playbackReportSummary: musicAccount.getPlaybackReportSummary(),
@@ -15428,6 +15440,9 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             }
             if (typeof patch.mgAiBeanMinBeans === 'number' && Number.isFinite(patch.mgAiBeanMinBeans)) {
               global.lx.config['musicAccount.mg.aiBean.minBeans'] = Math.min(100, Math.max(1, Math.floor(patch.mgAiBeanMinBeans)))
+            }
+            if (typeof patch.mgAiBeanAheadHours === 'number' && Number.isFinite(patch.mgAiBeanAheadHours)) {
+              global.lx.config['musicAccount.mg.aiBean.aheadHours'] = Math.min(720, Math.max(0, Math.floor(patch.mgAiBeanAheadHours)))
             }
             if (typeof patch.mgAiBeanMinGapSeconds === 'number' && Number.isFinite(patch.mgAiBeanMinGapSeconds)) {
               global.lx.config['musicAccount.mg.aiBean.minGapSeconds'] = Math.min(3600, Math.max(30, Math.floor(patch.mgAiBeanMinGapSeconds)))
