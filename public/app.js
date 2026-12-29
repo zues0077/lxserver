@@ -6962,7 +6962,9 @@ class App {
             return Number.isFinite(n) && this._kgliteAuto ? n : 0;
         })();
 
-        document.querySelectorAll('.music-acc-acct').forEach(row => {
+        // 只写酷狗概念版自己的账号行：选择器必须带平台限定，否则会把 Bilibili / 汽水
+        // 等其它平台的账号行也写上 data-gain-tip，悬停冒出「今日未补领 · 每轮都补」。
+        document.querySelectorAll('.music-acc-item[data-platform="kglite"] .music-acc-acct').forEach(row => {
             if (!row.dataset) return;
             const id = row.dataset.itemId;
             const yHit = id ? yMap[id] : null;

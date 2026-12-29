@@ -113,3 +113,14 @@ test('概念版气泡：gainedHours=0 不再删气泡，而是给出「今日未
   assert.match(body, /remainMap/, '必须用账号剩余时长解释原因')
   assert.match(js, /this\.renderKugouLiteClaimGains\(d\.claimReport, d\.accounts\)/, '调用处必须传入 accounts')
 })
+
+test('概念版账本气泡不得串到其它平台账号行（Bilibili / 汽水）', () => {
+  const js = read('public/app.js')
+  const start = js.indexOf('renderKugouLiteClaimGains(report, accounts) {')
+  assert.ok(start > 0, '找不到 renderKugouLiteClaimGains')
+  const body = js.slice(start, start + 6000)
+  assert.match(body, /querySelectorAll\(['"]\.music-acc-item\[data-platform="kglite"\] \.music-acc-acct['"]\)/,
+    '必须限定 kglite 卡片内的账号行，否则写 data-gain-tip 会串到 Bilibili / 汽水等平台')
+  assert.doesNotMatch(body, /querySelectorAll\(['"]\.music-acc-acct['"]\)/,
+    '不得再使用全局 .music-acc-acct 选择器')
+})
