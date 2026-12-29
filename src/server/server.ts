@@ -15993,15 +15993,17 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
           return
         }
-        void musicAccount.claimMiguAiBean({ source: 'manual' })
-          .then(data => {
+        void readBody(req).then(async body => {
+          try {
+            const { itemId } = JSON.parse(body || '{}')
+            const result = await musicAccount.claimMiguAiBean({ source: 'manual', itemId: String(itemId || '') })
             res.writeHead(200, { 'Content-Type': 'application/json' })
-            res.end(JSON.stringify({ success: true, data }))
-          })
-          .catch((e: any) => {
+            res.end(JSON.stringify({ success: true, data: result }))
+          } catch (e: any) {
             res.writeHead(500, { 'Content-Type': 'application/json' })
             res.end(JSON.stringify({ success: false, error: e?.message || String(e) }))
-          })
+          }
+        })
         return
       }
 
