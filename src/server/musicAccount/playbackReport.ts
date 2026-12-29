@@ -37,6 +37,7 @@ import { isUserAllowed } from './permission'
 import { reportNeteasePlay } from './neteaseListening'
 import { reportLitePlay, lookupAlbumAudioId } from './resolvers/kglite'
 import { reportKugouStdPlay } from './resolvers/kugouStd'
+import { readbackKugouStdPlay } from './resolvers/kugouStdReadback'
 import { reportKuwoListening } from './resolvers/kuwoReport'
 import { reportMiguListenFreely } from './miguListenFreelyReport'
 import { MIGU_LISTEN_MODEL_IDS } from '../discover/miguListenFreely'
@@ -439,6 +440,7 @@ export async function reportPlayback(input: PlaybackReportInput): Promise<Playba
       recordReported(source, acct.id, acct.label, dedupeKey)
       console.log(`[平台账号] 播放上报成功｜source=${source}｜${acct.label}（${acct.id}）｜歌 ${dedupeKey}｜${sec.seconds}s${input.category ? `｜${input.category}` : ''}${detail ? `｜${detail}` : ''}`)
       appendEvent({ source, accountId: acct.id, songId: dedupeKey, seconds: sec.seconds, accepted: true, reported: true, detail, category: input.category })
+      if (source === 'kg') void maybeReadbackKugouStd(acct.cookie, acct.id)
       return { accepted: true, reported: true, seconds: sec.seconds, deduped: false }
     }
     const failed = (reason: string, detail?: string): PlaybackReportResult => {
@@ -519,6 +521,31 @@ function pickPrimaryAccount(source: string): { id: string; label: string; cookie
   }
 }
 
+/** 酷狗标准版写后读抽验：低频只读、不进主链、不改账本、不触发熔断 */
+const READBACK_INTERVAL_MS = 10 * 60_000
+let lastReadbackAt = 0
+
+function maybeReadbackKugouStd(cookie: string, accountId: string): void {
+  const now = Date.now()
+  if (now - lastReadbackAt < READBACK_INTERVAL_MS) return
+  lastReadbackAt = now
+  void readbackKugouStdPlay(cookie).then(r => {
+    appendEvent({
+      source: 'kg',
+      accountId,
+      accepted: true,
+      reported: false,
+      reason: r.ok ? 'readback_ok' : 'readback_failed',
+      detail: r.ok
+        ? `kind=readback｜count=${r.count ?? 0}${r.bp ? `｜bp=${r.bp}` : ''}｜mxids=${(r.mxids || []).join(',')}`
+        : `kind=readback｜status=${r.status ?? '-'}｜error_code=${r.errorCode ?? '-'}｜reason=${r.reason || '-'}`,
+    })
+    if (!r.ok && process.env.LX_KG_DEBUG) console.warn(`[KG] get_songs 读回抽验未通过：${r.reason || r.status}`)
+  }).catch((e: any) => {
+    appendEvent({ source: 'kg', accountId, accepted: true, reported: false, reason: 'readback_failed', detail: `kind=readback｜异常 ${e?.message || e}` })
+  })
+}
+
 /** 供面板/诊断查看当天上报计数（只读，不发请求）；按平台分组 */
 export function getPlaybackReportSummary(): {
   today: { date: string; accounts: Array<{ id: string; label: string; count: number }> } | null
@@ -535,4 +562,73 @@ export function getPlaybackReportSummary(): {
       : null
   }
   return { today: bySource.wy || null, bySource }
+}
+
+/** 今日上报事件聚合（只读 events.jsonl，脱敏：不返回 songId/账号凭据），供面板拒绝原因摘要 */
+export function getPlaybackReportEventStats(): {
+  date: string
+  accepted: number
+  reported: number
+  rejected: number
+  failed: number
+  readback: { ok: number; failed: number; lastAt?: string }
+  reasons: Array<{ reason: string; count: number; sources: string[]; categories: string[] }>
+  recentRejects: Array<{ ts: string; source: string; reason: string; category?: string; detail?: string }>
+} {
+  const day = dayKey()
+  const out = {
+    date: day,
+    accepted: 0,
+    reported: 0,
+    rejected: 0,
+    failed: 0,
+    readback: { ok: 0, failed: 0, lastAt: undefined as string | undefined },
+    reasons: [] as Array<{ reason: string; count: number; sources: string[]; categories: string[] }>,
+    recentRejects: [] as Array<{ ts: string; source: string; reason: string; category?: string; detail?: string }>,
+  }
+  const reasonMap = new Map<string, { count: number; sources: Set<string>; categories: Set<string> }>()
+  try {
+    const file = path.join(getMusicAccountDataDir(), EVENTS_FILE)
+    if (!fs.existsSync(file)) return out
+    const lines = fs.readFileSync(file, 'utf-8').split('\n').filter(Boolean)
+    for (const line of lines) {
+      let r: any
+      try { r = JSON.parse(line) } catch { continue }
+      if (!r || typeof r.ts !== 'string' || !r.ts.startsWith(day)) continue
+      const reason = String(r.reason || '')
+      if (reason === 'readback_ok' || reason === 'readback_failed') {
+        if (reason === 'readback_ok') out.readback.ok += 1
+        else out.readback.failed += 1
+        out.readback.lastAt = r.ts
+        continue
+      }
+      if (r.accepted) out.accepted += 1
+      if (r.reported) out.reported += 1
+      if (!r.accepted) {
+        if (r.reported) out.failed += 1
+        else {
+          out.rejected += 1
+          const key = reason || 'unknown'
+          const cur = reasonMap.get(key) || { count: 0, sources: new Set<string>(), categories: new Set<string>() }
+          cur.count += 1
+          if (r.source) cur.sources.add(String(r.source))
+          if (r.category) cur.categories.add(String(r.category))
+          reasonMap.set(key, cur)
+          if (out.recentRejects.length < 8) {
+            out.recentRejects.push({
+              ts: r.ts,
+              source: String(r.source || ''),
+              reason: key,
+              ...(r.category ? { category: String(r.category) } : {}),
+              ...(r.detail ? { detail: String(r.detail).slice(0, 120) } : {}),
+            })
+          }
+        }
+      }
+    }
+  } catch { /* 忽略读失败，面板显示空统计 */ }
+  out.reasons = Array.from(reasonMap.entries())
+    .map(([reason, v]) => ({ reason, count: v.count, sources: Array.from(v.sources).sort(), categories: Array.from(v.categories).sort() }))
+    .sort((a, b) => b.count - a.count)
+  return out
 }

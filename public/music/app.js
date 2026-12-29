@@ -7359,7 +7359,8 @@ async function fetchSongUrl(song, quality, isRetry = false, isSilent = false, op
             } catch (e) { }
             // 服务端命中失败短缓存时会带 retryAfterMs：把它当本轮退避的起点，
             // 免得前端「立刻重试」把整条链路（含封面、健康检查）再打一遍。
-            const errObj = { message: errorMsg, attempts: result.attempts, status: res.status, reason: result.reason || '', audiobookReason: result.audiobookReason || '' };
+            const errObj = { message: errorMsg, attempts: result.attempts, status: res.status, reason: result.reason || '', audiobookReason: result.audiobookReason || '', hint: result.hint || '' };
+            if (errObj.hint) errorMsg = `${errorMsg}（${errObj.hint}）`;
             if (result.failureCached && Number(result.retryAfterMs) > 0) {
                 errObj.serverBackoffMs = Number(result.retryAfterMs);
             }

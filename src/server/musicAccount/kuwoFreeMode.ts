@@ -453,7 +453,8 @@ export interface KuwoFreeModeState {
   running: boolean
   nextRunAt: number
   lanes: Record<KuwoFreeLane, { ok: boolean; endTime: number; singleTime: number; dayLimit?: number; dayRemain?: number; dayUseTotal?: number; reason?: string }>
-  today: { date: string; count: number; entries: KuwoFreeLedgerEntry[] }
+  today: { date: string; count: number; byLane: Record<KuwoFreeLane, number>; entries: KuwoFreeLedgerEntry[] }
+  recommendation: { lane: KuwoFreeLane; reason: string }
   lastRound: KuwoFreeRoundReport | null
 }
 
@@ -471,26 +472,62 @@ export async function getKuwoFreeModeState(): Promise<KuwoFreeModeState> {
     const r = await probeLane(uid, lane)
     lanes[lane] = r
   }
-  const today = todayEntries().filter(e => e.lane === cfg.lane)
+  const today = todayEntries()
+  const byLane: Record<KuwoFreeLane, number> = { freemium: 0, cyp: 0, music: 0 }
+  for (const e of today) {
+    const lane = e.lane as KuwoFreeLane
+    if (lane in byLane) byLane[lane] += 1
+  }
   return {
     configured: Boolean(cookie),
     config: cfg,
     running: roundRunning,
     nextRunAt,
     lanes,
-    today: { date: dayKey(), count: today.length, entries: today.slice(-20) },
+    today: { date: dayKey(), count: today.length, byLane, entries: today.slice(-20) },
+    recommendation: recommendKuwoLane(lanes, cfg),
     lastRound,
   }
 }
 
+/** 推荐下次该领哪本账：有声书取链优先 cyp，歌曲优先 freemium；music 默认关、仅显式开启才参与 */
+export function recommendKuwoLane(
+  lanes: KuwoFreeModeState['lanes'],
+  cfg: KuwoFreeModeConfig,
+): { lane: KuwoFreeLane; reason: string } {
+  const enabled = (lane: KuwoFreeLane): boolean => {
+    if (lane === 'music') return cfg.lanes?.music === true
+    return cfg.lanes?.[lane] !== false
+  }
+  const usable = (lane: KuwoFreeLane): boolean => {
+    const v = lanes[lane]
+    if (!v || !v.ok || !enabled(lane)) return false
+    if (typeof v.dayLimit === 'number' && typeof v.dayRemain === 'number' && v.dayRemain <= 0) return false
+    return true
+  }
+  const cypOk = usable('cyp')
+  const freemiumOk = usable('freemium')
+  const musicOk = usable('music')
+  if (!cypOk && !freemiumOk && !musicOk) return { lane: 'freemium', reason: '当前无可领取账本（未登录或日限耗尽）' }
+  // 有声书场景：cyp 是听书会员账，优先保住 cyp 余量
+  if (cypOk) return { lane: 'cyp', reason: '有声书章节需 cyp 听书会员时长，优先保住 cyp 余量' }
+  if (freemiumOk) return { lane: 'freemium', reason: 'cyp 不可用，退到 freemium 会员歌曲账' }
+  return { lane: 'music', reason: '仅 music 广告账可用（发放不稳，慎用）' }
+}
+
 /** 给面板/状态接口用的账本摘要（只读，不发请求）：今日次数、最近明细、上一轮结果 */
 export function getKuwoFreeModeReport(): {
-  today: { date: string; count: number; entries: KuwoFreeLedgerEntry[] }
+  today: { date: string; count: number; byLane: Record<KuwoFreeLane, number>; entries: KuwoFreeLedgerEntry[] }
   lastRound: KuwoFreeRoundReport | null
 } {
   const today = todayEntries()
+  const byLane: Record<KuwoFreeLane, number> = { freemium: 0, cyp: 0, music: 0 }
+  for (const e of today) {
+    const lane = e.lane as KuwoFreeLane
+    if (lane in byLane) byLane[lane] += 1
+  }
   return {
-    today: { date: dayKey(), count: today.length, entries: today.slice(-20) },
+    today: { date: dayKey(), count: today.length, byLane, entries: today.slice(-20) },
     lastRound,
   }
 }

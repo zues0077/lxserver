@@ -5617,7 +5617,7 @@ class App {
         const prEnabled = prCfg.enabled !== false;
         const prSummary = this._playbackReportSummaryText(prCfg);
         const prSrc = (prCfg.sources && typeof prCfg.sources === 'object') ? prCfg.sources : {};
-        const prChips = [['wy', '网易云'], ['kglite', '概念版'], ['mg', '咪咕'], ['tx', 'QQ'], ['kg', '酷狗']].map(([k, label]) => {
+        const prChips = [['wy', '网易云'], ['kglite', '概念版'], ['mg', '咪咕'], ['tx', 'QQ'], ['kg', '酷狗'], ['kw', '酷我']].map(([k, label]) => {
             const on = prEnabled && (k === 'wy' ? prSrc.wy !== false : prSrc[k] === true);
             return `<span class="music-acc-pr-chip${on ? '' : ' off'}">${label}</span>`;
         }).join('');
@@ -5641,6 +5641,7 @@ class App {
                     <div class="music-acc-auto-tip">总闸控制所有平台的上报；具体报给哪几家，在下方对应平台卡片的「设置」抽屉里单独开关。你自己正常听歌、且这次取链走的是对应平台的账号时，播放器会把真实已播秒数（至少 30 秒）报给服务端，服务端用账号凭据告诉平台「听过这首」。同歌 30 分钟内不重复、单账号每天最多 200 次；走自定义音源或试听片段的播放不报。</div>
                 </div>
                 <div class="music-acc-auto-tip" id="wy-playback-state"></div>
+                <div class="music-acc-auto-tip" id="wy-playback-events"></div>
             </div>
         </div>`;
 
@@ -7326,17 +7327,21 @@ class App {
             const fmtEnd = (ms) => ms ? new Date(ms).toLocaleString('zh-CN', {
                 hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'
             }) : '无时长';
-            const laneText = ['freemium', 'cyp', 'music'].map(k => {
-                const v = lanes[k] || {};
-                const left = v.endTime ? `至 ${fmtEnd(v.endTime)}` : '空';
-                const quota = v.dayRemain !== undefined ? ` 余${v.dayRemain}/${v.dayLimit}` : '';
-                return `${k}: ${v.ok ? left : '读取失败'}${quota}`;
-            }).join(' ｜ ');
             const today = d.today || {};
+            const byLane = today.byLane || {};
             const stateEl = document.getElementById('kw-free-state');
             if (stateEl) {
                 const next = d.nextRunAt ? ` · 下次 ${fmtEnd(d.nextRunAt)}` : '';
-                stateEl.textContent = `今日已领 ${today.count || 0} 次${next} ｜ ${laneText}`;
+                const lines = ['freemium', 'cyp', 'music'].map(k => {
+                    const v = lanes[k] || {};
+                    const left = v.ok ? (v.endTime ? `至 ${fmtEnd(v.endTime)}` : '空') : '读取失败';
+                    const quota = v.dayRemain !== undefined ? ` 余${v.dayRemain}/${v.dayLimit}` : '';
+                    return `${k}: ${left}${quota}（今日按需领 ${byLane[k] || 0} 次）`;
+                });
+                const rec = d.recommendation || {};
+                lines.push(`今日已领 ${today.count || 0} 次${next} ｜ 推荐下次领取：${rec.lane || 'freemium'}${rec.reason ? `（${rec.reason}）` : ''}`);
+                stateEl.textContent = lines.join('\n');
+                stateEl.style.whiteSpace = 'pre-line';
             }
             const sumEl = document.getElementById('kw-free-summary');
             if (sumEl) sumEl.textContent = `${cfg.enabled === true ? '开' : '关'} · ${cfg.lane || 'freemium'} · ${cfg.mode || 'ondemand'}`;
@@ -8013,6 +8018,21 @@ class App {
         }
     }
 
+    // 今日上报拒绝原因摘要（只读 events 聚合，脱敏，不暴露歌名/账号凭据）
+    async loadPlaybackReportEvents() {
+        const el = document.getElementById('wy-playback-events');
+        if (!el) return;
+        try {
+            const res = await this.request('/api/music/accounts/playback-report/events');
+            const d = (res && res.data) || {};
+            const reasons = Array.isArray(d.reasons) ? d.reasons : [];
+            const top = reasons.slice(0, 5).map(r => `${r.reason}(${r.count})`).join('、');
+            const rb = d.readback || {};
+            const rbText = (rb.ok || rb.failed) ? ` ｜ 酷狗读回抽验 通过${rb.ok}/失败${rb.failed}` : '';
+            el.textContent = `今日上报 ${d.reported || 0} 成功 / ${d.rejected || 0} 拒绝${top ? ` · 拒绝原因：${top}` : ''}${rbText}`;
+        } catch { /* 不影响其它卡片 */ }
+    }
+
     // 载入生效配置并回填全局总闸 + 平台卡片开关（面板里改完 / 别处改过，重渲染后不会停在旧值）
     async loadNeteaseListening() {
         const card = document.querySelector('.music-acc-item[data-platform="wy"]');
@@ -8049,6 +8069,7 @@ class App {
                 const prSum = document.getElementById('wy-playback-summary');
                 if (prSum) prSum.textContent = `${this._playbackReportSummaryText(pr)} · 满 30s 上报 · 同曲冷却 30 分钟`;
             }
+            void this.loadPlaybackReportEvents();
             this._syncShortFoldSummaries();
             const fill = (id, val) => { const el = document.getElementById(id); if (el) el.value = val };
             const onEl = document.getElementById('wy-listening-enabled');

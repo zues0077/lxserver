@@ -2365,6 +2365,7 @@ export {
   scheduleNextKuwoFreeMode,
   rescheduleKuwoFreeMode,
   shouldClaimByTime,
+  recommendKuwoLane,
 } from './kuwoFreeMode'
 export type { KuwoFreeModeConfig, KuwoFreeModeState, KuwoFreeClaimOutcome, KuwoFreeRoundReport } from './kuwoFreeMode'
 export type { KuwoFreeLane } from './resolvers/kuwoFreeMode'
@@ -2386,6 +2387,7 @@ export { buildExtensionZip } from './extensionZip'
 export { startNeteaseBenefits, rescheduleNeteaseBenefits, runNeteaseBenefits, getNeteaseBenefitsConfig, getNeteaseBenefitsReport, startNeteaseBenefitsManual, getNeteaseBenefitsManualState } from './neteaseBenefits'
 export { startNeteaseListening, rescheduleNeteaseListening, runNeteaseListening, startNeteaseListeningManual, getNeteaseListeningManualState, getNeteaseListeningConfig, getNeteaseListeningReport } from './neteaseListening'
 // ---- 播放层听歌时长上报（一期 wy）：用户正常播放时由前端回调上报 ----
-export { reportPlayback, getPlaybackReportConfig, getPlaybackReportSummary, mergePlaybackReportSources, PLAYBACK_REPORT_SOURCES } from './playbackReport'
+export { reportPlayback, getPlaybackReportConfig, getPlaybackReportSummary, getPlaybackReportEventStats, mergePlaybackReportSources, PLAYBACK_REPORT_SOURCES } from './playbackReport'
+export { fetchKugouTrialHint, fetchKugouRemainQuota } from './kugouTrialHint'
 // ---- QQ 音乐 App 长期凭证导入 / 查询 / 清除（与取链 Cookie 解耦） ----
 export { importQqAppSession, clearQqAppSession, getQqAppSessionStatus, runQqCredentialRefresh } from './qqListeningReport'

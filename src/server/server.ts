@@ -12129,6 +12129,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             // D9：purchase 第四态需 QQ 绿钻/酷我听书 VIP 账号做 2×2 对照，当前保守兜底：
             // 不产 purchase，付费统一归 vip + 保守文案；取链后结构化错误码区分 VIP_REQUIRED/UNAVAILABLE。
             const isAbChapter = !!_abNoCrossBookSwitch
+            const isKugouRestricted = _abSongInfo?.source === 'kg' && (err?.kugouReason === 'HQ_VIP_ONLY' || err?.kugouReason === 'PREVIEW_ONLY')
             const abReason = isAbChapter
               ? (reason === 'VIP_REQUIRED' || reason === 'UNAVAILABLE'
                 ? reason
@@ -12145,6 +12146,18 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                 musicAccount.probeAccountAfterFailure('kw', { category: 'audiobook' })
               } catch { /* 忽略，不影响错误返回 */ }
             }
+            // 酷狗标准版受限提示：仅 HQ_VIP_ONLY/PREVIEW_ONLY 时异步旁路查已对拍的 trial 权益，
+            // 3s 超时、失败静默、不改 audiobookReason/error 主字段，不进主链。
+            let kugouTrialHint = ''
+            if (_abSongInfo?.source === 'kg' && isKugouRestricted) {
+              try {
+                const _kgCookie = musicAccount.getCookie('kg')
+                if (_kgCookie) kugouTrialHint = await Promise.race([
+                  musicAccount.fetchKugouTrialHint(_kgCookie),
+                  new Promise<string>(resolve => setTimeout(() => resolve(''), 3000)),
+                ])
+              } catch { /* 旁路失败静默 */ }
+            }
             // [Fix] Return 500 but with specific error JSON to let frontend show detailed toast
             res.writeHead(500, { 'Content-Type': 'application/json' })
             res.end(JSON.stringify({
@@ -12152,6 +12165,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               code: 500,
               ...(reason ? { reason } : {}),
               ...(abReason ? { audiobookReason: abReason } : {}),
+              ...(kugouTrialHint ? { hint: kugouTrialHint } : {}),
               attempts: err && err.attempts,
               // 命中失败短缓存时告诉前端「多久后可重试」，前端据此退避而不是立刻重来
               failureCached: err && err.failureCached === true,
@@ -15860,6 +15874,19 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             res.writeHead(500, { 'Content-Type': 'application/json' })
             res.end(JSON.stringify({ success: false, error: e?.message || String(e) }))
           })
+        return
+      }
+
+      // 播放上报事件聚合（只读 events.jsonl，脱敏，供面板今日拒绝原因摘要）
+      if (pathname === '/api/music/accounts/playback-report/events' && req.method === 'GET') {
+        const auth = req.headers['x-frontend-auth']
+        if (auth !== global.lx.config['admin.password']) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ success: true, data: musicAccount.getPlaybackReportEventStats() }))
         return
       }
 
