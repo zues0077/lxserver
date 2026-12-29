@@ -124,3 +124,17 @@ test('概念版账本气泡不得串到其它平台账号行（Bilibili / 汽水
   assert.doesNotMatch(body, /querySelectorAll\(['"]\.music-acc-acct['"]\)/,
     '不得再使用全局 .music-acc-acct 选择器')
 })
+
+test('网易云 / QQ / 酷我各有独立悬停气泡，Bilibili / 汽水保持无气泡', () => {
+  const js = read('public/app.js')
+  const css = read('public/style.css')
+  assert.match(js, /renderNeteaseAccountGains[\s\S]*?row\.dataset\.wyTip\s*=/, '网易云必须写 data-wy-tip')
+  assert.match(js, /renderTxAccountTips\(\)[\s\S]*?row\.dataset\.txTip\s*=/, 'QQ 必须写 data-tx-tip')
+  assert.match(js, /renderKwAccountTips\(\)[\s\S]*?row\.dataset\.kwTip\s*=/, '酷我必须写 data-kw-tip')
+  assert.match(js, /this\.renderTxAccountTips\(\)/, 'QQ 气泡必须接入渲染链路')
+  assert.match(js, /this\.renderKwAccountTips\(\)/, '酷我气泡必须接入渲染链路')
+  for (const attr of ['wy', 'tx', 'kw', 'kg', 'mg']) {
+    assert.match(css, new RegExp(`\\[data-${attr}-tip\\]:hover::after`), `CSS 必须定义 data-${attr}-tip 气泡`)
+  }
+  assert.doesNotMatch(js, /data-(bili|soda)-tip/, 'Bilibili / 汽水不应有任务气泡')
+})

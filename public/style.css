@@ -7106,9 +7106,11 @@ input:-webkit-autofill:active {
     top: calc(100% + 6px);
 }
 
-/* 酷狗标准版 / 咪咕账号行悬停气泡：与概念版 data-gain-tip、网易云 data-wy-tip 同口径 */
+/* 酷狗标准版 / 咪咕 / QQ / 酷我账号行悬停气泡：与概念版 data-gain-tip、网易云 data-wy-tip 同口径 */
 .music-acc-acct[data-kg-tip]:hover::after,
-.music-acc-acct[data-mg-tip]:hover::after {
+.music-acc-acct[data-mg-tip]:hover::after,
+.music-acc-acct[data-tx-tip]:hover::after,
+.music-acc-acct[data-kw-tip]:hover::after {
     content: attr(data-kg-tip);
     position: absolute;
     right: 0.35rem;
@@ -7127,8 +7129,12 @@ input:-webkit-autofill:active {
     box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
 }
 .music-acc-acct[data-mg-tip]:hover::after { content: attr(data-mg-tip); }
+.music-acc-acct[data-tx-tip]:hover::after { content: attr(data-tx-tip); }
+.music-acc-acct[data-kw-tip]:hover::after { content: attr(data-kw-tip); }
 .music-acc-acct:first-child[data-kg-tip]:hover::after,
-.music-acc-acct:first-child[data-mg-tip]:hover::after {
+.music-acc-acct:first-child[data-mg-tip]:hover::after,
+.music-acc-acct:first-child[data-tx-tip]:hover::after,
+.music-acc-acct:first-child[data-kw-tip]:hover::after {
     bottom: auto;
     top: calc(100% + 6px);
 }

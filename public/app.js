@@ -5406,6 +5406,9 @@ class App {
             this.renderMusicAccounts(data.accounts || [], data.health || null);
             this.fillMusicAccountCheckSchedule(data.healthCheck || null);
             void this.renderMusicAccountPerms(data.allowedUsers || []);
+            // QQ / 酷我账号行悬停气泡：与概念版 / 网易云 / 酷狗 / 咪咕同口径，按各自真实状态回填
+            this.renderTxAccountTips();
+            this.renderKwAccountTips();
             void this.loadKuwoFreeMode();
             void this.loadMiguAiBean();
             void this.loadQishuiSignerStatus();
@@ -7175,6 +7178,24 @@ class App {
                 // 保持行内细节框始终在账号行内
             }
         });
+        // 网易云悬停气泡：行内常驻任务行之外，悬停给出听歌进度 + 福利待办/待领摘要
+        document.querySelectorAll('.music-acc-item[data-platform="wy"] .music-acc-acct').forEach(row => {
+            if (!row.dataset || !row.dataset.itemId) return;
+            const id = row.dataset.itemId;
+            const l = lToday[id] || lYesterday[id];
+            const b = bToday[id] || bYesterday[id];
+            const lines = [];
+            if (l) lines.push(`听歌 ${Number(l.played) || 0}/${Number(l.target || accTarget) || accTarget} 首`);
+            else lines.push(this._wyListening?.enabled === true ? '听歌 今日未跑' : '自动听歌未开启');
+            if (b) {
+                const pending = Object.entries(b.details || {})
+                    .filter(([, v]) => v && (v.status === 'warn' || v.status === 'fail'))
+                    .map(([k, v]) => `${k}：${v.summary}`);
+                lines.push(pending.length ? pending.join('\n') : '每日福利 今日已完成');
+            } else if (benEnabled) lines.push('每日福利 今日未执行');
+            if (lines.length) row.dataset.wyTip = lines.join('\n');
+            else delete row.dataset.wyTip;
+        });
         this._syncBackupFoldSummaries();
     }
 
@@ -7348,6 +7369,7 @@ class App {
             const sumEl = document.getElementById('kw-free-summary');
             if (sumEl) sumEl.textContent = `${cfg.enabled === true ? '开' : '关'} · ${cfg.lane || 'freemium'} · ${cfg.mode || 'ondemand'}`;
             this._syncShortFoldSummaries();
+            this.renderKwAccountTips();
         } catch (e) { /* 不影响其它卡片 */ }
     }
 
@@ -7579,6 +7601,40 @@ class App {
         } finally {
             if (btn) btn.disabled = false;
         }
+    }
+
+    /** QQ 账号行悬停气泡：听歌上报 + 保活 + App 上报票状态 */
+    renderTxAccountTips() {
+        const pr = this._playbackReport || {};
+        const sess = this._qqAppSession || {};
+        const acc = (Array.isArray(sess.accounts) && sess.accounts[0]) || {};
+        const lines = [
+            `QQ 听歌上报 ${pr.enabled !== false ? '开' : '关'} · 取链保活 ${pr.txKeepaliveHours || 48}h`,
+            `App 上报票 ${acc.cachedKey ? '已缓存' : '待换票'} · ${acc.disabled ? ('已禁用：' + (acc.disabledReason || '')) : '正常'}`,
+            `QQ 号 ${acc.musicid || '-'}`,
+        ];
+        document.querySelectorAll('.music-acc-item[data-platform="tx"] .music-acc-acct').forEach(row => {
+            if (!row.dataset) return;
+            row.dataset.txTip = lines.join('\n');
+        });
+    }
+
+    /** 酷我账号行悬停气泡：三本账按需领取 + 今日账本 + 下次轮次 */
+    renderKwAccountTips() {
+        const cfg = this._kwFreeMode || {};
+        const report = this._kwFreeModeReport || {};
+        const today = report.today || {};
+        const byLane = today.byLane || {};
+        const next = report.nextRunAt ? new Date(report.nextRunAt).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '无';
+        const lines = [
+            `酷我三本账 今日 freemium ${byLane.freemium || 0} / cyp ${byLane.cyp || 0} / music ${byLane.music || 0} 次`,
+            `自动畅听 ${cfg.enabled === true ? '开' : '关'} · 默认 ${cfg.lane || 'freemium'} · ${cfg.mode || 'ondemand'}`,
+            `下次 ${next}`,
+        ];
+        document.querySelectorAll('.music-acc-item[data-platform="kw"] .music-acc-acct').forEach(row => {
+            if (!row.dataset) return;
+            row.dataset.kwTip = lines.join('\n');
+        });
     }
 
     /** 读取酷狗概念版会员状态并填进卡片（多账号逐个填，失败只影响那一行） */
