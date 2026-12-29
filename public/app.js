@@ -7368,6 +7368,12 @@ class App {
             }
             const sumEl = document.getElementById('kw-free-summary');
             if (sumEl) sumEl.textContent = `${cfg.enabled === true ? '开' : '关'} · ${cfg.lane || 'freemium'} · ${cfg.mode || 'ondemand'}`;
+            this._kwFreeModeReport = Object.assign({}, this._kwFreeModeReport || {}, {
+                byUid: d.byUid || {},
+                itemUidMap: d.itemUidMap || (this._kwFreeModeReport && this._kwFreeModeReport.itemUidMap) || {},
+                lanesByUid: Object.fromEntries(Object.entries(d.byUid || {}).map(([uid, st]) => [uid, st.lanes || {}])),
+                nextRunAt: d.nextRunAt || 0,
+            });
             this._syncShortFoldSummaries();
             this.renderKwAccountTips();
         } catch (e) { /* 不影响其它卡片 */ }
@@ -7619,20 +7625,30 @@ class App {
         });
     }
 
-    /** 酷我账号行悬停气泡：三本账按需领取 + 今日账本 + 下次轮次 */
+    /** 酷我账号行悬停气泡：按 uid 显示该号独立的三本账（主号/备号互不混账） */
     renderKwAccountTips() {
         const cfg = this._kwFreeMode || {};
         const report = this._kwFreeModeReport || {};
-        const today = report.today || {};
-        const byLane = today.byLane || {};
-        const next = report.nextRunAt ? new Date(report.nextRunAt).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '无';
-        const lines = [
-            `酷我三本账 今日 freemium ${byLane.freemium || 0} / cyp ${byLane.cyp || 0} / music ${byLane.music || 0} 次`,
-            `自动畅听 ${cfg.enabled === true ? '开' : '关'} · 默认 ${cfg.lane || 'freemium'} · ${cfg.mode || 'ondemand'}`,
-            `下次 ${next}`,
-        ];
+        const byUid = report.byUid || {};
+        const itemUidMap = report.itemUidMap || {};
+        const lanesByUid = report.lanesByUid || {};
+        const fmtEnd = (ms) => ms ? new Date(ms).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '空';
+        const next = report.nextRunAt ? fmtEnd(report.nextRunAt) : '无';
         document.querySelectorAll('.music-acc-item[data-platform="kw"] .music-acc-acct').forEach(row => {
-            if (!row.dataset) return;
+            if (!row.dataset || !row.dataset.itemId) return;
+            const itemId = row.dataset.itemId;
+            const uid = itemUidMap[itemId] || '';
+            const day = byUid[uid] || {};
+            const bl = day.byLane || (day.today && day.today.byLane) || {};
+            const lanes = lanesByUid[uid];
+            const laneText = lanes
+                ? ['freemium', 'cyp', 'music'].map(k => `${k} 至${fmtEnd(lanes[k] && lanes[k].endTime)}`).join(' / ')
+                : '';
+            const lines = [
+                `酷我 uid ${uid || '未知'} · 今日 freemium ${bl.freemium || 0} / cyp ${bl.cyp || 0} / music ${bl.music || 0} 次`,
+                laneText ? `三本账到期 ${laneText}` : `自动畅听 ${cfg.enabled === true ? '开' : '关'} · 默认 ${cfg.lane || 'freemium'} · ${cfg.mode || 'ondemand'}`,
+                `下次 ${next}`,
+            ];
             row.dataset.kwTip = lines.join('\n');
         });
     }

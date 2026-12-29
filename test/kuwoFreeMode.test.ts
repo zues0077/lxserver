@@ -87,12 +87,16 @@ const fakeHttp = {
 }
 
 const KW_COOKIE = 'userid=481289879; websid=123456789; kw_token=abc'
+const KW_BACKUP_COOKIE = 'userid=2418283; websid=987654321; kw_token=def'
 let hasAccount = true
 const fakeStore = {
   hasAccount: () => hasAccount,
   getCookie: () => KW_COOKIE,
-  getCookieOf: () => KW_COOKIE,
-  listAccountItems: () => [{ id: 'kw-main', label: '主号', configured: true, primary: true }],
+  getCookieOf: (_id: string, itemId?: string) => itemId === 'kw-backup' ? KW_BACKUP_COOKIE : KW_COOKIE,
+  listAccountItems: () => [
+    { id: 'kw-main', label: '主号', configured: true, primary: true },
+    { id: 'kw-backup', label: '备号', configured: true, primary: false },
+  ],
   getMusicAccountDataDir: () => tmpDir,
 }
 
@@ -280,4 +284,32 @@ test('按需-10 maybeClaimKuwoFreeModeOnDemand：只对 kw 生效，且模式不
   mod.maybeClaimKuwoFreeModeOnDemand('kw')
   await new Promise(r => setTimeout(r, 60))
   assert.ok(calls.some(c => c.url.includes('switches')), 'kw + ondemand + 没有时长 → 应领一次')
+})
+
+test('按uid拆账本-9 主号领过不影响备号今日计次与限频', async () => {
+  reset()
+  setConfig({ 'musicAccount.kw.freeMode.dailyMax': 1, 'musicAccount.kw.freeMode.minGapSeconds': 5 })
+  infoEndTime = null
+  const main = await mod.claimKuwoFreeMode({ source: 'manual', itemId: 'kw-main' })
+  assert.equal(main.ok, true)
+  const led = JSON.parse(fs.readFileSync(LEDGER(), 'utf-8'))
+  const day = Object.values(led.days)[0] as any
+  assert.equal(day.entries.length, 1)
+  assert.equal(day.entries[0].uid, '481289879')
+  assert.equal(day.entries[0].itemId, 'kw-main')
+  // 备号同日首次领取应成功（主号的 dailyMax 不串到备号）
+  const backup = await mod.claimKuwoFreeMode({ source: 'manual', itemId: 'kw-backup' })
+  assert.equal(backup.ok, true)
+  const led2 = JSON.parse(fs.readFileSync(LEDGER(), 'utf-8'))
+  const day2 = Object.values(led2.days)[0] as any
+  assert.equal(day2.entries.length, 2)
+  assert.equal(day2.entries[1].uid, '2418283')
+  assert.equal(day2.entries[1].itemId, 'kw-backup')
+  // 备号第二次触发 daily_max（主号已领不影响备号计数）
+  const again = await mod.claimKuwoFreeMode({ source: 'manual', itemId: 'kw-backup' })
+  assert.equal(again.skipped, 'daily_max')
+  const rep = mod.getKuwoFreeModeReport()
+  assert.equal(rep.today.count, 2)
+  assert.equal(rep.byUid['481289879'].count, 1)
+  assert.equal(rep.byUid['2418283'].count, 1)
 })

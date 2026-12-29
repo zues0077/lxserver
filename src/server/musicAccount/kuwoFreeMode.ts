@@ -103,6 +103,9 @@ const KEEP_DAYS = 14
 
 export interface KuwoFreeLedgerEntry {
   at: number
+  /** 领取时的酷我 uid（区分主号/备号；旧账本条目无此字段，归为 unknown） */
+  uid?: string
+  itemId?: string
   lane: KuwoFreeLane
   source: 'manual' | 'ondemand' | 'schedule'
   ok: boolean
@@ -166,9 +169,13 @@ function pruneLedger(data: KuwoFreeLedgerFile): void {
   for (const k of keys.slice(0, keys.length - KEEP_DAYS)) delete data.days[k]
 }
 
-function todayEntries(lane?: KuwoFreeLane): KuwoFreeLedgerEntry[] {
+function todayEntries(lane?: KuwoFreeLane, uid?: string): KuwoFreeLedgerEntry[] {
   const all = readLedger().days[dayKey()]?.entries || []
-  return lane ? all.filter(e => e.lane === lane) : all
+  // 旧账本条目没有 uid 字段：归到主号，避免升级后主号今日次数被清零
+  const primaryUid = uid ? parseUid(store.getCookie('kw')) : ''
+  return all.filter(e => (!lane || e.lane === lane) && (
+    !uid || e.uid === uid || (!e.uid && primaryUid && uid === primaryUid)
+  ))
 }
 
 function appendEntry(entry: KuwoFreeLedgerEntry): void {
@@ -199,8 +206,8 @@ export interface KuwoFreeClaimOutcome {
   error?: string
 }
 
-/** 按 lane 加锁：歌曲(freemium) 与听书(cyp) 同时触发时互不阻塞 */
-const claimInflight = new Set<KuwoFreeLane>()
+/** 按 uid+lane 加锁：歌曲(freemium) 与听书(cyp)、主号与备号同时触发时互不阻塞 */
+const claimInflight = new Set<string>()
 
 /**
  * 领一次（两条路径的唯一入口）。
@@ -229,14 +236,15 @@ export async function claimKuwoFreeMode(opts: {
   const cookie = opts.itemId ? store.getCookieOf('kw', opts.itemId) : store.getCookie('kw')
   const uid = parseUid(cookie)
   if (!uid) return { ok: false, skipped: 'no_uid', error: '酷我账号 Cookie 里没有可用 uid' }
-  if (claimInflight.has(lane)) {
-    console.log(`[平台账号] 酷我畅听｜跳过：lane=${lane} 已有领取在进行中（busy）`)
+  const lockKey = `${uid}|${lane}`
+  if (claimInflight.has(lockKey)) {
+    console.log(`[平台账号] 酷我畅听｜跳过：uid=${uid} lane=${lane} 已有领取在进行中（busy）`)
     return { ok: false, skipped: 'busy' }
   }
-  claimInflight.add(lane)
+  claimInflight.add(lockKey)
   try {
-    // ① 本地账本闸（按 lane 独立计次）：今天领过几次 / 上次什么时候领的（重启不丢）
-    const today = todayEntries(lane)
+    // ① 本地账本闸（按 uid + lane 独立计次）：今天领过几次 / 上次什么时候领的（重启不丢）
+    const today = todayEntries(lane, uid)
     if (cfg.dailyMax > 0 && today.length >= cfg.dailyMax) {
       console.log(`[平台账号] 酷我畅听｜跳过：lane=${lane} 今日已领 ${today.length} 次，达到上限 ${cfg.dailyMax}`)
       return { ok: false, skipped: 'daily_max', error: `lane=${lane} 今日已领 ${today.length} 次，达到上限 ${cfg.dailyMax}` }
@@ -253,7 +261,7 @@ export async function claimKuwoFreeMode(opts: {
     if (!before.ok) {
       // 读不到就不动手：盲领可能把额度浪费在已经垫了很多天的情况下
       const fail: KuwoFreeLedgerEntry = {
-        at: Date.now(), lane, source: opts.source, ok: false,
+        at: Date.now(), uid, itemId: opts.itemId, lane, source: opts.source, ok: false,
         gainedMinutes: 0, endTime: 0, reason: before.reason || 'probe_failed',
       }
       appendEntry(fail)
@@ -271,6 +279,8 @@ export async function claimKuwoFreeMode(opts: {
     console.log(`[平台账号] 酷我畅听｜领奖响应 lane=${lane} ok=${res.ok} code=${res.code ?? '-'} msg=${res.msg || '-'} gainedMinutes=${res.gainedMinutes} endTime=${res.endTime ? new Date(res.endTime).toLocaleString('zh-CN', { hour12: false }) : 0} dayRemain=${res.dayRemain ?? '-'} reason=${res.reason || '-'}`)
     const entry: KuwoFreeLedgerEntry = {
       at: Date.now(),
+      uid,
+      itemId: opts.itemId,
       lane,
       source: opts.source,
       ok: res.ok,
@@ -291,7 +301,7 @@ export async function claimKuwoFreeMode(opts: {
       dayRemain: res.dayRemain,
     }
   } finally {
-    claimInflight.delete(lane)
+    claimInflight.delete(lockKey)
   }
 }
 
@@ -452,41 +462,86 @@ export interface KuwoFreeModeState {
   config: KuwoFreeModeConfig
   running: boolean
   nextRunAt: number
+  /** 主号（store.getCookie('kw')）三本账状态，兼容旧面板 */
   lanes: Record<KuwoFreeLane, { ok: boolean; endTime: number; singleTime: number; dayLimit?: number; dayRemain?: number; dayUseTotal?: number; reason?: string }>
   today: { date: string; count: number; byLane: Record<KuwoFreeLane, number>; entries: KuwoFreeLedgerEntry[] }
   recommendation: { lane: KuwoFreeLane; reason: string }
   lastRound: KuwoFreeRoundReport | null
+  /** 按 uid 拆开的各账号状态（每个 uid 独立探账 + 独立今日账本） */
+  byUid?: Record<string, {
+    uid: string
+    lanes: KuwoFreeModeState['lanes']
+    today: KuwoFreeModeState['today']
+    recommendation: { lane: KuwoFreeLane; reason: string }
+  }>
+  /** itemId → uid 映射，供前端按行直接取对应 uid 的账 */
+  itemUidMap?: Record<string, string>
 }
 
-/** 读三本账现状 + 生效配置 + 今日账本（供接口/面板直接用，只读） */
-export async function getKuwoFreeModeState(): Promise<KuwoFreeModeState> {
-  const cfg = getKuwoFreeModeConfig()
-  const cookie = store.getCookie('kw')
-  const uid = parseUid(cookie)
+function summaryOf(uid: string): NonNullable<KuwoFreeModeState['byUid']>[string] {
   const lanes = {} as KuwoFreeModeState['lanes']
   for (const lane of ['freemium', 'cyp', 'music'] as KuwoFreeLane[]) {
     if (!uid) {
       lanes[lane] = { ok: false, endTime: 0, singleTime: 0, reason: 'no_uid' }
       continue
     }
-    const r = await probeLane(uid, lane)
-    lanes[lane] = r
+    lanes[lane] = { ok: false, endTime: 0, singleTime: 0, reason: 'probe_failed' }
   }
-  const today = todayEntries()
+  return { uid, lanes, today: { date: dayKey(), count: 0, byLane: { freemium: 0, cyp: 0, music: 0 }, entries: [] }, recommendation: { lane: 'freemium', reason: '' } }
+}
+
+async function probeUidState(uid: string): Promise<NonNullable<KuwoFreeModeState['byUid']>[string]> {
+  const st = summaryOf(uid)
+  if (!uid) {
+    for (const lane of ['freemium', 'cyp', 'music'] as KuwoFreeLane[]) st.lanes[lane] = { ok: false, endTime: 0, singleTime: 0, reason: 'no_uid' }
+    return st
+  }
+  for (const lane of ['freemium', 'cyp', 'music'] as KuwoFreeLane[]) {
+    st.lanes[lane] = await probeLane(uid, lane)
+  }
+  const today = todayEntries(undefined, uid)
   const byLane: Record<KuwoFreeLane, number> = { freemium: 0, cyp: 0, music: 0 }
   for (const e of today) {
     const lane = e.lane as KuwoFreeLane
     if (lane in byLane) byLane[lane] += 1
   }
+  st.today = { date: dayKey(), count: today.length, byLane, entries: today.slice(-20) }
+  st.recommendation = recommendKuwoLane(st.lanes, getKuwoFreeModeConfig())
+  return st
+}
+
+/** 读三本账现状 + 生效配置 + 今日账本（供接口/面板直接用，只读；按 uid 拆） */
+export async function getKuwoFreeModeState(): Promise<KuwoFreeModeState> {
+  const cfg = getKuwoFreeModeConfig()
+  const cookie = store.getCookie('kw')
+  const primaryUid = parseUid(cookie) || ''
+  const byUid: NonNullable<KuwoFreeModeState['byUid']> = {}
+  const itemUidMap: Record<string, string> = {}
+  const seen = new Set<string>()
+  const items = typeof store.listAccountItems === 'function' ? store.listAccountItems('kw') : []
+  for (const item of items) {
+    const c = store.getCookieOf('kw', item.id)
+    const uid = parseUid(c) || ''
+    itemUidMap[item.id] = uid
+    if (!uid || seen.has(uid)) continue
+    seen.add(uid)
+    byUid[uid] = await probeUidState(uid)
+  }
+  if (primaryUid && !seen.has(primaryUid)) {
+    byUid[primaryUid] = await probeUidState(primaryUid)
+  }
+  const primary = (primaryUid && byUid[primaryUid]) || Object.values(byUid)[0] || summaryOf('')
   return {
-    configured: Boolean(cookie),
+    configured: Boolean(cookie) || items.length > 0,
     config: cfg,
     running: roundRunning,
     nextRunAt,
-    lanes,
-    today: { date: dayKey(), count: today.length, byLane, entries: today.slice(-20) },
-    recommendation: recommendKuwoLane(lanes, cfg),
+    lanes: primary.lanes,
+    today: primary.today,
+    recommendation: primary.recommendation,
     lastRound,
+    byUid,
+    itemUidMap,
   }
 }
 
@@ -518,18 +573,42 @@ export function recommendKuwoLane(
 /** 给面板/状态接口用的账本摘要（只读，不发请求）：今日次数、最近明细、上一轮结果 */
 export function getKuwoFreeModeReport(): {
   today: { date: string; count: number; byLane: Record<KuwoFreeLane, number>; entries: KuwoFreeLedgerEntry[] }
+  byUid?: Record<string, { count: number; byLane: Record<KuwoFreeLane, number>; entries: KuwoFreeLedgerEntry[] }>
+  /** itemId → uid 映射（供前端账号行气泡按 uid 找对应账本） */
+  itemUidMap?: Record<string, string>
   lastRound: KuwoFreeRoundReport | null
 } {
   const today = todayEntries()
   const byLane: Record<KuwoFreeLane, number> = { freemium: 0, cyp: 0, music: 0 }
+  const perUid: Record<string, KuwoFreeLedgerEntry[]> = {}
+  const itemUidMap = getKuwoItemUidMap()
   for (const e of today) {
     const lane = e.lane as KuwoFreeLane
     if (lane in byLane) byLane[lane] += 1
+    // 旧账本没有 uid 的条目归到主号，避免按 uid 统计后主号账本被漏掉
+    const key = e.uid || itemUidMap[store.listAccountItems('kw').find(i => i.primary)?.id || ''] || 'unknown'
+    ;(perUid[key] = perUid[key] || []).push(e)
+  }
+  const byUid: Record<string, { count: number; byLane: Record<KuwoFreeLane, number>; entries: KuwoFreeLedgerEntry[] }> = {}
+  for (const [uid, list] of Object.entries(perUid)) {
+    const l: Record<KuwoFreeLane, number> = { freemium: 0, cyp: 0, music: 0 }
+    for (const e of list) if (e.lane in l) l[e.lane] += 1
+    byUid[uid] = { count: list.length, byLane: l, entries: list.slice(-20) }
   }
   return {
     today: { date: dayKey(), count: today.length, byLane, entries: today.slice(-20) },
+    byUid,
+    itemUidMap,
     lastRound,
   }
+}
+
+export function getKuwoItemUidMap(): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const item of store.listAccountItems('kw')) {
+    out[item.id] = parseUid(store.getCookieOf('kw', item.id)) || ''
+  }
+  return out
 }
 
 /** 给单测用：绕过网络直接判断闸门条件（导出纯函数，便于断言边界） */
