@@ -12,6 +12,7 @@ import * as store from './store'
 import { getMusicAccountDataDir } from './store'
 import { fetchMiguAiBeanTasks, redeemMiguAiBean, type MiguAiBeanRedeemResult, type MiguAiBeanState as MiguTaskState } from './miguAiBean'
 import { mergePacmToken } from './resolvers/migu'
+import { phoneFromLabel } from './miguAiBean'
 
 export interface MiguAiBeanConfig {
   enabled: boolean
@@ -116,10 +117,13 @@ export async function getMiguAiBeanState(): Promise<MiguAiBeanState> {
   let task: MiguTaskState | null = null
   console.log(`[平台账号][咪咕][AI豆] 读状态入口 enabled=${cfg.enabled} minBeans=${cfg.minBeans} hasAccount=${store.hasAccount('mg')}`)
   if (store.hasAccount('mg')) {
-    task = await fetchMiguAiBeanTasks(store.getCookie('mg'))
+    const primaryItems = store.getCookies('mg')
+    const prim = primaryItems.find(i => i.primary) || primaryItems[0]
+    const primaryCookie = store.getCookie('mg')
+    task = await fetchMiguAiBeanTasks(primaryCookie, undefined, phoneFromLabel(prim?.label))
     console.log(
       `[平台账号][咪咕][AI豆] 任务表 ok=${task.ok} aiBeanNum=${task.aiBeanNum} songTime=${task.songTime} `
-      + `currentTaskId=${task.currentTaskId} allCompleted=${task.allCompleted} 已完成档位=${task.tasks.filter(t => t.status === 1).map(t => t.id).join(',') || '无'} `
+      + `currentTaskId=${task.currentTaskId} allCompleted=${task.allCompleted} 已完成档位=${task.tasks.filter(t => t.status >= 1).map(t => t.id).join(',') || '无'} `
       + `uid=${task.uid} newPacmtoken=${task.newPacmtoken ? '已续票' : '无'} error=${task.error || '-'}`,
     )
     if (task.newPacmtoken) {
@@ -155,6 +159,11 @@ export async function claimMiguAiBean(opts: {
   if (!store.hasAccount('mg')) return { ok: false, skipped: 'no_account', error: '未配置咪咕账号' }
   const cookie = opts.itemId ? store.getCookieOf('mg', opts.itemId) : store.getCookie('mg')
   if (!cookie) return { ok: false, skipped: 'no_account', error: '未配置咪咕账号 Cookie' }
+  // 多账号：ce 里的手机号必须用这个账号自己的（取不到就省略，按登录票据归属），
+  // 不能用主号手机号兜底 —— 那样备号会被读成主号的数据。
+  const items = store.getCookies('mg')
+  const target = opts.itemId ? items.find(i => i.id === opts.itemId) : (items.find(i => i.primary) || items[0])
+  const msisdnHint = phoneFromLabel(target?.label)
   if (opts.source === 'schedule') {
     const last = [...todayEntries()].reverse().find(e => e.source === 'schedule')
     if (last && Date.now() - last.at < cfg.minGapSeconds * 1000) {
@@ -162,8 +171,8 @@ export async function claimMiguAiBean(opts: {
     }
   }
   try {
-    console.log(`[平台账号][咪咕][AI豆] 发兑换请求前 source=${opts.source} minBeans=${cfg.minBeans} itemId=${opts.itemId || '主账号'}`)
-    const result = await redeemMiguAiBean({ cookie, minBeans: cfg.minBeans, aheadHours: cfg.aheadHours })
+    console.log(`[平台账号][咪咕][AI豆] 发兑换请求前 source=${opts.source} minBeans=${cfg.minBeans} itemId=${opts.itemId || '主账号'} msisdn=${msisdnHint ? '已带' : '省略（按票据归属）'}`)
+    const result = await redeemMiguAiBean({ cookie, msisdnHint, minBeans: cfg.minBeans, aheadHours: cfg.aheadHours })
     console.log(
       `[平台账号][咪咕][AI豆] 兑换结果 ok=${result.ok} prize=${result.prizeName || '-'} prizeId=${result.prizeId || '-'} `
       + `prizeLogId=${result.prizeLogId || '-'} aiBeanNum=${result.aiBeanNum ?? '-'} skipped=${result.skipped || '-'} uid=${result.uid || '-'} error=${result.error || '-'}`,

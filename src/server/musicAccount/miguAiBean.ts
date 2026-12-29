@@ -17,7 +17,7 @@
  */
 import { request, withTimeout, parseCookie } from './http'
 import { buildMiguCe, resolveMiguReportUid } from './miguListenFreelyReport'
-import { mgSignV005 } from './miguSignV005'
+import { mgSignV005, mgSignRaw, MIGU_V005_KEY } from './miguSignV005'
 import { pickPacmToken } from '../discover/miguListenFreely'
 import { pickPacmTokenFromHeaders } from './resolvers/migu'
 
@@ -64,13 +64,28 @@ function appHeaders(ce: string, timestamp: string, sign: string, token: string, 
   }
 }
 
+/** 从账号备注名里取完整手机号（只认 11 位大陆手机号，备注成「7266」这类尾号不认） */
+export function phoneFromLabel(label?: string): string {
+  const digits = String(label || '').replace(/[^\d]/g, '')
+  return /^1\d{10}$/.test(digits) ? digits : ''
+}
+
 /** 从 Cookie 里拼真机同族的 ce 明文（deviceId 沿用 listen-freely/report 的取值口径） */
-function cePlainOf(cookie: string, uid: string): string {
+export function cePlainOf(cookie: string, uid: string, msisdnHint?: string): string {
   const map = parseCookie(cookie)
   const deviceId = map['migu-device-uuid'] || map.cookieId || map['mgAppH5CookieId'] || '17c201edcad082b3'
   const ip = map.ip || map.client_ip || '192.168.1.177'
-  const msisdn = map.msisdn || map.phone || '18698096390'
-  return `uid=${uid}&ip=${ip}&msisdn=${msisdn}&deviceId=${deviceId}`
+  // 上游按 ce 里的手机号归集 AI豆账：手机号对不上（或写成别人的号）就静默返回空数据，
+  // 所以必须用**这个账号自己的**完整手机号；拿不到就干脆不带 msisdn 字段（实测按登录票据归属），
+  // 绝不能写死成主号手机号 —— 那会让备号永远读成主号的数据。
+  const msisdn = phoneFromLabel(msisdnHint) || map.msisdn || map.phone || ''
+  const head = `uid=${uid}&ip=${ip}`
+  return msisdn ? `${head}&msisdn=${msisdn}&deviceId=${deviceId}` : `${head}&deviceId=${deviceId}`
+}
+
+/** 供单测使用的 ce 构造入口 */
+export function buildMiguAiBeanCe(cookie: string, uid: string, msisdnHint?: string): string {
+  return buildMiguCe(cePlainOf(cookie, uid, msisdnHint))
 }
 
 function tokenOf(cookie: string): string {
@@ -98,10 +113,10 @@ export interface MiguAiBeanState {
   error?: string
 }
 
-async function callV005(cookie: string, method: 'get' | 'post', path: string, accountUid?: string): Promise<any> {
+async function callV005(cookie: string, method: 'get' | 'post', path: string, accountUid?: string, msisdnHint?: string): Promise<any> {
   const uid = await resolveMiguReportUid(cookie, accountUid)
   if (!uid) throw new Error('未解析到咪咕 uid，无法调用 AI豆接口')
-  const ce = buildMiguCe(cePlainOf(cookie, uid))
+  const ce = buildMiguCe(cePlainOf(cookie, uid, msisdnHint))
   const timestamp = String(Date.now())
   const sign = mgSignV005(path, ce, timestamp, '')
   console.log(`[平台账号][咪咕][AI豆] V005 请求 ${method} ${path} uid=${uid} ce=${ce.slice(0, 16)}… ts=${timestamp} sign=${sign} hasToken=${!!tokenOf(cookie)}`)
@@ -119,9 +134,9 @@ async function callV005(cookie: string, method: 'get' | 'post', path: string, ac
 }
 
 /** 读听歌赚 AI豆任务表（aiBeanNum 是当前攒下的豆数） */
-export async function fetchMiguAiBeanTasks(cookie: string, accountUid?: string): Promise<MiguAiBeanState> {
+export async function fetchMiguAiBeanTasks(cookie: string, accountUid?: string, msisdnHint?: string): Promise<MiguAiBeanState> {
   try {
-    const res = await callV005(cookie, 'get', SONG_TASK_PATH, accountUid)
+    const res = await callV005(cookie, 'get', SONG_TASK_PATH, accountUid, msisdnHint)
     const body = res.body
     if (res.statusCode !== 200 || String(body?.code ?? '') !== '000000') {
       return {
@@ -153,8 +168,8 @@ export async function fetchMiguAiBeanTasks(cookie: string, accountUid?: string):
 }
 
 /** 读弹窗奖励状态（newGift=true 表示可兑今日会员） */
-export async function fetchMiguPrizeStatus(cookie: string, accountUid?: string): Promise<any> {
-  const res = await callV005(cookie, 'post', PRIZE_STATUS_PATH, accountUid)
+export async function fetchMiguPrizeStatus(cookie: string, accountUid?: string, msisdnHint?: string): Promise<any> {
+  const res = await callV005(cookie, 'post', PRIZE_STATUS_PATH, accountUid, msisdnHint)
   return { ...res.body, uid: res.uid, newPacmtoken: res.newPacmtoken || undefined }
 }
 
@@ -167,7 +182,8 @@ export async function fetchMiguMemberExpire(cookie: string, uid: string, ce: str
 }> {
   const path = IDENTITY_PATH + uid
   const ts = String(Date.now())
-  const data = (path + ce + ts).encode('utf-8')
+  // 与 mgSignV005 同口径：signUrl + ce + timestamp + body 拼成字节再签名（原 Python 笔误 .encode 已修）
+  const data = Buffer.from(path + ce + ts, 'utf8')
   const sign = mgSignRaw(data, MIGU_V005_KEY)
   const res = await withTimeout(request(IDENTITY_BASE + path, {
     method: 'get',
@@ -216,6 +232,8 @@ let redeemInflight = false
 export async function redeemMiguAiBean(opts: {
   cookie: string
   accountUid?: string
+  /** 该账号自己的完整手机号（取不到时由 ce 省略 msisdn，按登录票据归属） */
+  msisdnHint?: string
   minBeans?: number
   /** 会员剩余时长大于这个小时数就不兑换（默认 0 = 不检查，由编排层传 aheadHours） */
   aheadHours?: number
@@ -227,7 +245,7 @@ export async function redeemMiguAiBean(opts: {
     const uid = await resolveMiguReportUid(opts.cookie, opts.accountUid)
     if (!uid) return { ok: false, skipped: 'no_uid', error: '未解析到咪咕 uid' }
     if (!opts.skipStatusCheck) {
-      const task = await fetchMiguAiBeanTasks(opts.cookie, uid)
+      const task = await fetchMiguAiBeanTasks(opts.cookie, uid, opts.msisdnHint)
       if (!task.ok) {
         console.log(`[平台账号][咪咕][AI豆] 闸门拒绝：任务表读取失败 ${task.error || '-'}`)
         return { ok: false, aiBeanNum: 0, uid, error: task.error || '任务表读取失败' }
@@ -240,7 +258,7 @@ export async function redeemMiguAiBean(opts: {
       console.log(`[平台账号][咪咕][AI豆] 豆数闸通过 aiBeanNum=${task.aiBeanNum} >= minBeans=${threshold}，查询今日兑换状态`)
       const aheadHours = Number(opts.aheadHours || 0)
       if (aheadHours > 0) {
-        const ce = buildMiguCe(cePlainOf(opts.cookie, uid))
+        const ce = buildMiguCe(cePlainOf(opts.cookie, uid, opts.msisdnHint))
         const identity = await fetchMiguMemberExpire(opts.cookie, uid, ce, tokenOf(opts.cookie))
         const remainMs = identity.expireTime ? identity.expireTime - Date.now() : 0
         const remainHours = remainMs / 3600_000
@@ -249,14 +267,14 @@ export async function redeemMiguAiBean(opts: {
           return { ok: false, skipped: 'has_member', aiBeanNum: task.aiBeanNum, uid, error: `会员剩余 ${remainHours.toFixed(1)} 小时，未到兑换窗口（≤${aheadHours}小时）` }
         }
       }
-      const status = await fetchMiguPrizeStatus(opts.cookie, uid)
+      const status = await fetchMiguPrizeStatus(opts.cookie, uid, opts.msisdnHint)
       console.log(`[平台账号][咪咕][AI豆] 今日兑换状态 newGift=${status?.data?.newGift} score=${status?.data?.score} code=${status?.code}`)
       if (status?.data?.newGift === false) {
         console.log('[平台账号][咪咕][AI豆] 闸门拒绝：今日会员已兑换')
         return { ok: false, skipped: 'already_redeemed', aiBeanNum: task.aiBeanNum, uid, error: '今日会员已兑换' }
       }
     }
-    const res = await callV005(opts.cookie, 'post', REDEEM_PATH, uid)
+    const res = await callV005(opts.cookie, 'post', REDEEM_PATH, uid, opts.msisdnHint)
     const body = res.body
     if (res.statusCode !== 200 || String(body?.code ?? '') !== '000000') {
       return { ok: false, aiBeanNum: undefined, uid, error: `redeem 返回异常 status=${res.statusCode} code=${body?.code} info=${body?.info}` }

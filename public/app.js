@@ -7470,7 +7470,8 @@ class App {
         const today = this._mgAiBeanState.today || {};
         const cfg = this._mgAiBeanState.config || {};
         const entries = today.entries || [];
-        const done = (t.tasks || []).filter(x => x.status === 1).map(x => `${x.name}(+${x.num}豆)`).join('、') || '无';
+        // status: 0=未完成，1=已完成待领，2=已领取；1 和 2 都算「今天这档做完了」
+        const done = (t.tasks || []).filter(x => x.status >= 1).map(x => `${x.name}(+${x.num}豆)`).join('、') || '无';
         const lines = [
             `AI豆 ${t.aiBeanNum ?? '-'} 豆 · 当前任务 ${t.currentTaskId || '-'} · 兑换阈值 ${cfg.minBeans ?? 5} 豆`,
             `已完成听歌档位 ${done}`,
