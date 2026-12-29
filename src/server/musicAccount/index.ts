@@ -471,7 +471,12 @@ function actionMessage(
   total: number | undefined,
   becamePrimary: boolean,
 ): string {
-  if (action === 'updated') return `已更新已有账号「${label || '主账号'}」的 Cookie`
+  if (action === 'updated') {
+    // 同一份 Cookie（同 uid / 同指纹）又存了一次：账号数不会变。
+    // 用户点的是「添加备号」，看到「已保存」却找不到新行，会以为没生效 ——
+    // 必须说清「就是原来那个号、已原地更新、要真正加号得换一个号登」。
+    return `这份 Cookie 属于已有账号「${label || '主账号'}」（与它同一个号），已原地更新那一条，没有新建账号（共 ${total ?? 1} 个）；要再加一个号，请先登录另一个账号再取它的 Cookie`
+  }
   if (action === 'created') {
     // 第一个号（或显式设为主账号）会成为主账号，这时不能说成「冷备」，否则用户以为没生效
     if (becamePrimary) return '已保存为该平台主账号的 Cookie'
@@ -661,9 +666,12 @@ export async function saveAccount(
   const savedItems = store.listAccountItems(platform)
   if ((res as any).total === undefined) (res as any).total = savedItems.length
   const savedItemId = String((res as any).itemId || '')
-  const becamePrimary = savedItemId
-    ? !!savedItems.find(i => i.id === savedItemId && i.primary)
-    : false
+  const savedItem = savedItems.find(i => i.id === savedItemId)
+  const becamePrimary = !!savedItem && savedItem.primary
+  // 显式「添加备号」时外层认号被绕过，matched 是 null，但 store 里仍可能按 uid/指纹
+  // 认到了同一条（同一份 Cookie 存两次）—— 日志与文案都要说得出命中的是哪条。
+  const hitLabel = matched?.label || savedItem?.label
+  const hitMatchedBy = (res as any).matchedBy as 'itemId' | 'uid' | 'cookie' | undefined
 
   // 覆盖主账号时 setCookie 不认 label，补一次改名；
   // 其余分支的 label 已经在 addCookie 里落库了。
@@ -681,14 +689,15 @@ export async function saveAccount(
     + `，${ACTION_LOG[action]}`
     + (uidFromPlatform ? '，账号身份取自平台接口（Cookie 里没有 userid）' : '')
     + ((res as any).total !== undefined ? `（共 ${(res as any).total} 个账号）` : '')
-    + (matched ? `，命中${matched.primary ? '主账号' : '已有账号'}「${matched.label}」` : '')
+    + (hitLabel ? `，命中${savedItem?.primary ? '主账号' : '已有账号'}「${hitLabel}」` : '')
+    + (hitMatchedBy && !matched ? `（按 ${hitMatchedBy === 'uid' ? 'uid 同号' : hitMatchedBy === 'cookie' ? '同一份 Cookie' : '指定条目'} 认领）` : '')
     + (warnings.length ? `；提示：${warnings.join('；')}` : ''),
   )
 
   return {
     ...res,
     action,
-    message: actionMessage(action, matched?.label, (res as any).total, becamePrimary),
+    message: actionMessage(action, hitLabel, (res as any).total, becamePrimary),
     format: parsed.format,
     formatText: formatLabel(parsed.format),
     count: parsed.count,

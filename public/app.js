@@ -6437,6 +6437,13 @@ class App {
         if (bar) bar.classList.toggle('is-open', open);
     }
 
+    /** 展开某平台的「备号（N）」折叠条：新增备号后必须展开，否则新号藏在收起区里，看上去像没加上 */
+    _expandBackupFold(platform) {
+        if (!platform) return;
+        if (!this._accFold) this._accFold = {};
+        this._accFold[`backups_${platform}`] = true;
+    }
+
     /** 卡片「自动与保活设置」折叠条上常驻的精简摘要（收起也能一眼看懂配置状态） */
     _settingsShortSummary(a, prCfg) {
         const onNames = { wy: '网易', kglite: '概念', mg: '咪咕', tx: 'QQ' };
@@ -8706,7 +8713,16 @@ class App {
             });
             const d = res?.data || {};
             if (!d.ok) throw new Error(d.message || '登录失败');
-            showSuccess('登录成功，凭据已加密保存');
+            // 登录结果区分「更新已有账号 / 新增备号 / 覆盖主账号」，服务端 message 已写清
+            // （同号再登会原地更新，不会多出一条备号），这里必须原样转给用户
+            if (d.action === 'created') {
+                showSuccess(d.message || '已添加为新账号（冷备）');
+                this._expandBackupFold(platform);
+            } else {
+                if (d.message) showSuccess(d.message);
+                else showSuccess('登录成功，凭据已加密保存');
+                if (d.action === 'updated') showInfo('这份登录属于已有账号，已原地更新那一条，没有新建备号');
+            }
             if (box) { box.style.display = 'none'; box.dataset.session = ''; }
             await this.refreshMusicAccounts();
             await this.verifyMusicAccount(platform, true);
@@ -8775,9 +8791,19 @@ class App {
                 ? `已保存：识别为${res.formatText}，共 ${res.count} 个 Cookie`
                 : '已保存（Cookie 加密存储，不会写入配置文件）';
 
-            if (warnings.length) {
+            // 服务端会区分三种落库结果（更新已有 / 新增冷备 / 覆盖主账号），并把命中哪一条
+            // 写进 message。以前这里只在 created 时说「已作为新账号追加」，同号被原地更新时
+            // 只显示一句「已加密存储」—— 用户点「＋ 添加备号」粘完 Cookie，看到保存成功
+            // 却找不到新行，就是这个提示没说出来（2026-12-29 咪咕实测踩到）。
+            const action = res?.action || '';
+            const appended = res?.created === true && action !== 'replaced';
+            if (res?.message) {
+                if (warnings.length) showInfo(`${res.message}。注意：${warnings.join('；')}`);
+                else if (appended) showSuccess(res.message);
+                else showInfo(res.message);
+            } else if (warnings.length) {
                 showInfo(`${summary}。注意：${warnings.join('；')}`);
-            } else if (res?.created) {
+            } else if (appended) {
                 showSuccess(`${summary}，已作为新账号追加（当前共 ${res.total || 1} 个）`);
             } else {
                 showSuccess(`${summary}，已加密存储`);
@@ -8786,6 +8812,9 @@ class App {
             box.style.display = 'none';
             box.dataset.append = '';
             if (labelEl) labelEl.value = '';
+            // 新增了备号就顺手把「备号（N）」折叠条展开，否则新号藏在默认收起的折叠里
+            // 看不见，等于「加了没显示」。
+            if (appended) this._expandBackupFold(platform);
             await this.refreshMusicAccounts();
 
             // 解析干净就顺手验一次，省得用户还要再点一脚
@@ -9440,6 +9469,8 @@ class App {
         }, 1200);
 
         this.refreshMusicAccounts();
+        // 扫码登录追加出了新备号：同样把备号折叠条展开，否则新号藏在收起区里看不见
+        if (data.action === 'created') this._expandBackupFold(platform);
         this._autoVerifyAfterQR(platform);
     }
 
