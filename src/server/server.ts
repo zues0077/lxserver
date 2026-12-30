@@ -17604,6 +17604,12 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
     } catch (e: any) {
       console.warn('[平台账号] 咪咕 AI豆自动兑换启动失败（不影响服务运行）:', e?.message || e)
     }
+    // 咪咕日常任务定时轮：qsq/评论/饭点晚安打卡（默认开、幂等，北京时间 12:05/22:05）
+    try {
+      musicAccount.scheduleNextDailyTask()
+    } catch (e: any) {
+      console.warn('[平台账号] 咪咕日常任务启动失败（不影响服务运行）:', e?.message || e)
+    }
     // 网易云每日签到领奖：云贝签到/连签奖励/黑胶乐签/成长值/任务领奖（默认开、幂等）
     try {
       musicAccount.startNeteaseBenefits()

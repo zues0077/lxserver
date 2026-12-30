@@ -2391,6 +2391,8 @@ export type { KugouStdCheckInConfig, KugouStdCheckInState } from './kugouStdFree
 export { claimMiguAiBean, getMiguAiBeanState, runMiguAiBeanRound, scheduleNextMiguAiBean, rescheduleMiguAiBean, getMiguAiBeanConfig, maybeRedeemMiguAiBeanOnDemand, runMiguDailySigns } from './miguAiBeanSchedule'
 export type { MiguAiBeanConfig, MiguAiBeanState } from './miguAiBeanSchedule'
 export { fetchMiguAiBeanTasks, redeemMiguAiBean } from './miguAiBean'
+export { runDailyTaskRound, scheduleNextDailyTask, rescheduleDailyTask, getDailyTaskConfig } from './dailyTask'
+export type { DailyTaskLedgerEntry, DailyTaskKind } from './dailyTask'
 
 // ---- 浏览器扩展包（一键同步 Cookie） ----
 export { buildExtensionZip } from './extensionZip'
