@@ -120,6 +120,8 @@ const config: LX.Config = {
   'musicAccount.kw.freeMode.minGapSeconds': 60, // 两次领取硬下限（秒），只防手滑连点/循环 bug
   'musicAccount.kw.freeMode.targetHours': 0, // 0=有免费时长就停；填 24 则定时路径补到覆盖 24 小时
   'musicAccount.kw.freeMode.startHour': 0, // 定时路径每天几点起跑（0-23）
+  'musicAccount.kw.freeMode.startJitterMaxSeconds': 0, // 定时起跑随机偏移上限（秒）：0=不偏移；填 600 则 06:00~06:10 随机起跑
+  'musicAccount.kw.freeMode.claimsPerRun': 1, // 每次手动/定时对每本账连续领取的次数（1-20）
   'musicAccount.kw.freeMode.accountGapMinSeconds': 60, // 定时路径多账号间随机错峰下限（秒）
   'musicAccount.kw.freeMode.accountGapMaxSeconds': 600, // 定时路径多账号间随机错峰上限（秒）
 

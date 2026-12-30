@@ -362,6 +362,12 @@ declare namespace LX {
 
     /** 定时路径每天几点起跑（0-23） */
     'musicAccount.kw.freeMode.startHour'?: number
+
+    /** 定时起跑随机偏移上限（秒）：实际起跑 = startHour + rand(0..N)，0 = 不偏移 */
+    'musicAccount.kw.freeMode.startJitterMaxSeconds'?: number
+
+    /** 每次手动/定时对每本账连续领取的次数（1-20，默认 1） */
+    'musicAccount.kw.freeMode.claimsPerRun'?: number
 'musicAccount.kw.freeMode.accountGapMinSeconds'?: number
 'musicAccount.kw.freeMode.accountGapMaxSeconds'?: number
 

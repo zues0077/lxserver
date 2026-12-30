@@ -40,6 +40,10 @@ export interface KuwoFreeModeConfig {
   targetHours: number
   /** 定时路径每天几点起跑（0-23） */
   startHour: number
+  /** 定时开始时间随机偏移上限（秒）：实际起跑 = startHour + rand(0..startJitterMaxSeconds)，0=不准偏移 */
+  startJitterMaxSeconds: number
+  /** 每次手动/定时对每本账连续领取的次数（第 2 次起跳过「有免费时长就停」闸，其余闸仍生效） */
+  claimsPerRun: number
   /** 定时路径多账号之间的随机错峰下限（秒），参考概念版/网易云多号风控经验 */
   accountGapMinSeconds: number
   /** 定时路径多账号之间的随机错峰上限（秒） */
@@ -90,6 +94,8 @@ export function getKuwoFreeModeConfig(): KuwoFreeModeConfig {
     minGapSeconds: num('musicAccount.kw.freeMode.minGapSeconds', 60, 5, 3600),
     targetHours: num('musicAccount.kw.freeMode.targetHours', 0, 0, 720),
     startHour: num('musicAccount.kw.freeMode.startHour', 0, 0, 23),
+    startJitterMaxSeconds: num('musicAccount.kw.freeMode.startJitterMaxSeconds', 0, 0, 3600),
+    claimsPerRun: num('musicAccount.kw.freeMode.claimsPerRun', 1, 1, 20),
     accountGapMinSeconds: num('musicAccount.kw.freeMode.accountGapMinSeconds', 60, 5, 3600),
     accountGapMaxSeconds: num('musicAccount.kw.freeMode.accountGapMaxSeconds', 600, 5, 3600),
   }
@@ -220,6 +226,8 @@ export async function claimKuwoFreeMode(opts: {
   itemId?: string
   /** 手动指定 lane（面板/接口用）；省略时读配置 */
   lane?: KuwoFreeLane
+  /** 连领的第 2+ 次传 true：跳过「有免费时长就停」闸（闸①账本上限/间隔照走） */
+  skipHasTimeGate?: boolean
 }): Promise<KuwoFreeClaimOutcome> {
   const cfg = getKuwoFreeModeConfig()
   const lane = opts.lane || cfg.lane
@@ -268,7 +276,7 @@ export async function claimKuwoFreeMode(opts: {
       console.log(`[平台账号] 酷我畅听｜读账失败，本轮跳过 reason=${before.reason || 'probe_failed'}`)
       return { ok: false, reason: before.reason || 'probe_failed', error: '免费时长状态读取失败，本轮跳过' }
     }
-    if (!shouldClaimByTime(before.endTime, Date.now())) {
+    if (!opts.skipHasTimeGate && !shouldClaimByTime(before.endTime, Date.now())) {
       const leftMin = Math.round((before.endTime - Date.now()) / 60000)
       console.log(`[平台账号] 酷我畅听｜跳过：还有免费时长（约 ${leftMin} 分钟，到期 ${new Date(before.endTime).toLocaleString('zh-CN', { hour12: false })}）`)
       return { ok: false, skipped: 'has_time', endTime: before.endTime }
@@ -332,6 +340,42 @@ export function maybeClaimKuwoFreeModeOnDemand(id: string, lane?: KuwoFreeLane):
   })
 }
 
+// ---------------- 手动批量路径（勾选账本 × 连领次数） ----------------
+
+export interface KuwoFreeManualResult {
+  lane: KuwoFreeLane
+  outcomes: KuwoFreeClaimOutcome[]
+}
+
+/**
+ * 手动「立即领取一次」的批量实现：按勾选账本（lanes 配置）逐本 × claimsPerRun 连领。
+ *
+ * - 每本账的第 1 次走完整闸（有免费时长就停）；第 2+ 次传 skipHasTimeGate，
+ *   但账本上限/最短间隔照走，到 skipped 就停这本账的连领。
+ * - 与定时轮共用 claimInflight 锁，同一 uid+lane 不会并发。
+ */
+export async function runKuwoFreeModeManual(opts: { itemId?: string } = {}): Promise<KuwoFreeManualResult[]> {
+  const cfg = getKuwoFreeModeConfig()
+  const lanes = (['freemium', 'cyp', 'music'] as KuwoFreeLane[]).filter(l => cfg.lanes[l] === true)
+  console.log(`[平台账号] 酷我畅听｜手动批量入口 lanes=[${lanes.join(',')}] claimsPerRun=${cfg.claimsPerRun} itemId=${opts.itemId || '-'} minGap=${cfg.minGapSeconds}s`)
+  const results: KuwoFreeManualResult[] = []
+  for (const lane of lanes) {
+    const outcomes: KuwoFreeClaimOutcome[] = []
+    for (let i = 0; i < cfg.claimsPerRun; i++) {
+      const outcome = await claimKuwoFreeMode({
+        source: 'manual',
+        itemId: opts.itemId,
+        lane,
+        skipHasTimeGate: i > 0,
+      })
+      outcomes.push(outcome)
+      if (!outcome.ok) break
+    }
+    results.push({ lane, outcomes })
+  }
+  return results
+}
+
 // ---------------- 定时路径（默认关） ----------------
 
 let scheduleTimer: ReturnType<typeof setTimeout> | null = null
@@ -347,12 +391,14 @@ function pickGapSeconds(min: number, max: number): number {
   return min + Math.floor(Math.random() * (max - min + 1))
 }
 
-function nextStartAt(startHour: number, now = Date.now()): number {
+function nextStartAt(startHour: number, jitterMaxSeconds: number, now = Date.now()): number {
   const hour = Math.min(23, Math.max(0, Math.floor(startHour)))
   const d = new Date(now)
   d.setHours(hour, 0, 0, 0)
   if (d.getTime() <= now) d.setDate(d.getDate() + 1)
-  return d.getTime()
+  // 起跑时间随机偏移（仿概念版：固定整点连打同接口易被风控画像）
+  const jitter = jitterMaxSeconds > 0 ? Math.floor(Math.random() * (Math.floor(jitterMaxSeconds) + 1)) : 0
+  return d.getTime() + jitter * 1000
 }
 
 export interface KuwoFreeRoundAccountResult {
@@ -370,20 +416,22 @@ export interface KuwoFreeRoundReport {
 let lastRound: KuwoFreeRoundReport | null = null
 
 /**
- * 定时路径跑一轮：逐个酷我账号过闸。
+ * 定时路径跑一轮：逐个酷我账号 × 每本勾选账本 × claimsPerRun 连领。
  *
- * targetHours=0（默认）：过闸一次——有免费时长就停，没有就领一次再停。
- * targetHours>0：循环补到「剩余时长 ≥ targetHours」，每次之间 300~420 秒随机
- *   （不一次刷满，避免 endTime 被预支到几个月后）。
+ * targetHours=0：每本账连领 claimsPerRun 次（第 1 次走「有免费时长就停」闸，
+ *   有时长则该账本轮空结束）；targetHours>0：补到「剩余 ≥ targetHours」为止，
+ *   每次之间 300~420 秒随机（不一次刷满，避免 endTime 被预支到几个月后）。
  */
 export async function runKuwoFreeModeRound(): Promise<KuwoFreeRoundReport> {
   const startedAt = Date.now()
   const cfg = getKuwoFreeModeConfig()
-  console.log(`[平台账号] 酷我畅听｜定时入口 enabled=${cfg.enabled} mode=${cfg.mode} lane=${cfg.lane} targetHours=${cfg.targetHours} startHour=${cfg.startHour} gap=${cfg.accountGapMinSeconds}~${cfg.accountGapMaxSeconds}s`)
+  const lanes = (['freemium', 'cyp', 'music'] as KuwoFreeLane[]).filter(l => cfg.lanes[l] === true)
+  console.log(`[平台账号] 酷我畅听｜定时入口 enabled=${cfg.enabled} mode=${cfg.mode} lanes=[${lanes.join(',')}] claimsPerRun=${cfg.claimsPerRun} targetHours=${cfg.targetHours} startHour=${cfg.startHour} gap=${cfg.accountGapMinSeconds}~${cfg.accountGapMaxSeconds}s`)
   if (!cfg.enabled) return { startedAt, halted: '总开关未开', accounts: [] }
   if (cfg.mode !== 'schedule' && cfg.mode !== 'both') return { startedAt, halted: '模式不含定时路径', accounts: [] }
   if (!store.hasAccount('kw')) return { startedAt, halted: '尚未配置酷我账号', accounts: [] }
   if (roundRunning) return { startedAt, halted: '上一轮还在进行中', accounts: [] }
+  if (!lanes.length) return { startedAt, halted: '未勾选任何账本', accounts: [] }
   roundRunning = true
   const accounts: KuwoFreeRoundAccountResult[] = []
   let handled = 0
@@ -404,18 +452,25 @@ export async function runKuwoFreeModeRound(): Promise<KuwoFreeRoundReport> {
         continue
       }
       let outcome: KuwoFreeClaimOutcome = { ok: false, skipped: 'has_time' }
-      const maxRounds = cfg.targetHours > 0 ? 60 : 1
-      for (let i = 0; i < maxRounds; i++) {
-        const probed = await probeLane(uid, cfg.lane)
+      for (const lane of lanes) {
         if (cfg.targetHours > 0) {
-          const remain = probed.endTime ? probed.endTime - Date.now() : 0
-          if (remain >= cfg.targetHours * 3600_000) break
+          // 补到模式：循环补到剩余 ≥ targetHours（沿用旧的循环补足逻辑）
+          const maxRounds = 60
+          for (let i = 0; i < maxRounds; i++) {
+            const probed = await probeLane(uid, lane)
+            const remain = probed.endTime ? probed.endTime - Date.now() : 0
+            if (remain >= cfg.targetHours * 3600_000) break
+            outcome = await claimKuwoFreeMode({ source: 'schedule', itemId: item.id, lane })
+            if (!outcome.ok) break
+            await sleep(pickGapSeconds(300, 420) * 1000)
+          }
+        } else {
+          // 默认模式：每本账连领 claimsPerRun 次，第 2+ 次跳过「有免费时长就停」闸
+          for (let i = 0; i < cfg.claimsPerRun; i++) {
+            outcome = await claimKuwoFreeMode({ source: 'schedule', itemId: item.id, lane, skipHasTimeGate: i > 0 })
+            if (!outcome.ok) break
+          }
         }
-        outcome = await claimKuwoFreeMode({ source: 'schedule', itemId: item.id, lane: cfg.lane })
-        if (!outcome.ok) break
-        if (cfg.targetHours <= 0) break
-        // 两次之间随机错峰 300~420 秒，防止把 endTime 一次推到 months 之后
-        await sleep(pickGapSeconds(300, 420) * 1000)
       }
       accounts.push({ itemId: item.id, label: item.label, outcome })
     }
@@ -435,7 +490,7 @@ export function scheduleNextKuwoFreeMode(): void {
   const cfg = getKuwoFreeModeConfig()
   if (!cfg.enabled) return
   if (cfg.mode !== 'schedule' && cfg.mode !== 'both') return
-  const at = nextStartAt(cfg.startHour)
+  const at = nextStartAt(cfg.startHour, cfg.startJitterMaxSeconds)
   nextRunAt = at
   const delay = Math.max(1000, at - Date.now())
   const timer = setTimeout(() => {
@@ -448,7 +503,7 @@ export function scheduleNextKuwoFreeMode(): void {
   }, delay)
   if (typeof timer.unref === 'function') timer.unref()
   scheduleTimer = timer
-  console.log(`[平台账号] 酷我畅听定时路径下一次：${new Date(at).toLocaleString('zh-CN', { hour12: false })}`)
+  console.log(`[平台账号] 酷我畅听定时路径下一次：${new Date(at).toLocaleString('zh-CN', { hour12: false })}${cfg.startJitterMaxSeconds > 0 ? `（含 0~${cfg.startJitterMaxSeconds}s 随机偏移）` : ''}`)
 }
 
 export function rescheduleKuwoFreeMode(): void {

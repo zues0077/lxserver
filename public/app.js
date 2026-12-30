@@ -6213,27 +6213,20 @@ class App {
                                <input type="checkbox" id="kw-free-enabled" ${kwFreeEnabled ? 'checked' : ''}
                                    onchange="app.saveKuwoFreeMode()"> 自动领取免费畅听时长
                            </label>
-                           <label class="music-acc-auto-field">手动/定时账本
-                               <select id="kw-free-lane" onchange="app.saveKuwoFreeMode()">
-                                   <option value="freemium" ${kwFree.lane === 'freemium' ? 'selected' : ''}>freemium · 会员歌曲（30分×99次，推荐）</option>
-                                   <option value="cyp" ${kwFree.lane === 'cyp' ? 'selected' : ''}>cyp · 听书/小说（30分×50次）</option>
-                                   <option value="music" ${kwFree.lane === 'music' ? 'selected' : ''}>music · App广告畅听（慎用）</option>
-                               </select>
-                           </label>
                            <label class="music-acc-auto-field music-acc-auto-field--switch"
-                               title="按需路径启用的账本：歌曲非会员触发 freemium，有声书 VIP_REQUIRED 触发 cyp">
+                               title="勾选 = 启用这本账：手动「立即领取」和定时轮都会对勾选的账本逐本领取；按需路径在取链缺权限时也只对勾选账本触发">
                                <input type="checkbox" id="kw-free-lane-freemium" ${kwFree.lanes?.freemium !== false ? 'checked' : ''}
-                                   onchange="app.saveKuwoFreeMode()"> 按需·歌曲(freemium)
+                                   onchange="app.saveKuwoFreeMode()"> 歌曲(freemium)·30分×99次
                            </label>
                            <label class="music-acc-auto-field music-acc-auto-field--switch"
                                title="有声书功能栏酷我源必需：章节 VIP_REQUIRED 时按 cyp 领听书时长">
                                <input type="checkbox" id="kw-free-lane-cyp" ${kwFree.lanes?.cyp !== false ? 'checked' : ''}
-                                   onchange="app.saveKuwoFreeMode()"> 按需·听书(cyp)
+                                   onchange="app.saveKuwoFreeMode()"> 听书(cyp)·30分×50次
                            </label>
                            <label class="music-acc-auto-field music-acc-auto-field--switch"
                                title="App 广告畅听账，发放不稳（首发整天、后续 singleTime=0 仍扣次数），默认关">
                                <input type="checkbox" id="kw-free-lane-music" ${kwFree.lanes?.music === true ? 'checked' : ''}
-                                   onchange="app.saveKuwoFreeMode()"> 按需·广告(music)
+                                   onchange="app.saveKuwoFreeMode()"> 广告(music)·60分×20次
                            </label>
                            <label class="music-acc-auto-field">触发模式
                                <select id="kw-free-mode" onchange="app.saveKuwoFreeMode()">
@@ -6241,6 +6234,11 @@ class App {
                                    <option value="schedule" ${kwFree.mode === 'schedule' ? 'selected' : ''}>定时（每天 startHour 一轮）</option>
                                    <option value="both" ${kwFree.mode === 'both' ? 'selected' : ''}>两者都开</option>
                                </select>
+                           </label>
+                           <label class="music-acc-auto-field" title="手动点一次或定时到点，对每本勾选账本连续领取的次数；第 2 次起跳过「有免费时长就停」闸，但每日上限/最短间隔仍生效">
+                               每次领取次数（每本账）
+                               <input type="number" id="kw-free-claims-per-run" min="1" max="20" step="1" value="${typeof kwFree.claimsPerRun === 'number' ? kwFree.claimsPerRun : 1}"
+                                   onchange="app.saveKuwoFreeMode()">
                            </label>
                            <label class="music-acc-auto-field" title="每日上限（按三本账分别计）：0=不限">每日上限（0=不限，按账分计）
                                <input type="number" id="kw-free-daily-max" min="0" max="99" step="1" value="${typeof kwFree.dailyMax === 'number' ? kwFree.dailyMax : 0}"
@@ -6254,6 +6252,11 @@ class App {
                                <select id="kw-free-start-hour" onchange="app.saveKuwoFreeMode()">
                                    ${Array.from({ length: 24 }, (_, h) => `<option value="${h}" ${kwFree.startHour === h ? 'selected' : ''}>${String(h).padStart(2, '0')}:00</option>`).join('')}
                                </select>
+                           </label>
+                           <label class="music-acc-auto-field" title="定时起跑在开始时间基础上随机偏移 0~N 秒（仿概念版随机化，避免每天整点准点连打）；0=不偏移">
+                               定时随机偏移上限（秒）
+                               <input type="number" id="kw-free-start-jitter" min="0" max="3600" step="30" value="${typeof kwFree.startJitterMaxSeconds === 'number' ? kwFree.startJitterMaxSeconds : 0}"
+                                   onchange="app.saveKuwoFreeMode()">
                            </label>
                            <label class="music-acc-auto-field" title="0=过闸一次就停；填 N 则定时路径循环补到剩余时长 ≥ N 小时">
                                定时补到（小时，0=一次）
@@ -6272,10 +6275,10 @@ class App {
                            </label>
                        </div>
                        <div class="music-acc-auto-actions">
-                           <button type="button" class="btn-primary" onclick="app.claimKuwoFreeModeNow(this)">立即领取一次</button>
+                           <button type="button" class="btn-primary" onclick="app.claimKuwoFreeModeNow(this)">立即领取</button>
                            <button type="button" class="btn-secondary" onclick="app.loadKuwoFreeMode()">刷新三本账</button>
                        </div>
-                       <div class="music-acc-auto-tip" id="kw-free-state">${kwFreeToday.count ? `今日已领 ${kwFreeToday.count} 次 · ` : ''}先读 info 看账号还有没有免费时长，有就停、没有才领一次；手动领取绕过总开关。</div>
+                       <div class="music-acc-auto-tip" id="kw-free-state">${kwFreeToday.count ? `今日已领 ${kwFreeToday.count} 次 · ` : ''}点「立即领取」= 对勾选的账本各连领「每次领取次数」次；每本账第 1 次有免费时长就停，连领的第 2 次起跳过该闸但每日上限/最短间隔仍生效。</div>
                        <div class="music-acc-last-round" id="kw-free-last-round" style="display:none;"></div>
                    </div>`
                 : '';
@@ -6469,7 +6472,7 @@ class App {
         }
         if (a.id === 'kw') {
             const f = this._kwFreeMode || {};
-            return `畅听${f.enabled === true ? '开' : '关'} · ${f.lane || 'freemium'} · 上报${prOn ? '开' : '关'}`;
+            return `畅听${f.enabled === true ? '开' : '关'} · 每次${f.claimsPerRun || 1}次 · 上报${prOn ? '开' : '关'}`;
         }
         return `${onNames[a.id] ? '' : ''}长效票 · 被动轮换接住`;
     }
@@ -7345,11 +7348,12 @@ class App {
             const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = String(v); };
             const enEl = document.getElementById('kw-free-enabled');
             if (enEl) enEl.checked = cfg.enabled === true;
-            setVal('kw-free-lane', cfg.lane || 'freemium');
             setVal('kw-free-mode', cfg.mode || 'ondemand');
+            setVal('kw-free-claims-per-run', typeof cfg.claimsPerRun === 'number' ? cfg.claimsPerRun : 1);
             setVal('kw-free-daily-max', typeof cfg.dailyMax === 'number' ? cfg.dailyMax : 0);
             setVal('kw-free-min-gap', typeof cfg.minGapSeconds === 'number' ? cfg.minGapSeconds : 60);
             setVal('kw-free-start-hour', typeof cfg.startHour === 'number' ? cfg.startHour : 0);
+            setVal('kw-free-start-jitter', typeof cfg.startJitterMaxSeconds === 'number' ? cfg.startJitterMaxSeconds : 0);
             setVal('kw-free-target-hours', typeof cfg.targetHours === 'number' ? cfg.targetHours : 0);
             setVal('kw-free-gap-min', typeof cfg.accountGapMinSeconds === 'number' ? cfg.accountGapMinSeconds : 60);
             setVal('kw-free-gap-max', typeof cfg.accountGapMaxSeconds === 'number' ? cfg.accountGapMaxSeconds : 600);
@@ -7374,7 +7378,7 @@ class App {
                 stateEl.style.whiteSpace = 'pre-line';
             }
             const sumEl = document.getElementById('kw-free-summary');
-            if (sumEl) sumEl.textContent = `${cfg.enabled === true ? '开' : '关'} · ${cfg.lane || 'freemium'} · ${cfg.mode || 'ondemand'}`;
+            if (sumEl) sumEl.textContent = `${cfg.enabled === true ? '开' : '关'} · ${cfg.mode || 'ondemand'} · 每次${cfg.claimsPerRun || 1}次`;
             this._kwFreeModeReport = Object.assign({}, this._kwFreeModeReport || {}, {
                 byUid: d.byUid || {},
                 itemUidMap: d.itemUidMap || (this._kwFreeModeReport && this._kwFreeModeReport.itemUidMap) || {},
@@ -7396,16 +7400,17 @@ class App {
         };
         const body = {
             kwFreeModeEnabled: !!(document.getElementById('kw-free-enabled') || {}).checked,
-            kwFreeModeLane: (document.getElementById('kw-free-lane') || {}).value,
             kwFreeModeLanes: {
                 freemium: !!(document.getElementById('kw-free-lane-freemium') || {}).checked,
                 cyp: !!(document.getElementById('kw-free-lane-cyp') || {}).checked,
                 music: !!(document.getElementById('kw-free-lane-music') || {}).checked,
             },
             kwFreeModeMode: (document.getElementById('kw-free-mode') || {}).value,
+            kwFreeModeClaimsPerRun: numOf('kw-free-claims-per-run', 1),
             kwFreeModeDailyMax: numOf('kw-free-daily-max', 0),
             kwFreeModeMinGapSeconds: numOf('kw-free-min-gap', 60),
             kwFreeModeStartHour: numOf('kw-free-start-hour', 0),
+            kwFreeModeStartJitterMaxSeconds: numOf('kw-free-start-jitter', 0),
             kwFreeModeTargetHours: numOf('kw-free-target-hours', 0),
             kwFreeModeAccountGapMinSeconds: numOf('kw-free-gap-min', 60),
             kwFreeModeAccountGapMaxSeconds: numOf('kw-free-gap-max', 600),
@@ -7419,24 +7424,38 @@ class App {
         }
     }
 
-    /** 手动领取一次（仍过「还有免费时长就停」这道闸） */
+    /** 手动批量领取：勾选账本 × 每次领取次数（仍过每日上限/最短间隔闸） */
     async claimKuwoFreeModeNow(btn) {
         if (btn) btn.disabled = true;
+        if (btn) btn.textContent = '领取中…';
         try {
-            const laneEl = document.getElementById('kw-free-lane');
-            const payload = laneEl ? { lane: laneEl.value } : {};
             const res = await this.request('/api/music/accounts/kw/free-mode/claim', {
-                method: 'POST', body: JSON.stringify(payload)
+                method: 'POST', body: JSON.stringify({})
             });
-            const d = (res && res.data) || {};
-            if (d.ok) showSuccess(`已领取 +${d.gainedMinutes} 分钟`);
-            else if (d.skipped === 'has_time') showSuccess('账号仍有免费时长，已跳过（未扣额度）');
-            else showError(d.error || d.reason || '领取未成功');
+            const results = (res && res.data) || [];
+            const parts = [];
+            let anyOk = false;
+            for (const r of results) {
+                const oks = (r.outcomes || []).filter(o => o.ok);
+                if (oks.length) {
+                    anyOk = true;
+                    parts.push(`${r.lane} +${oks.length * 30} 分钟（${oks.length} 次）`);
+                    continue;
+                }
+                const first = (r.outcomes || [])[0] || {};
+                if (first.skipped === 'has_time') parts.push(`${r.lane} 还有时长，跳过`);
+                else if (first.skipped === 'daily_max') parts.push(`${r.lane} 今日已到上限`);
+                else if (first.skipped === 'min_gap') parts.push(`${r.lane} 间隔太短`);
+                else parts.push(`${r.lane} ${first.error || first.reason || '未领取'}`);
+            }
+            if (anyOk) showSuccess(`已领取：${parts.join('；')}`);
+            else showSuccess(`未领取：${parts.join('；') || '没有勾选任何账本'}`);
             await this.loadKuwoFreeMode();
         } catch (e) {
             showError(`领取失败：${e.message}`);
         } finally {
             if (btn) btn.disabled = false;
+            if (btn) btn.textContent = '立即领取';
         }
     }
 
@@ -7654,7 +7673,7 @@ class App {
                 : '';
             const lines = [
                 `酷我 uid ${uid || '未知'} · 今日 freemium ${bl.freemium || 0} / cyp ${bl.cyp || 0} / music ${bl.music || 0} 次`,
-                laneText ? `三本账到期 ${laneText}` : `自动畅听 ${cfg.enabled === true ? '开' : '关'} · 默认 ${cfg.lane || 'freemium'} · ${cfg.mode || 'ondemand'}`,
+                laneText ? `三本账到期 ${laneText}` : `自动畅听 ${cfg.enabled === true ? '开' : '关'} · 每次${cfg.claimsPerRun || 1}次 · ${cfg.mode || 'ondemand'}`,
                 `下次 ${next}`,
             ];
             row.dataset.kwTip = lines.join('\n');

@@ -2369,6 +2369,7 @@ export function rescheduleKugouLiteTokenRefresh(): void {
 // ---- 酷我免费畅听时长（三本账：freemium / freeMode cyp / freeMode music） ----
 export {
   claimKuwoFreeMode,
+  runKuwoFreeModeManual,
   maybeClaimKuwoFreeModeOnDemand,
   getKuwoFreeModeConfig,
   getKuwoFreeModeState,
@@ -2379,7 +2380,7 @@ export {
   shouldClaimByTime,
   recommendKuwoLane,
 } from './kuwoFreeMode'
-export type { KuwoFreeModeConfig, KuwoFreeModeState, KuwoFreeClaimOutcome, KuwoFreeRoundReport } from './kuwoFreeMode'
+export type { KuwoFreeModeConfig, KuwoFreeModeState, KuwoFreeClaimOutcome, KuwoFreeRoundReport, KuwoFreeManualResult } from './kuwoFreeMode'
 export type { KuwoFreeLane } from './resolvers/kuwoFreeMode'
 export { probeKugouStdFreeMode } from './resolvers/kugouStdFreeMode'
 

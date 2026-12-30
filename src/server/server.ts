@@ -15453,6 +15453,13 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               global.lx.config['musicAccount.kw.freeMode.startHour'] = Math.min(23, Math.max(0, Math.floor(patch.kwFreeModeStartHour)))
               kwFreeDirty = true
             }
+            if (typeof patch.kwFreeModeStartJitterMaxSeconds === 'number' && Number.isFinite(patch.kwFreeModeStartJitterMaxSeconds)) {
+              global.lx.config['musicAccount.kw.freeMode.startJitterMaxSeconds'] = Math.min(3600, Math.max(0, Math.floor(patch.kwFreeModeStartJitterMaxSeconds)))
+              kwFreeDirty = true
+            }
+            if (typeof patch.kwFreeModeClaimsPerRun === 'number' && Number.isFinite(patch.kwFreeModeClaimsPerRun)) {
+              global.lx.config['musicAccount.kw.freeMode.claimsPerRun'] = Math.min(20, Math.max(1, Math.floor(patch.kwFreeModeClaimsPerRun)))
+            }
             if (typeof patch.kwFreeModeAccountGapMinSeconds === 'number' && Number.isFinite(patch.kwFreeModeAccountGapMinSeconds)) {
               global.lx.config['musicAccount.kw.freeMode.accountGapMinSeconds'] = Math.min(3600, Math.max(5, Math.floor(patch.kwFreeModeAccountGapMinSeconds)))
             }
@@ -15667,6 +15674,8 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               kwFreeModeMinGapSeconds: musicAccount.getKuwoFreeModeConfig().minGapSeconds,
               kwFreeModeTargetHours: musicAccount.getKuwoFreeModeConfig().targetHours,
               kwFreeModeStartHour: musicAccount.getKuwoFreeModeConfig().startHour,
+              kwFreeModeStartJitterMaxSeconds: musicAccount.getKuwoFreeModeConfig().startJitterMaxSeconds,
+              kwFreeModeClaimsPerRun: musicAccount.getKuwoFreeModeConfig().claimsPerRun,
               kwFreeModeAccountGapMinSeconds: musicAccount.getKuwoFreeModeConfig().accountGapMinSeconds,
               kwFreeModeAccountGapMaxSeconds: musicAccount.getKuwoFreeModeConfig().accountGapMaxSeconds,
               kgCheckIn: musicAccount.getKugouStdCheckInConfig(),
@@ -15911,8 +15920,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         return
       }
 
-      // 酷我免费畅听：手动领一次（body 可 {itemId, lane}；省略 lane 用配置里的值）
-      // 走同一道闸：还有免费时长就直接回 skipped:'has_time'，不会把额度白白垫出去
+      // 酷我免费畅听：手动批量领取（body 可 {itemId}；按勾选账本 × 连领次数跑，走同一道闸）
       if (pathname === '/api/music/accounts/kw/free-mode/claim' && req.method === 'POST') {
         const auth = req.headers['x-frontend-auth']
         if (auth !== global.lx.config['admin.password']) {
@@ -15923,11 +15931,8 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         void readBody(req).then(async raw => {
           let body: any = {}
           try { body = raw ? JSON.parse(raw) : {} } catch { body = {} }
-          const lane = body.lane === 'cyp' || body.lane === 'music' || body.lane === 'freemium' ? body.lane : undefined
-          const data = await musicAccount.claimKuwoFreeMode({
-            source: 'manual',
+          const data = await musicAccount.runKuwoFreeModeManual({
             itemId: body.itemId ? String(body.itemId) : undefined,
-            lane,
           })
           res.writeHead(200, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ success: true, data }))
