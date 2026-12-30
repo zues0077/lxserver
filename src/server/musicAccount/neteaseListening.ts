@@ -415,17 +415,22 @@ export async function reportNeteasePlay(
   return { ok, startCode: report.startplay?.code, playCode: report.play?.code }
 }
 
-/** 从歌单取歌曲 id（weapi /weapi/playlist/detail）
- *  实测该接口返回 `{ result: {...}, code: 200 }`，歌单在 result 下且只有 tracks[].id（没有 trackIds）；
- *  新版接口可能返回 `{ playlist: {...} }` 带 trackIds，两种都兼容。 */
+/** 从歌单取歌曲 id（weapi /weapi/v6/playlist/detail）
+ *  2026-12-31 实测：老接口 /weapi/playlist/detail 对部分账号只返回前 20 首（trackCount=20，
+ *  加 limit/n 参数也无效，疑似接口降级），导致播完 20 首后 candidates 永远为空、补跑轮空转；
+ *  v6 接口返回完整 trackIds（579 首）。两种返回结构都兼容。 */
 async function playlistTrackIds(playlistId: string, cookie: string): Promise<string[]> {
-  const r: any = await weapiPost('/playlist/detail', { id: playlistId, csrf_token: '' }, cookie)
-  const pl = r?.result || r?.playlist || {}
+  const r: any = await weapiPost('/v6/playlist/detail', { id: playlistId, csrf_token: '' }, cookie)
+  const pl = r?.playlist || r?.result || {}
   const raw: any[] = Array.isArray(pl.trackIds) && pl.trackIds.length
     ? pl.trackIds
     : (Array.isArray(pl.tracks) ? pl.tracks : [])
   const ids = raw.map((t: any) => String(t?.id ?? '')).filter((s: string) => /^\d+$/.test(s))
-  return Array.from(new Set(ids))
+  const unique = Array.from(new Set(ids))
+  if (unique.length && unique.length < 30) {
+    console.log(`[平台账号] 网易听歌｜歌单 ${playlistId} 仅取到 ${unique.length} 首（trackCount=${pl.trackCount ?? '?'}），若与实际不符请检查接口返回`)
+  }
+  return unique
 }
 
 /** 分片拉流（制造真实流量），累计到 targetKB 或文件末尾 */
