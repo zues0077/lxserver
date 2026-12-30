@@ -10,8 +10,10 @@ import fs from 'node:fs'
 import path from 'node:path'
 import * as store from './store'
 import { getMusicAccountDataDir } from './store'
+import { request, withTimeout } from './http'
 import { fetchMiguAiBeanTasks, redeemMiguAiBean, type MiguAiBeanRedeemResult, type MiguAiBeanState as MiguTaskState } from './miguAiBean'
 import { mergePacmToken } from './resolvers/migu'
+import { pickPacmTokenFromHeaders } from './resolvers/migu'
 import { phoneFromLabel } from './miguAiBean'
 
 export interface MiguAiBeanConfig {
@@ -50,11 +52,15 @@ export function getMiguAiBeanConfig(): MiguAiBeanConfig {
 
 const LEDGER_FILE = 'migu-ai-bean-ledger.json'
 const KEEP_DAYS = 14
+const TIMEOUT = 10000
+const UA = 'Mozilla/5.0 (Linux; U; Android 9; zh-cn; sp1099x Build/PPR1.180610.011) AppleWebKit/533.1 (KHTML, like Gecko) Version/5.0 Mobile Safari/533.1'
 
 export interface MiguAiBeanLedgerEntry {
   at: number
   source: 'manual' | 'schedule' | 'ondemand'
   ok: boolean
+  /** 条目类型：缺省/undefined = 兑换；sign-* = 每日签到两件套（2026-12-30 起） */
+  kind?: 'redeem' | 'sign-ninan' | 'sign-aibean'
   prizeName?: string
   aiBeanNum?: number
   uid?: string
@@ -216,6 +222,10 @@ export async function runMiguAiBeanRound(): Promise<{ accounts: Array<{ itemId: 
   const primary = items.find(i => i.primary) || items[0]
   if (!primary) return { accounts: [] }
   console.log(`[平台账号][咪咕][AI豆] 定时轮 兑换候选=当前主账号 id=${primary.id} label=${primary.label}（共 ${items.length} 个账号，其余只攒豆不兑换）`)
+  // 每日签到两件套（T2+T3）先跑：全部账号都做，当日成功即跳过；失败不影响兑换
+  void runMiguDailySigns({ source: 'schedule' }).catch((e: any) => {
+    console.log(`[平台账号] 咪咕每日签到轮出错（忽略）：${e?.message || e}`)
+  })
   const result = await claimMiguAiBean({ source: 'schedule', itemId: primary.id })
   return { accounts: [{ itemId: primary.id, result }] }
 }
@@ -231,6 +241,155 @@ export function maybeRedeemMiguAiBeanOnDemand(itemId?: string): void {
   void claimMiguAiBean({ source: 'ondemand', itemId: itemId || undefined }).catch((e: any) => {
     console.log(`[平台账号] 咪咕 AI豆按需兑换出错（忽略）：${e?.message || e}`)
   })
+}
+
+// ─────────────────────────────────────────────────────────────────
+// 每日签到两件套（2026-12-30 接入）：T2 呢喃日签 + T3 AI豆签到。
+// 纯 pacmtoken Cookie 通道（无 V005），规则口径见 migu_daily_rules.md：
+//   T2 GET  https://c.musicapp.migu.cn/MIGUM2.0/v2.0/user/sign-reward
+//      「GET 查询即签到」（过零点实测 isSign 2→1 无 POST），头 location-data + channel。
+//   T3 POST https://app.c.nf.migu.cn/act-jbzx/sign
+//      头 activityId: MAC_KF_CBH_JBZX + channel: 0146921 + location-data
+//      （Domdkw/miguMusic-api-enhanced src/modules/ai-bean.ts 2026-12-30 逐字核对）。
+// 两者响应都可能在 Set-Cookie 下发新 pacmtoken，统一 pickPacmTokenFromHeaders
+// + mergePacmToken + store.refreshCookie 续票写回。
+// 刷豆是全部账号都做的事（2026-12-30 定案），不分主备；schedule 源当日成功即跳过。
+// ─────────────────────────────────────────────────────────────────
+
+const NINAN_SIGN_URL = 'https://c.musicapp.migu.cn/MIGUM2.0/v2.0/user/sign-reward'
+const AIBEAN_SIGN_URL = 'https://app.c.nf.migu.cn/act-jbzx/sign'
+const LOCATION_DATA = '30.6698676660,104.1229614820'
+
+export interface MiguSignResult {
+  ok: boolean
+  kind: 'sign-ninan' | 'sign-aibean'
+  uid?: string
+  skipped?: 'no_account' | 'already_done' | 'busy'
+  /** 平台侧的口径：already（今日已签）/ triggered（本次触发）/ other */
+  status?: string
+  detail?: string
+  newPacmtoken?: string
+}
+
+function signHeaders(cookie: string): Record<string, string> {
+  return {
+    'User-Agent': UA,
+    Cookie: cookie,
+    'location-data': LOCATION_DATA,
+    channel: '0146921',
+    Referer: 'https://h5.nf.migu.cn',
+  }
+}
+
+/** 呢喃日签：GET 查询即签到。isSign=1 已签（或本次查询触发成功），2=未签（查询本应触发） */
+async function signNinan(cookie: string): Promise<MiguSignResult> {
+  const res = await withTimeout(request(NINAN_SIGN_URL, {
+    method: 'get',
+    timeout: TIMEOUT,
+    headers: signHeaders(cookie),
+  }), TIMEOUT, '咪咕呢喃日签')
+  const newToken = pickPacmTokenFromHeaders(res?.headers)
+  const body = res?.body || {}
+  const d = body.data || {}
+  const isSign = Number(d.isSign ?? body.isSign ?? 0)
+  const code = String(body.code ?? '')
+  return {
+    ok: res?.statusCode === 200 && (code === '000000' || isSign === 1),
+    kind: 'sign-ninan',
+    status: isSign === 1 ? 'already_or_triggered' : isSign === 2 ? 'pending' : 'other',
+    detail: `status=${res?.statusCode} code=${code} isSign=${isSign} continuousDays=${d.continuousDays ?? '-'} lottery=${d.lottery ?? '-'}`,
+    newPacmtoken: newToken || undefined,
+  }
+}
+
+/** AI豆签到：POST act-jbzx/sign，空 body，活动头携带 */
+async function signAiBean(cookie: string): Promise<MiguSignResult> {
+  const res = await withTimeout(request(AIBEAN_SIGN_URL, {
+    method: 'post',
+    timeout: TIMEOUT,
+    headers: {
+      ...signHeaders(cookie),
+      activityId: 'MAC_KF_CBH_JBZX',
+      'Content-Type': 'application/x-www-form-urlencoded',
+    },
+  }), TIMEOUT, '咪咕AI豆签到')
+  const newToken = pickPacmTokenFromHeaders(res?.headers)
+  const body = res?.body || {}
+  const code = String(body.code ?? '')
+  return {
+    ok: res?.statusCode === 200 && code === '000000',
+    kind: 'sign-aibean',
+    status: code === '000000' ? 'triggered' : 'other',
+    detail: `status=${res?.statusCode} code=${code} info=${body.info ?? '-'}`,
+    newPacmtoken: newToken || undefined,
+  }
+}
+
+function renewToken(itemId: string | undefined, cookie: string, result: MiguSignResult): void {
+  if (!result.newPacmtoken) return
+  try {
+    const next = mergePacmToken(cookie, result.newPacmtoken)
+    if (next !== cookie) store.refreshCookie('mg', next, itemId)
+  } catch { /* 续票写回失败不阻断签到 */ }
+}
+
+/**
+ * 每日签到一轮：全部咪咕账号各做 T2+T3（schedule 当日成功即跳过，manual 强制重跑）。
+ * 单账号内先 T2 后 T3，互相独立、单项失败不影响另一项。
+ */
+export async function runMiguDailySigns(opts: {
+  source: 'schedule' | 'manual'
+  itemId?: string
+} = { source: 'schedule' }): Promise<Array<{ itemId: string; results: MiguSignResult[] }>> {
+  const cfg = getMiguAiBeanConfig()
+  const items = store.getCookies('mg').filter(i => !opts.itemId || i.id === opts.itemId)
+  if (!items.length) {
+    console.log('[平台账号] 咪咕每日签到｜跳过：未配置咪咕账号')
+    return []
+  }
+  const out: Array<{ itemId: string; results: MiguSignResult[] }> = []
+  for (const item of items) {
+    const results: MiguSignResult[] = []
+    // schedule 源当日已成功过就不再打（幂等闸：平台重复签到也会被拒，白打）
+    const doneKinds = new Set(
+      todayEntries()
+        .filter(e => e.itemId === item.id && e.ok && (e.kind === 'sign-ninan' || e.kind === 'sign-aibean'))
+        .map(e => e.kind),
+    )
+    for (const kind of ['sign-ninan', 'sign-aibean'] as const) {
+      if (opts.source === 'schedule' && doneKinds.has(kind)) {
+        results.push({ ok: true, kind, skipped: 'already_done', status: 'already' })
+        continue
+      }
+      const cookie = store.getCookieOf('mg', item.id)
+      if (!cookie) {
+        results.push({ ok: false, kind, skipped: 'no_account' })
+        continue
+      }
+      try {
+        const r = kind === 'sign-ninan' ? await signNinan(cookie) : await signAiBean(cookie)
+        renewToken(item.id, cookie, r)
+        console.log(`[平台账号] 咪咕每日签到｜${kind === 'sign-ninan' ? '呢喃日签' : 'AI豆签到'} `
+          + `ok=${r.ok} itemId=${item.id} label=${item.label} status=${r.status || '-'} ${r.detail || ''}`)
+        appendEntry({
+          at: Date.now(), source: opts.source, ok: r.ok, kind: r.kind,
+          itemId: item.id, skipped: r.skipped, reason: r.detail,
+        })
+        results.push(r)
+      } catch (e: any) {
+        const msg = e?.message || String(e)
+        console.log(`[平台账号] 咪咕每日签到｜${kind === 'sign-ninan' ? '呢喃日签' : 'AI豆签到'} 异常 itemId=${item.id} error=${msg}`)
+        appendEntry({ at: Date.now(), source: opts.source, ok: false, kind, itemId: item.id, reason: msg })
+        results.push({ ok: false, kind, detail: msg })
+      }
+    }
+    // 账号间随机错峰（沿用 accountGap 配置），同出口 IP 连坐风险对齐兑换轮口径
+    if (item !== items[items.length - 1]) {
+      await new Promise(r => setTimeout(r, (cfg.accountGapMinSeconds + Math.random() * Math.max(0, cfg.accountGapMaxSeconds - cfg.accountGapMinSeconds)) * 1000))
+    }
+    out.push({ itemId: item.id, results })
+  }
+  return out
 }
 
 function msUntilHour(startHour: number, now: Date = new Date()): number {

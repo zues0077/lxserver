@@ -16008,6 +16008,28 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         return
       }
 
+      // 咪咕每日签到两件套：手动触发一轮（呢喃日签 + AI豆签到，全部账号）
+      if (pathname === '/api/music/accounts/mg/ai-bean/sign' && req.method === 'POST') {
+        const auth = req.headers['x-frontend-auth']
+        if (auth !== global.lx.config['admin.password']) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        void readBody(req).then(async body => {
+          try {
+            const { itemId } = JSON.parse(body || '{}')
+            const data = await musicAccount.runMiguDailySigns({ source: 'manual', itemId: String(itemId || '') || undefined })
+            res.writeHead(200, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ success: true, data }))
+          } catch (e: any) {
+            res.writeHead(500, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ success: false, error: e?.message || String(e) }))
+          }
+        })
+        return
+      }
+
       // 酷狗概念版 VIP：查询剩余时长与今日额度（GET 只读，不发领取请求）
       if (pathname === '/api/music/accounts/kglite/vip' && req.method === 'GET') {
         const auth = req.headers['x-frontend-auth']

@@ -2388,7 +2388,7 @@ export { claimKugouStdCheckInOnce, getKugouStdCheckInState, runKugouStdCheckInRo
 export type { KugouStdCheckInConfig, KugouStdCheckInState } from './kugouStdFreeCheckIn'
 
 // ---- 咪咕 AI豆兑换 1 天天籁体验会员 ----
-export { claimMiguAiBean, getMiguAiBeanState, runMiguAiBeanRound, scheduleNextMiguAiBean, rescheduleMiguAiBean, getMiguAiBeanConfig, maybeRedeemMiguAiBeanOnDemand } from './miguAiBeanSchedule'
+export { claimMiguAiBean, getMiguAiBeanState, runMiguAiBeanRound, scheduleNextMiguAiBean, rescheduleMiguAiBean, getMiguAiBeanConfig, maybeRedeemMiguAiBeanOnDemand, runMiguDailySigns } from './miguAiBeanSchedule'
 export type { MiguAiBeanConfig, MiguAiBeanState } from './miguAiBeanSchedule'
 export { fetchMiguAiBeanTasks, redeemMiguAiBean } from './miguAiBean'
 
