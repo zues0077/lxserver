@@ -15967,6 +15967,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
       }
 
       // 咪咕 AI豆兑换：读任务表 + 配置 + 今日账本（GET 只读，不发兑换请求）
+      // ?itemId= 指定账号读数（多账号对账用；缺省仍读主账号）
       if (pathname === '/api/music/accounts/mg/ai-bean' && req.method === 'GET') {
         const auth = req.headers['x-frontend-auth']
         if (auth !== global.lx.config['admin.password']) {
@@ -15974,7 +15975,9 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
           return
         }
-        void musicAccount.getMiguAiBeanState()
+        const u = new URL(req.url || '', 'http://localhost')
+        const itemId = u.searchParams.get('itemId') || undefined
+        void musicAccount.getMiguAiBeanState(itemId)
           .then(data => {
             res.writeHead(200, { 'Content-Type': 'application/json' })
             res.end(JSON.stringify({ success: true, data }))

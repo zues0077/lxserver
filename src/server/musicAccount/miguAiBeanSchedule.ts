@@ -118,15 +118,15 @@ export interface MiguAiBeanState {
 
 let nextTimer: ReturnType<typeof setTimeout> | null = null
 
-/** 读状态（GET 只读，不触发任何兑换请求） */
-export async function getMiguAiBeanState(): Promise<MiguAiBeanState> {
+/** 读状态（GET 只读，不触发任何兑换请求）；itemId 指定账号（缺省主账号） */
+export async function getMiguAiBeanState(itemId?: string): Promise<MiguAiBeanState> {
   const cfg = getMiguAiBeanConfig()
   let task: MiguTaskState | null = null
-  console.log(`[平台账号][咪咕][AI豆] 读状态入口 enabled=${cfg.enabled} minBeans=${cfg.minBeans} hasAccount=${store.hasAccount('mg')}`)
+  console.log(`[平台账号][咪咕][AI豆] 读状态入口 enabled=${cfg.enabled} minBeans=${cfg.minBeans} hasAccount=${store.hasAccount('mg')} itemId=${itemId || '主账号'}`)
   if (store.hasAccount('mg')) {
-    const primaryItems = store.getCookies('mg')
-    const prim = primaryItems.find(i => i.primary) || primaryItems[0]
-    const primaryCookie = store.getCookie('mg')
+    const items = store.getCookies('mg')
+    const prim = itemId ? items.find(i => i.id === itemId) : (items.find(i => i.primary) || items[0])
+    const primaryCookie = prim ? store.getCookieOf('mg', prim.id) : store.getCookie('mg')
     task = await fetchMiguAiBeanTasks(primaryCookie, undefined, phoneFromLabel(prim?.label))
     console.log(
       `[平台账号][咪咕][AI豆] 任务表 ok=${task.ok} aiBeanNum=${task.aiBeanNum} songTime=${task.songTime} `
@@ -135,9 +135,9 @@ export async function getMiguAiBeanState(): Promise<MiguAiBeanState> {
     )
     if (task.newPacmtoken) {
       try {
-        const cur = store.getCookie('mg') || ''
+        const cur = primaryCookie || ''
         const next = mergePacmToken(cur, task.newPacmtoken)
-        if (next !== cur) store.setCookie('mg', next)
+        if (next !== cur && prim) store.refreshCookie('mg', next, prim.id)
       } catch { /* 续票写回失败不阻断读 */ }
     }
   }
