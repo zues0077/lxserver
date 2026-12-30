@@ -20,6 +20,13 @@ import { buildMiguCe, resolveMiguReportUid } from './miguListenFreelyReport'
 import { mgSignV005, mgSignRaw, MIGU_V005_KEY } from './miguSignV005'
 import { pickPacmToken } from '../discover/miguListenFreely'
 import { pickPacmTokenFromHeaders } from './resolvers/migu'
+import { callH5 } from './miguAiBeanH5'
+
+// V005_DEGRADE_MARK：native 签名器硬错误时自动降级到 H5 pacmtoken 通道
+function isHardV005Error(e: any): boolean {
+  const m = String(e?.message || e || '')
+  return /native 签名器缺失|签名输出异常|签名器缺失|v005_native_cli|Python|ENOENT|spawn/i.test(m)
+}
 
 const BASE = 'https://app.c.nf.migu.cn'
 const SONG_TASK_PATH = '/act-jbzx/song-task/v2.0'
@@ -110,10 +117,11 @@ export interface MiguAiBeanState {
   tasks: MiguAiBeanTask[]
   uid: string
   newPacmtoken?: string
+  channel?: 'v005' | 'h5-pacmtoken'
   error?: string
 }
 
-async function callV005(cookie: string, method: 'get' | 'post', path: string, accountUid?: string, msisdnHint?: string): Promise<any> {
+async function callV005Raw(cookie: string, method: 'get' | 'post', path: string, accountUid?: string, msisdnHint?: string): Promise<any> {
   const uid = await resolveMiguReportUid(cookie, accountUid)
   if (!uid) throw new Error('未解析到咪咕 uid，无法调用 AI豆接口')
   const ce = buildMiguCe(cePlainOf(cookie, uid, msisdnHint))
@@ -131,6 +139,18 @@ async function callV005(cookie: string, method: 'get' | 'post', path: string, ac
   const newToken = pickPacmTokenFromHeaders(res?.headers)
   console.log(`[平台账号][咪咕][AI豆] V005 响应 ${method} ${path} status=${res?.statusCode} code=${res?.body?.code} info=${res?.body?.info} 续票=${!!newToken}`)
   return { statusCode: res?.statusCode ?? 0, body: res?.body || {}, uid, newPacmtoken: newToken }
+}
+
+/** V005 硬错误（签名器缺失/输出异常/解析失败）自动降级 H5 pacmtoken 通道 */
+async function callV005(cookie: string, method: 'get' | 'post', path: string, accountUid?: string, msisdnHint?: string): Promise<any> {
+  try {
+    return { ...(await callV005Raw(cookie, method, path, accountUid, msisdnHint)), channel: 'v005' }
+  } catch (e: any) {
+    if (!isHardV005Error(e)) throw e
+    console.log(`[平台账号][咪咕][AI豆] V005 硬错误，降级 H5 pacmtoken 通道：${e?.message || e}`)
+    const h5 = await callH5(cookie, method, path)
+    return { ...h5, uid: accountUid || '', channel: 'h5-pacmtoken' }
+  }
 }
 
 /** 读听歌赚 AI豆任务表（aiBeanNum 是当前攒下的豆数） */
@@ -161,6 +181,7 @@ export async function fetchMiguAiBeanTasks(cookie: string, accountUid?: string, 
       })) : [],
       uid: res.uid,
       newPacmtoken: res.newPacmtoken || undefined,
+      channel: res.channel,
     }
   } catch (e: any) {
     return { ok: false, songTime: 0, aiBeanNum: 0, currentTaskId: '', allCompleted: false, tasks: [], uid: '', error: e?.message || String(e) }
@@ -170,7 +191,7 @@ export async function fetchMiguAiBeanTasks(cookie: string, accountUid?: string, 
 /** 读弹窗奖励状态（newGift=true 表示可兑今日会员） */
 export async function fetchMiguPrizeStatus(cookie: string, accountUid?: string, msisdnHint?: string): Promise<any> {
   const res = await callV005(cookie, 'post', PRIZE_STATUS_PATH, accountUid, msisdnHint)
-  return { ...res.body, uid: res.uid, newPacmtoken: res.newPacmtoken || undefined }
+  return { ...res.body, uid: res.uid, newPacmtoken: res.newPacmtoken || undefined, channel: res.channel }
 }
 
 /** 读咪咕会员身份到期时间（天籁体验会员）；用于「快到期才兑换」闸门 */
@@ -223,6 +244,7 @@ export interface MiguAiBeanRedeemResult {
   prizeLogId?: string
   aiBeanNum?: number
   uid?: string
+  channel?: 'v005' | 'h5-pacmtoken'
   error?: string
 }
 
@@ -286,6 +308,7 @@ export async function redeemMiguAiBean(opts: {
       prizeId: String(d.prizeId || ''),
       prizeLogId: String(d.prizeLogId || ''),
       uid,
+      channel: res.channel,
     }
   } finally {
     redeemInflight = false

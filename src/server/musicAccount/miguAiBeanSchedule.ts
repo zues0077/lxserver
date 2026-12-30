@@ -67,6 +67,8 @@ export interface MiguAiBeanLedgerEntry {
   itemId?: string
   skipped?: string
   reason?: string
+  /** 实际通道：V005 native 签名 / H5 pacmtoken 降级 */
+  channel?: 'v005' | 'h5-pacmtoken'
 }
 
 interface DayBucket { date: string; entries: MiguAiBeanLedgerEntry[]; updatedAt: number }
@@ -196,7 +198,7 @@ export async function claimMiguAiBean(opts: {
       at: Date.now(), source: opts.source, ok: result.ok,
       prizeName: result.prizeName, aiBeanNum: result.aiBeanNum,
       uid: result.uid, itemId: opts.itemId,
-      skipped: result.skipped, reason: result.error,
+      skipped: result.skipped, reason: result.error, channel: result.channel,
     })
     console.log(
       `[平台账号] 咪咕 AI豆｜${result.ok ? '兑换成功' : '未兑换'} `
