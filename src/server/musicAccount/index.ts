@@ -32,6 +32,7 @@ import type { HealthSummary, AccountHealth } from './health'
 import { getAppVersion } from '../../utils/version'
 import { isUserAllowed } from './permission'
 import { maybeClaimKuwoFreeModeOnDemand } from './kuwoFreeMode'
+import { maybeRedeemMiguAiBeanOnDemand } from './miguAiBeanSchedule'
 import type { AccountResolveResult, AccountInfo, PlatformResolver } from './types'
 
 export { PLATFORMS, getPlatform, isSupportedSource } from './platforms'
@@ -319,6 +320,8 @@ export function probeAccountAfterFailure(id: string, opts?: { category?: 'song' 
           // 酷我：无听歌权限时按需触发一次「免费畅听」领取（有免费时长就停，不重复领）
           // 按业务域选账本：有声书章节 → cyp（听书会员）；会员歌曲 → freemium。
           if (id === 'kw') maybeClaimKuwoFreeModeOnDemand(id, opts?.category === 'audiobook' ? 'cyp' : 'freemium')
+          // 咪咕：明确非会员 → 异步兜底检查 AI豆兑换（豆够且无会员才真兑，不阻塞取链）
+          if (id === 'mg') maybeRedeemMiguAiBeanOnDemand(opts?.itemId)
         }
         return
       }
@@ -2385,7 +2388,7 @@ export { claimKugouStdCheckInOnce, getKugouStdCheckInState, runKugouStdCheckInRo
 export type { KugouStdCheckInConfig, KugouStdCheckInState } from './kugouStdFreeCheckIn'
 
 // ---- 咪咕 AI豆兑换 1 天天籁体验会员 ----
-export { claimMiguAiBean, getMiguAiBeanState, runMiguAiBeanRound, scheduleNextMiguAiBean, rescheduleMiguAiBean, getMiguAiBeanConfig } from './miguAiBeanSchedule'
+export { claimMiguAiBean, getMiguAiBeanState, runMiguAiBeanRound, scheduleNextMiguAiBean, rescheduleMiguAiBean, getMiguAiBeanConfig, maybeRedeemMiguAiBeanOnDemand } from './miguAiBeanSchedule'
 export type { MiguAiBeanConfig, MiguAiBeanState } from './miguAiBeanSchedule'
 export { fetchMiguAiBeanTasks, redeemMiguAiBean } from './miguAiBean'
 

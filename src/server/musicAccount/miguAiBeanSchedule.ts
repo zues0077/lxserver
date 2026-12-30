@@ -53,11 +53,12 @@ const KEEP_DAYS = 14
 
 export interface MiguAiBeanLedgerEntry {
   at: number
-  source: 'manual' | 'schedule'
+  source: 'manual' | 'schedule' | 'ondemand'
   ok: boolean
   prizeName?: string
   aiBeanNum?: number
   uid?: string
+  itemId?: string
   skipped?: string
   reason?: string
 }
@@ -145,14 +146,15 @@ export async function getMiguAiBeanState(): Promise<MiguAiBeanState> {
   }
 }
 
-/** 兑换一次（两条路径的唯一入口） */
+/** 兑换一次（三条路径的唯一入口：manual 面板 / schedule 定时轮 / ondemand 取链兜底） */
 export async function claimMiguAiBean(opts: {
-  source: 'manual' | 'schedule'
+  source: 'manual' | 'schedule' | 'ondemand'
   itemId?: string
 }): Promise<MiguAiBeanRedeemResult> {
   const cfg = getMiguAiBeanConfig()
   console.log(`[平台账号] 咪咕 AI豆｜入口 source=${opts.source} enabled=${cfg.enabled} minBeans=${cfg.minBeans} aheadHours=${cfg.aheadHours} minGap=${cfg.minGapSeconds}s`)
-  if (!cfg.enabled && opts.source !== 'manual') {
+  // ondemand 与 manual 一样绕过总开关与最小间隔（闸门自证），schedule 仍受两者约束
+  if (!cfg.enabled && opts.source === 'schedule') {
     console.log('[平台账号] 咪咕 AI豆｜跳过：总开关未开')
     return { ok: false, skipped: 'no_account', error: '总开关未开' }
   }
@@ -170,6 +172,13 @@ export async function claimMiguAiBean(opts: {
       return { ok: false, skipped: 'busy', error: `距上次自动兑换不足 ${cfg.minGapSeconds} 秒` }
     }
   }
+  // ondemand 加跨 source 节流：任一路径 5 分钟内动过就不重复打，防取链风暴叠请求
+  if (opts.source === 'ondemand') {
+    const last = [...todayEntries()].reverse().find(e => e.source === 'ondemand')
+    if (last && Date.now() - last.at < cfg.minGapSeconds * 1000) {
+      return { ok: false, skipped: 'busy', error: `距上次按需兑换不足 ${cfg.minGapSeconds} 秒` }
+    }
+  }
   try {
     console.log(`[平台账号][咪咕][AI豆] 发兑换请求前 source=${opts.source} minBeans=${cfg.minBeans} itemId=${opts.itemId || '主账号'} msisdn=${msisdnHint ? '已带' : '省略（按票据归属）'}`)
     const result = await redeemMiguAiBean({ cookie, msisdnHint, minBeans: cfg.minBeans, aheadHours: cfg.aheadHours })
@@ -180,7 +189,8 @@ export async function claimMiguAiBean(opts: {
     appendEntry({
       at: Date.now(), source: opts.source, ok: result.ok,
       prizeName: result.prizeName, aiBeanNum: result.aiBeanNum,
-      uid: result.uid, skipped: result.skipped, reason: result.error,
+      uid: result.uid, itemId: opts.itemId,
+      skipped: result.skipped, reason: result.error,
     })
     console.log(
       `[平台账号] 咪咕 AI豆｜${result.ok ? '兑换成功' : '未兑换'} `
@@ -196,22 +206,31 @@ export async function claimMiguAiBean(opts: {
   }
 }
 
-/** 定时轮：遍历所有 configured 的咪咕账号，错峰兑换 */
+/**
+ * 定时轮：只兑当前主账号（2026-12-30 定案：主账号在线且会员仍有效时，冷备账号
+ * 不拿豆兑换；冷备号只攒豆。切主账号的冷备号由定时轮自然接管）。
+ */
 export async function runMiguAiBeanRound(): Promise<{ accounts: Array<{ itemId: string; result: MiguAiBeanRedeemResult }> }> {
   const cfg = getMiguAiBeanConfig()
   const items = store.getCookies('mg')
-  const out: Array<{ itemId: string; result: MiguAiBeanRedeemResult }> = []
-  for (let idx = 0; idx < items.length; idx++) {
-    const it: any = items[idx]
-    if (idx > 0 && cfg.accountGapMaxSeconds > cfg.accountGapMinSeconds) {
-      const gap = Math.floor(cfg.accountGapMinSeconds + Math.random() * (cfg.accountGapMaxSeconds - cfg.accountGapMinSeconds))
-      await new Promise(r => setTimeout(r, gap * 1000))
-    }
-    console.log(`[平台账号][咪咕][AI豆] 定时轮 第${idx + 1}/${items.length}个账号 id=${it.id} label=${it.label}`)
-    const result = await claimMiguAiBean({ source: 'schedule', itemId: it.id })
-    out.push({ itemId: it.id, result })
-  }
-  return { accounts: out }
+  const primary = items.find(i => i.primary) || items[0]
+  if (!primary) return { accounts: [] }
+  console.log(`[平台账号][咪咕][AI豆] 定时轮 兑换候选=当前主账号 id=${primary.id} label=${primary.label}（共 ${items.length} 个账号，其余只攒豆不兑换）`)
+  const result = await claimMiguAiBean({ source: 'schedule', itemId: primary.id })
+  return { accounts: [{ itemId: primary.id, result }] }
+}
+
+/**
+ * 按需兜底（取链失败且登录态正常、明确非会员时挂钩，对齐酷我 maybeClaimKuwoFreeModeOnDemand）：
+ * 该账号无畅听权限且豆 ≥5 → 后台发兑换，不阻塞取链；失败下次取链自动重试。
+ * 闸门自证：绕过总开关（与 manual 同权），保留豆数/会员窗口闸与 ondemand 节流。
+ */
+export function maybeRedeemMiguAiBeanOnDemand(itemId?: string): void {
+  const cfg = getMiguAiBeanConfig()
+  console.log(`[平台账号] 咪咕 AI豆｜按需兜底入口 itemId=${itemId || '主账号'} minBeans=${cfg.minBeans} aheadHours=${cfg.aheadHours}`)
+  void claimMiguAiBean({ source: 'ondemand', itemId: itemId || undefined }).catch((e: any) => {
+    console.log(`[平台账号] 咪咕 AI豆按需兑换出错（忽略）：${e?.message || e}`)
+  })
 }
 
 function msUntilHour(startHour: number, now: Date = new Date()): number {
