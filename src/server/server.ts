@@ -14444,23 +14444,6 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                 global.lx.config['musicAccount.kg.checkIn.enabled'] = !!newConfig['musicAccount.kg.checkIn.enabled']
                 musicAccount.rescheduleKugouStdCheckIn()
               }
-              // 酷狗标准版签到：改完立即重排
-              let kgCheckInDirty = false
-              if (typeof patch.kgCheckInEnabled === 'boolean') {
-                global.lx.config['musicAccount.kg.checkIn.enabled'] = patch.kgCheckInEnabled
-                kgCheckInDirty = true
-              }
-              if (typeof patch.kgCheckInMinRemainHours === 'number' && Number.isFinite(patch.kgCheckInMinRemainHours)) {
-                global.lx.config['musicAccount.kg.checkIn.minRemainHours'] = Math.min(720, Math.max(0, Math.floor(patch.kgCheckInMinRemainHours)))
-              }
-              if (typeof patch.kgCheckInMinGapSeconds === 'number' && Number.isFinite(patch.kgCheckInMinGapSeconds)) {
-                global.lx.config['musicAccount.kg.checkIn.minGapSeconds'] = Math.min(3600, Math.max(30, Math.floor(patch.kgCheckInMinGapSeconds)))
-              }
-              if (typeof patch.kgCheckInStartHour === 'number' && Number.isFinite(patch.kgCheckInStartHour)) {
-                global.lx.config['musicAccount.kg.checkIn.startHour'] = Math.min(23, Math.max(0, Math.floor(patch.kgCheckInStartHour)))
-                kgCheckInDirty = true
-              }
-              if (kgCheckInDirty) musicAccount.rescheduleKugouStdCheckIn()
 
               // 咪咕 AI豆自动兑换
               if (
@@ -15504,6 +15487,24 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               global.lx.config['musicAccount.mg.aiBean.accountGapMaxSeconds'] = Math.min(3600, Math.max(5, Math.floor(patch.mgAiBeanAccountGapMaxSeconds)))
             }
             if (mgAiBeanDirty) musicAccount.rescheduleMiguAiBean()
+
+            // 酷狗标准版签到：enabled / minRemainHours / minGapSeconds / startHour，改完立即重排
+            let kgCheckInDirty = false
+            if (typeof patch.kgCheckInEnabled === 'boolean') {
+              global.lx.config['musicAccount.kg.checkIn.enabled'] = patch.kgCheckInEnabled
+              kgCheckInDirty = true
+            }
+            if (typeof patch.kgCheckInMinRemainHours === 'number' && Number.isFinite(patch.kgCheckInMinRemainHours)) {
+              global.lx.config['musicAccount.kg.checkIn.minRemainHours'] = Math.min(720, Math.max(0, Math.floor(patch.kgCheckInMinRemainHours)))
+            }
+            if (typeof patch.kgCheckInMinGapSeconds === 'number' && Number.isFinite(patch.kgCheckInMinGapSeconds)) {
+              global.lx.config['musicAccount.kg.checkIn.minGapSeconds'] = Math.min(3600, Math.max(30, Math.floor(patch.kgCheckInMinGapSeconds)))
+            }
+            if (typeof patch.kgCheckInStartHour === 'number' && Number.isFinite(patch.kgCheckInStartHour)) {
+              global.lx.config['musicAccount.kg.checkIn.startHour'] = Math.min(23, Math.max(0, Math.floor(patch.kgCheckInStartHour)))
+              kgCheckInDirty = true
+            }
+            if (kgCheckInDirty) musicAccount.rescheduleKugouStdCheckIn()
 
             // 播放层听歌时长上报（一期 wy）：总开关 + 阈值
             if (typeof patch.playbackReportEnabled === 'boolean') {
