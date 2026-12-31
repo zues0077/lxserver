@@ -32,6 +32,7 @@ const BASE = 'https://app.c.nf.migu.cn'
 const SONG_TASK_PATH = '/act-jbzx/song-task/v2.0'
 const PRIZE_STATUS_PATH = '/act-xyhlhythree-public/prize-and-status'
 const REDEEM_PATH = '/act-jbzx/member/redeem'
+const TIER_REWARD_PATH = '/act-jbzx/receive-task-rewards/v2.0'
 const IDENTITY_PATH = '/member/api/user/identity/v1.0?userId='
 const IDENTITY_BASE = 'https://app.u.nf.migu.cn'
 const TIMEOUT = 10000
@@ -246,6 +247,69 @@ export interface MiguAiBeanRedeemResult {
   uid?: string
   channel?: 'v005' | 'h5-pacmtoken'
   error?: string
+}
+
+export interface MiguTierClaimItem {
+  taskId: string
+  name: string
+  num: number
+  ok: boolean
+  code?: string
+  detail?: string
+}
+
+export interface MiguTierClaimResult {
+  ok: boolean
+  itemId?: string
+  claimed: number
+  /** status=1（已达成未领）才领取；0=未达成，2=已领取过，都跳过 */
+  skipped?: 'no_account' | 'none_reached'
+  items: MiguTierClaimItem[]
+  newPacmtoken?: string
+  error?: string
+}
+
+/**
+ * 领取听歌赚豆档位奖励（receive-task-rewards/v2.0，H5 SDK W 函数逐字对拍）。
+ * 咪咕档位豆是两段式：挂机刷满档位（SONG_1~7，status=1 已达成未领）→ 奖励躺在任务盒，
+ * 必须调本接口才入账。走 H5 头口径（activityId/channel/浏览器 UA），与 query-tasks 同族；
+ * V005 通道无必要——纯活动接口，SDK 里就是 H5 发的。
+ */
+export async function claimMiguTierRewards(opts: {
+  cookie: string
+  itemId?: string
+  msisdnHint?: string
+}): Promise<MiguTierClaimResult> {
+  const empty: MiguTierClaimResult = { ok: false, claimed: 0, items: [] }
+  if (!opts.cookie) return { ...empty, skipped: 'no_account', error: '未配置咪咕账号 Cookie' }
+  // 先读任务表：谁 status=1 才领谁；响应可能续票，统一带出
+  const task = await fetchMiguAiBeanTasks(opts.cookie, undefined, opts.msisdnHint)
+  if (!task.ok) return { ...empty, itemId: opts.itemId, error: `任务表读取失败 ${task.error || ''}` }
+  if (task.newPacmtoken) empty.newPacmtoken = task.newPacmtoken
+  const targets = task.tasks.filter(t => t.status === 1)
+  if (!targets.length) {
+    return { ...empty, ok: true, itemId: opts.itemId, skipped: 'none_reached', items: [] }
+  }
+  const items: MiguTierClaimItem[] = []
+  let claimed = 0
+  for (const t of targets) {
+    try {
+      const res = await callH5(opts.cookie, 'post', TIER_REWARD_PATH, { jsonBody: JSON.stringify({ taskId: t.id }) })
+      const body: any = res?.body || {}
+      const code = String(body.code ?? '')
+      const ok = res?.statusCode === 200 && code === '000000'
+      if (ok) claimed++
+      items.push({ taskId: t.id, name: t.name, num: t.num, ok, code, detail: `status=${res?.statusCode} code=${code} info=${body.info ?? '-'}` })
+      console.log(`[平台账号][咪咕][AI豆] 档位豆领取 ${t.id}(${t.name}) num=${t.num} ok=${ok} code=${code} info=${body.info ?? '-'}`)
+    } catch (e: any) {
+      const msg = e?.message || String(e)
+      items.push({ taskId: t.id, name: t.name, num: t.num, ok: false, detail: msg })
+      console.log(`[平台账号][咪咕][AI豆] 档位豆领取 ${t.id} 异常：${msg}`)
+    }
+    // 档位间小错峰（1-3s），7 档全领也只多十几秒
+    await new Promise(r => setTimeout(r, 1000 + Math.floor(Math.random() * 2000)))
+  }
+  return { ok: claimed > 0 || items.every(i => i.ok), claimed, itemId: opts.itemId, items, newPacmtoken: empty.newPacmtoken }
 }
 
 let redeemInflight = false

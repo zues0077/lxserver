@@ -48,6 +48,17 @@ export interface KuwoFreeModeConfig {
   accountGapMinSeconds: number
   /** 定时路径多账号之间的随机错峰上限（秒） */
   accountGapMaxSeconds: number
+  /** 权限时效闸：剩余免费时长 > 该小时数就跳过（0=仅保留 60 秒最小余量闸） */
+  minRemainHours: number
+  /** 领满模式：启用 lanes 逐账循环领到 dailyMax/平台拒绝（定时轮） */
+  claimFull: boolean
+}
+
+/** 账本业务归类（按实测口径）：freemium/music=听歌畅听，cyp=听书畅听 */
+export const KUWO_LANE_CATEGORY: Record<KuwoFreeLane, '听歌畅听' | '听书畅听'> = {
+  freemium: '听歌畅听',
+  music: '听歌畅听',
+  cyp: '听书畅听',
 }
 
 function config(): any {
@@ -94,11 +105,18 @@ export function getKuwoFreeModeConfig(): KuwoFreeModeConfig {
     minGapSeconds: num('musicAccount.kw.freeMode.minGapSeconds', 60, 5, 3600),
     targetHours: num('musicAccount.kw.freeMode.targetHours', 0, 0, 720),
     startHour: num('musicAccount.kw.freeMode.startHour', 0, 0, 23),
-    startJitterMaxSeconds: num('musicAccount.kw.freeMode.startJitterMaxSeconds', 0, 0, 3600),
+    startJitterMaxSeconds: num('musicAccount.kw.freeMode.startJitterMaxSeconds', 1800, 0, 3600),
     claimsPerRun: num('musicAccount.kw.freeMode.claimsPerRun', 1, 1, 20),
     accountGapMinSeconds: num('musicAccount.kw.freeMode.accountGapMinSeconds', 60, 5, 3600),
     accountGapMaxSeconds: num('musicAccount.kw.freeMode.accountGapMaxSeconds', 600, 5, 3600),
+    minRemainHours: num('musicAccount.kw.freeMode.minRemainHours', 20, 0, 720),
+    claimFull: config()['musicAccount.kw.freeMode.claimFull'] === true,
   }
+}
+
+/** 结构化任务日志（单行 JSON） */
+function kwTaskLog(event: string, fields: Record<string, unknown> = {}): void {
+  console.log(`[任务][酷我][free_mode] ${JSON.stringify({ event, at: new Date().toISOString(), ...fields })}`)
 }
 
 // ---------------- 账本 ----------------
@@ -204,7 +222,7 @@ const HAS_TIME_MARGIN_MS = 60_000
 export interface KuwoFreeClaimOutcome {
   ok: boolean
   /** 没领的原因：has_time=还有免费时长 / daily_max=今日到上限 / min_gap=间隔太短 / disabled / no_account / no_uid */
-  skipped?: 'has_time' | 'daily_max' | 'min_gap' | 'disabled' | 'lane_disabled' | 'no_account' | 'no_uid' | 'busy'
+  skipped?: 'has_time' | 'has_permission' | 'daily_max' | 'min_gap' | 'disabled' | 'lane_disabled' | 'no_account' | 'no_uid' | 'busy'
   gainedMinutes?: number
   endTime?: number
   dayRemain?: number
@@ -226,12 +244,15 @@ export async function claimKuwoFreeMode(opts: {
   itemId?: string
   /** 手动指定 lane（面板/接口用）；省略时读配置 */
   lane?: KuwoFreeLane
-  /** 连领的第 2+ 次传 true：跳过「有免费时长就停」闸（闸①账本上限/间隔照走） */
+  /** 连领的第 2+ 次传 true：跳过「有免费时长就停」闸（权限时效闸与账本上限/间隔照走） */
   skipHasTimeGate?: boolean
+  /** 连领的第 2+ 次传 false：保留权限时效闸，避免连领绕过 minRemainHours */
+  hasPermissionGate?: boolean
 }): Promise<KuwoFreeClaimOutcome> {
   const cfg = getKuwoFreeModeConfig()
   const lane = opts.lane || cfg.lane
-  console.log(`[平台账号] 酷我畅听｜入口 source=${opts.source} lane=${lane} enabled=${cfg.enabled} mode=${cfg.mode} dailyMax=${cfg.dailyMax} minGap=${cfg.minGapSeconds}s`)
+  const t0 = Date.now()
+  kwTaskLog('claim_enter', { source: opts.source, lane, category: KUWO_LANE_CATEGORY[lane], enabled: cfg.enabled, mode: cfg.mode, dailyMax: cfg.dailyMax, minRemainHours: cfg.minRemainHours })
   if (!cfg.enabled && opts.source !== 'manual') {
     console.log(`[平台账号] 酷我畅听｜跳过：总开关未开（source=${opts.source}）`)
     return { ok: false, skipped: 'disabled' }
@@ -276,9 +297,17 @@ export async function claimKuwoFreeMode(opts: {
       console.log(`[平台账号] 酷我畅听｜读账失败，本轮跳过 reason=${before.reason || 'probe_failed'}`)
       return { ok: false, reason: before.reason || 'probe_failed', error: '免费时长状态读取失败，本轮跳过' }
     }
+    // 权限时效闸：连领每次都过（与咪咕 aheadHours / 酷狗 minRemainHours 统一语义），不可被 skipHasTimeGate 绕过
+    if (opts.hasPermissionGate !== false && cfg.minRemainHours > 0) {
+      const remainHours = Math.max(0, (before.endTime - Date.now()) / 3600_000)
+      if (remainHours > cfg.minRemainHours) {
+        kwTaskLog('gate_skip', { lane, category: KUWO_LANE_CATEGORY[lane], skipped: 'has_permission', remainHours: Number(remainHours.toFixed(2)), thresholdHours: cfg.minRemainHours })
+        return { ok: false, skipped: 'has_permission', endTime: before.endTime, error: `剩余 ${remainHours.toFixed(1)}h > 阈值 ${cfg.minRemainHours}h` }
+      }
+    }
     if (!opts.skipHasTimeGate && !shouldClaimByTime(before.endTime, Date.now())) {
       const leftMin = Math.round((before.endTime - Date.now()) / 60000)
-      console.log(`[平台账号] 酷我畅听｜跳过：还有免费时长（约 ${leftMin} 分钟，到期 ${new Date(before.endTime).toLocaleString('zh-CN', { hour12: false })}）`)
+      kwTaskLog('gate_skip', { lane, category: KUWO_LANE_CATEGORY[lane], skipped: 'has_time', remainMin: leftMin, reason: '剩余时长大于最小余量 60s' })
       return { ok: false, skipped: 'has_time', endTime: before.endTime }
     }
 
@@ -301,7 +330,11 @@ export async function claimKuwoFreeMode(opts: {
     if (!res.ok) {
       return { ok: false, gainedMinutes: 0, dayRemain: res.dayRemain, reason: res.reason, error: res.msg || res.reason }
     }
-    console.log(`[平台账号] 酷我畅听｜${lane} +${res.gainedMinutes} 分钟（来源 ${opts.source}，到期 ${new Date(res.endTime).toLocaleString('zh-CN', { hour12: false })}）`)
+    kwTaskLog('claim_result', {
+      lane, category: KUWO_LANE_CATEGORY[lane], source: opts.source, ok: res.ok,
+      gainedMinutes: res.gainedMinutes, remainHours: res.endTime ? Number(((res.endTime - Date.now()) / 3600_000).toFixed(2)) : 0,
+      dayRemain: res.dayRemain ?? '-', reason: res.reason || '-', elapsedMs: Date.now() - t0,
+    })
     return {
       ok: true,
       gainedMinutes: res.gainedMinutes,
@@ -426,7 +459,10 @@ export async function runKuwoFreeModeRound(): Promise<KuwoFreeRoundReport> {
   const startedAt = Date.now()
   const cfg = getKuwoFreeModeConfig()
   const lanes = (['freemium', 'cyp', 'music'] as KuwoFreeLane[]).filter(l => cfg.lanes[l] === true)
-  console.log(`[平台账号] 酷我畅听｜定时入口 enabled=${cfg.enabled} mode=${cfg.mode} lanes=[${lanes.join(',')}] claimsPerRun=${cfg.claimsPerRun} targetHours=${cfg.targetHours} startHour=${cfg.startHour} gap=${cfg.accountGapMinSeconds}~${cfg.accountGapMaxSeconds}s`)
+  kwTaskLog('round_start', {
+    enabled: cfg.enabled, mode: cfg.mode, lanes: lanes.map(l => ({ lane: l, category: KUWO_LANE_CATEGORY[l] })),
+    claimsPerRun: cfg.claimsPerRun, targetHours: cfg.targetHours, claimFull: cfg.claimFull, minRemainHours: cfg.minRemainHours,
+  })
   if (!cfg.enabled) return { startedAt, halted: '总开关未开', accounts: [] }
   if (cfg.mode !== 'schedule' && cfg.mode !== 'both') return { startedAt, halted: '模式不含定时路径', accounts: [] }
   if (!store.hasAccount('kw')) return { startedAt, halted: '尚未配置酷我账号', accounts: [] }
@@ -452,7 +488,9 @@ export async function runKuwoFreeModeRound(): Promise<KuwoFreeRoundReport> {
         continue
       }
       let outcome: KuwoFreeClaimOutcome = { ok: false, skipped: 'has_time' }
+      const laneResults: Array<{ lane: KuwoFreeLane; category: string; claims: number; lastOutcome: KuwoFreeClaimOutcome }> = []
       for (const lane of lanes) {
+        let claims = 0
         if (cfg.targetHours > 0) {
           // 补到模式：循环补到剩余 ≥ targetHours（沿用旧的循环补足逻辑）
           const maxRounds = 60
@@ -460,8 +498,17 @@ export async function runKuwoFreeModeRound(): Promise<KuwoFreeRoundReport> {
             const probed = await probeLane(uid, lane)
             const remain = probed.endTime ? probed.endTime - Date.now() : 0
             if (remain >= cfg.targetHours * 3600_000) break
-            outcome = await claimKuwoFreeMode({ source: 'schedule', itemId: item.id, lane })
+            outcome = await claimKuwoFreeMode({ source: 'schedule', itemId: item.id, lane, skipHasTimeGate: i > 0 })
             if (!outcome.ok) break
+            claims++
+            await sleep(pickGapSeconds(300, 420) * 1000)
+          }
+        } else if (cfg.claimFull) {
+          // 领满模式：逐账循环领到平台拒绝 / dailyMax，间隔 300~420s；受 minRemainHours 闸约束
+          for (let i = 0; i < 120; i++) {
+            outcome = await claimKuwoFreeMode({ source: 'schedule', itemId: item.id, lane, skipHasTimeGate: i > 0 })
+            if (!outcome.ok) break
+            claims++
             await sleep(pickGapSeconds(300, 420) * 1000)
           }
         } else {
@@ -469,9 +516,16 @@ export async function runKuwoFreeModeRound(): Promise<KuwoFreeRoundReport> {
           for (let i = 0; i < cfg.claimsPerRun; i++) {
             outcome = await claimKuwoFreeMode({ source: 'schedule', itemId: item.id, lane, skipHasTimeGate: i > 0 })
             if (!outcome.ok) break
+            claims++
           }
         }
+        laneResults.push({ lane, category: KUWO_LANE_CATEGORY[lane], claims, lastOutcome: outcome })
       }
+      kwTaskLog('account_summary', {
+        itemId: item.id, categorySong: laneResults.filter(x => x.category === '听歌畅听').map(x => ({ lane: x.lane, claims: x.claims, skipped: x.lastOutcome.skipped || '-' })),
+        categoryAudioBook: laneResults.filter(x => x.category === '听书畅听').map(x => ({ lane: x.lane, claims: x.claims, skipped: x.lastOutcome.skipped || '-' })),
+        elapsedMs: Date.now() - startedAt,
+      })
       accounts.push({ itemId: item.id, label: item.label, outcome })
     }
     lastRound = { startedAt, accounts }

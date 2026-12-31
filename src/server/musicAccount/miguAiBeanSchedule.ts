@@ -11,10 +11,8 @@ import path from 'node:path'
 import * as store from './store'
 import { getMusicAccountDataDir } from './store'
 import { request, withTimeout } from './http'
-import { fetchMiguAiBeanTasks, redeemMiguAiBean, type MiguAiBeanRedeemResult, type MiguAiBeanState as MiguTaskState } from './miguAiBean'
-import { mergePacmToken } from './resolvers/migu'
-import { pickPacmTokenFromHeaders } from './resolvers/migu'
-import { phoneFromLabel } from './miguAiBean'
+import { fetchMiguAiBeanTasks, redeemMiguAiBean, claimMiguTierRewards, type MiguAiBeanRedeemResult, type MiguAiBeanState as MiguTaskState, phoneFromLabel } from './miguAiBean'
+import { mergePacmToken, pickPacmTokenFromHeaders } from './resolvers/migu'
 
 export interface MiguAiBeanConfig {
   enabled: boolean
@@ -29,6 +27,10 @@ export interface MiguAiBeanConfig {
   /** 多账号之间的随机错峰区间（秒） */
   accountGapMinSeconds: number
   accountGapMaxSeconds: number
+  /** 每天起跑随机偏移上限（秒）：0=整点；默认 1800=0~30min */
+  startJitterMaxSeconds: number
+  /** 默认关：true=忽略会员时效闸，每天必兑一次 */
+  forceRedeemDaily: boolean
 }
 
 function config(): any { return (global as any).lx?.config || {} }
@@ -47,6 +49,8 @@ export function getMiguAiBeanConfig(): MiguAiBeanConfig {
     startHour: num('musicAccount.mg.aiBean.startHour', 8, 0, 23),
     accountGapMinSeconds: num('musicAccount.mg.aiBean.accountGapMinSeconds', 60, 5, 3600),
     accountGapMaxSeconds: num('musicAccount.mg.aiBean.accountGapMaxSeconds', 600, 5, 3600),
+    startJitterMaxSeconds: num('musicAccount.mg.aiBean.startJitterMaxSeconds', 1800, 0, 3600),
+    forceRedeemDaily: config()['musicAccount.mg.aiBean.forceRedeemDaily'] === true,
   }
 }
 
@@ -188,11 +192,11 @@ export async function claimMiguAiBean(opts: {
     }
   }
   try {
-    console.log(`[平台账号][咪咕][AI豆] 发兑换请求前 source=${opts.source} minBeans=${cfg.minBeans} itemId=${opts.itemId || '主账号'} msisdn=${msisdnHint ? '已带' : '省略（按票据归属）'}`)
-    const result = await redeemMiguAiBean({ cookie, msisdnHint, minBeans: cfg.minBeans, aheadHours: cfg.aheadHours })
+    const aheadHours = cfg.forceRedeemDaily ? 0 : cfg.aheadHours
+    console.log(`[任务][咪咕][ai_bean] ${JSON.stringify({ event: 'redeem_request', source: opts.source, itemId: opts.itemId || 'primary', minBeans: cfg.minBeans, aheadHours, forceRedeemDaily: cfg.forceRedeemDaily })}`)
+    const result = await redeemMiguAiBean({ cookie, msisdnHint, minBeans: cfg.minBeans, aheadHours })
     console.log(
-      `[平台账号][咪咕][AI豆] 兑换结果 ok=${result.ok} prize=${result.prizeName || '-'} prizeId=${result.prizeId || '-'} `
-      + `prizeLogId=${result.prizeLogId || '-'} aiBeanNum=${result.aiBeanNum ?? '-'} skipped=${result.skipped || '-'} uid=${result.uid || '-'} error=${result.error || '-'}`,
+      `[任务][咪咕][ai_bean] ${JSON.stringify({ event: 'redeem_result', source: opts.source, ok: result.ok, prize: result.prizeName || '-', prizeId: result.prizeId || '-', aiBeanNum: result.aiBeanNum ?? '-', skipped: result.skipped || '-', uid: result.uid || '-', error: result.error || '-' })}`,
     )
     appendEntry({
       at: Date.now(), source: opts.source, ok: result.ok,
@@ -228,8 +232,75 @@ export async function runMiguAiBeanRound(): Promise<{ accounts: Array<{ itemId: 
   void runMiguDailySigns({ source: 'schedule' }).catch((e: any) => {
     console.log(`[平台账号] 咪咕每日签到轮出错（忽略）：${e?.message || e}`)
   })
+  // 档位豆领取：兑换轮触发时排 +0~15min 随机延后跑（不阻塞兑换本身）
+  scheduleTierClaimAfterRedeem()
   const result = await claimMiguAiBean({ source: 'schedule', itemId: primary.id })
   return { accounts: [{ itemId: primary.id, result }] }
+}
+
+// ─────────────────────────────────────────────────────────────────
+// 档位豆自动领取（2026-12-31 接入）：听歌档位（SONG_1~7）刷满后奖励躺在任务盒，
+// 必须调 receive-task-rewards/v2.0 才入账。挂 08:00 兑换轮之后 +0~15min 随机
+// （00:05 起跑的挂机腿上午 8 点基本已刷满 30min 档；给 15min 缓冲覆盖腿的收尾）。
+// 全部账号都领（刷豆不分主备，与每日签到同口径）；幂等闸在平台侧——status=2 已领
+// 再打被拒，无重复入账风险，故不再挂账本闸，仅记账日志。
+// ─────────────────────────────────────────────────────────────────
+
+let tierClaimTimer: ReturnType<typeof setTimeout> | null = null
+
+export interface MiguTierClaimRoundResult {
+  accounts: Array<{ itemId: string; label?: string; claimed: number; ok: boolean; skipped?: string; error?: string }>
+}
+
+/** 档位豆领取一轮：全部账号各领一遍（status=1 才打，其余平台侧拒绝/跳过） */
+export async function runMiguTierClaimRound(opts: { source?: 'schedule' | 'manual' } = {}): Promise<MiguTierClaimRoundResult> {
+  const items = store.getCookies('mg')
+  if (!items.length) {
+    console.log('[平台账号][咪咕][档位豆] 跳过：未配置咪咕账号')
+    return { accounts: [] }
+  }
+  const out: MiguTierClaimRoundResult['accounts'] = []
+  for (const item of items) {
+    const cookie = store.getCookieOf('mg', item.id)
+    if (!cookie) {
+      out.push({ itemId: item.id, label: item.label, claimed: 0, ok: false, skipped: 'no_account' })
+      continue
+    }
+    try {
+      const r = await claimMiguTierRewards({ cookie, itemId: item.id, msisdnHint: phoneFromLabel(item.label) })
+      // 响应续票写回
+      if (r.newPacmtoken) {
+        try {
+          const next = mergePacmToken(cookie, r.newPacmtoken)
+          if (next !== cookie) store.refreshCookie('mg', next, item.id)
+        } catch { /* 续票失败不阻断 */ }
+      }
+      console.log(`[平台账号][咪咕][档位豆] ${item.label || item.id} 领取完成 claimed=${r.claimed} ok=${r.ok} skipped=${r.skipped || '-'} ${r.error || ''}`)
+      out.push({ itemId: item.id, label: item.label, claimed: r.claimed, ok: r.ok, skipped: r.skipped, error: r.error })
+    } catch (e: any) {
+      const msg = e?.message || String(e)
+      console.log(`[平台账号][咪咕][档位豆] ${item.label || item.id} 异常：${msg}`)
+      out.push({ itemId: item.id, label: item.label, claimed: 0, ok: false, error: msg })
+    }
+    // 账号间随机错峰（30-90s），与兑换轮口径一致
+    if (item !== items[items.length - 1]) {
+      await new Promise(r2 => setTimeout(r2, 30_000 + Math.floor(Math.random() * 60_000)))
+    }
+  }
+  return { accounts: out }
+}
+
+/** 档位豆领取：16:00 兑换轮后 +1~15min 随机（JITTER 破整点指纹，口径收齐为 15min） */
+function scheduleTierClaimAfterRedeem(): void {
+  if (tierClaimTimer) { clearTimeout(tierClaimTimer); tierClaimTimer = null }
+  const delay = (Math.floor(Math.random() * 15) + 1) * 60_000 + Math.floor(Math.random() * 60_000)
+  tierClaimTimer = setTimeout(() => {
+    tierClaimTimer = null
+    void runMiguTierClaimRound({ source: 'schedule' })
+      .catch(e => console.log(`[任务][咪咕][tier_claim] ${JSON.stringify({ event: 'error', error: e?.message || String(e) })}`))
+  }, delay)
+  if (typeof tierClaimTimer.unref === 'function') tierClaimTimer.unref()
+  console.log(`[任务][咪咕][tier_claim] ${JSON.stringify({ event: 'scheduled', delayMin: Math.round(delay / 60000), range: '1~15min' })}`)
 }
 
 /**
@@ -409,15 +480,17 @@ export function scheduleNextMiguAiBean(): void {
     console.log('[平台账号] 咪咕 AI豆自动兑换已关闭')
     return
   }
-  const delay = msUntilHour(cfg.startHour)
+  const delay = msUntilHour(cfg.startHour) + Math.floor(Math.random() * cfg.startJitterMaxSeconds) * 1000
   const timer = setTimeout(() => {
     nextTimer = null
+    const t0 = Date.now()
+    console.log(`[任务][咪咕][ai_bean] ${JSON.stringify({ event: 'round_start', startHour: cfg.startHour, jitterMaxSeconds: cfg.startJitterMaxSeconds, bjDay: new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10) })}`)
     void runMiguAiBeanRound()
       .then(r => {
         const ok = r.accounts.filter(a => a.result.ok).length
-        if (ok) console.log(`[平台账号] 咪咕 AI豆本轮兑换成功 ${ok}/${r.accounts.length} 个账号`)
+        console.log(`[任务][咪咕][ai_bean] ${JSON.stringify({ event: 'round_summary', ok, total: r.accounts.length, elapsedMs: Date.now() - t0, results: r.accounts.map(a => ({ itemId: a.itemId, ok: a.result.ok, skipped: a.result.skipped || '-', error: a.result.error || '-' })) })}`)
       })
-      .catch(e => console.log(`[平台账号] 咪咕 AI豆轮次出错（忽略）：${e?.message || e}`))
+      .catch(e => console.log(`[任务][咪咕][ai_bean] ${JSON.stringify({ event: 'round_error', error: e?.message || String(e) })}`))
       .finally(() => {
         // 短复查：攒够豆 / 新一天可兑时能及时接住，不会真等 24 小时
         nextTimer = setTimeout(() => scheduleNextMiguAiBean(), 30 * 60_000)
@@ -427,7 +500,7 @@ export function scheduleNextMiguAiBean(): void {
   ;(timer as any)._miguAiBeanAt = Date.now() + delay
   nextTimer = timer
   if (typeof timer.unref === 'function') timer.unref()
-  console.log(`[平台账号] 咪咕 AI豆自动兑换已排程：每天 ${String(cfg.startHour).padStart(2, '0')}:00 起，阈值 ${cfg.minBeans} 豆`)
+  console.log(`[任务][咪咕][ai_bean] ${JSON.stringify({ event: 'scheduled', startHour: cfg.startHour, jitterMaxSeconds: cfg.startJitterMaxSeconds, minBeans: cfg.minBeans, aheadHours: cfg.aheadHours, forceRedeemDaily: cfg.forceRedeemDaily })}`)
 }
 
 export function rescheduleMiguAiBean(): void { scheduleNextMiguAiBean() }

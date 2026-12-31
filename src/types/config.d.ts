@@ -368,14 +368,19 @@ declare namespace LX {
 
     /** 每次手动/定时对每本账连续领取的次数（1-20，默认 1） */
     'musicAccount.kw.freeMode.claimsPerRun'?: number
-'musicAccount.kw.freeMode.accountGapMinSeconds'?: number
-'musicAccount.kw.freeMode.accountGapMaxSeconds'?: number
+    'musicAccount.kw.freeMode.accountGapMinSeconds'?: number
+    'musicAccount.kw.freeMode.accountGapMaxSeconds'?: number
+    /** 权限时效闸：剩余免费时长 > 该小时数就跳过（默认 20h，0=仅 60s 最小余量闸） */
+    'musicAccount.kw.freeMode.minRemainHours'?: number
+    /** 领满模式：启用 lanes 逐账循环领到平台拒绝/dailyMax */
+    'musicAccount.kw.freeMode.claimFull'?: boolean
 
     /** 酷狗标准版签到领 2 小时免费听：总开关（默认 false） */
     'musicAccount.kg.checkIn.enabled'?: boolean
     'musicAccount.kg.checkIn.minRemainHours'?: number
     'musicAccount.kg.checkIn.minGapSeconds'?: number
     'musicAccount.kg.checkIn.startHour'?: number
+    'musicAccount.kg.checkIn.startJitterMaxSeconds'?: number
     'musicAccount.kg.checkIn.accountGapMinSeconds'?: number
     'musicAccount.kg.checkIn.accountGapMaxSeconds'?: number
 
@@ -391,6 +396,21 @@ declare namespace LX {
     /** 多账号随机错峰区间（秒） */
     'musicAccount.mg.aiBean.accountGapMinSeconds'?: number
     'musicAccount.mg.aiBean.accountGapMaxSeconds'?: number
+    /** 每天起跑随机偏移上限（秒），默认 1800=0~30min */
+    'musicAccount.mg.aiBean.startJitterMaxSeconds'?: number
+    /** 默认关：true=忽略会员时效闸每天必兑一次 */
+    'musicAccount.mg.aiBean.forceRedeemDaily'?: boolean
+
+    /** 咪咕每日任务可配随机时间窗（北京时间 "HH:MM"；打卡受平台硬窗约束越界钳制） */
+    'musicAccount.mg.dailyTask.enabled'?: boolean
+    'musicAccount.mg.dailyTask.noonWindowStart'?: string
+    'musicAccount.mg.dailyTask.noonWindowEnd'?: string
+    'musicAccount.mg.dailyTask.nightWindowStart'?: string
+    'musicAccount.mg.dailyTask.nightWindowEnd'?: string
+    'musicAccount.mg.dailyTask.freeWindowStart'?: string
+    'musicAccount.mg.dailyTask.freeWindowEnd'?: string
+    'musicAccount.mg.dailyTask.catchupWindowStart'?: string
+    'musicAccount.mg.dailyTask.catchupWindowEnd'?: string
 
     /** 播放层听歌时长上报（一期 wy）：总开关，默认开 */
     'musicAccount.playbackReport.enabled'?: boolean
@@ -429,6 +449,8 @@ declare namespace LX {
 
     /** 网易云：每日签到领奖的起始小时（0-23，服务器本地时区） */
     'musicAccount.netease.startHour'?: number
+    /** 网易云：福利任务起跑随机偏移上限（秒），默认 1200=0~20min */
+    'musicAccount.netease.benefitsStartJitterMaxSeconds'?: number
 
     /** 网易云：多账号之间签到领奖的错峰间隔（秒）下限 */
     'musicAccount.netease.gapMinSeconds'?: number
@@ -450,6 +472,8 @@ declare namespace LX {
 
     /** 网易云：自动听歌的起始小时（0-23，服务器本地时区） */
     'musicAccount.netease.listeningStartHour'?: number
+    /** 网易云：自动听歌起跑随机偏移上限（秒），默认 1800=0~30min */
+    'musicAccount.netease.listeningStartJitterMaxSeconds'?: number
 
     /** 网易云：自动听歌每号每天播放首数（1-100） */
     'musicAccount.netease.listeningDailyTarget'?: number

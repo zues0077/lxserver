@@ -48,6 +48,7 @@ function sleep(ms: number): Promise<void> {
 export interface NeteaseListeningConfig {
   enabled: boolean
   startHour: number
+  startJitterMaxSeconds: number
   dailyTarget: number
   /** 每首等待时长区间（秒，默认 60~90 随机），向后兼容旧的固定 playSeconds */
   playMinSeconds: number
@@ -71,6 +72,7 @@ export function getNeteaseListeningConfig(): NeteaseListeningConfig {
   return {
     enabled: c['musicAccount.netease.listeningEnabled'] === true,
     startHour: num('musicAccount.netease.listeningStartHour', 9, 0, 23),
+    startJitterMaxSeconds: num('musicAccount.netease.listeningStartJitterMaxSeconds', 1800, 0, 3600),
     dailyTarget: num('musicAccount.netease.listeningDailyTarget', 20, 1, 100),
     playMinSeconds: pLo,
     playMaxSeconds: pHi,
@@ -775,7 +777,7 @@ function scheduleNeteaseListening(): void {
     console.log('[平台账号] 网易自动听歌处于关闭状态（后台开启后自动排程，无需重启）')
     return
   }
-  const at = nextDailyAt(cfg.startHour)
+  const at = nextDailyAt(cfg.startHour) + Math.floor(Math.random() * cfg.startJitterMaxSeconds) * 1000
   listeningNextRunAt = at
   const delay = Math.max(1000, at - Date.now())
   const timer = setTimeout(() => {
@@ -790,7 +792,7 @@ function scheduleNeteaseListening(): void {
   listeningTimer = timer
   const when = new Date(at)
   const pad = (n: number) => String(n).padStart(2, '0')
-  console.log(`[平台账号] 网易自动听歌已排程：每天 ${pad(cfg.startHour)}:00 开始（每首 ${cfg.playMinSeconds}~${cfg.playMaxSeconds}s、间隔 ${cfg.gapMinSeconds}~${cfg.gapMaxSeconds}s、多号错峰启动、一轮跑完），下次 ${when.getMonth() + 1}/${when.getDate()} ${pad(when.getHours())}:${pad(when.getMinutes())}`)
+  console.log(`[任务][网易云][listening] ${JSON.stringify({ event: 'scheduled', startHour: cfg.startHour, jitterMaxSeconds: cfg.startJitterMaxSeconds, nextRun: when.toLocaleString('zh-CN', { hour12: false }), dailyTarget: cfg.dailyTarget })}`)
 }
 /** 启动 */
 export function startNeteaseListening(): void {

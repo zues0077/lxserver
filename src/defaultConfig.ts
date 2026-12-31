@@ -120,7 +120,9 @@ const config: LX.Config = {
   'musicAccount.kw.freeMode.minGapSeconds': 60, // 两次领取硬下限（秒），只防手滑连点/循环 bug
   'musicAccount.kw.freeMode.targetHours': 0, // 0=有免费时长就停；填 24 则定时路径补到覆盖 24 小时
   'musicAccount.kw.freeMode.startHour': 0, // 定时路径每天几点起跑（0-23）
-  'musicAccount.kw.freeMode.startJitterMaxSeconds': 0, // 定时起跑随机偏移上限（秒）：0=不偏移；填 600 则 06:00~06:10 随机起跑
+  'musicAccount.kw.freeMode.startJitterMaxSeconds': 1800, // 定时起跑随机偏移上限（秒）：默认 0~30min 破整点指纹
+  'musicAccount.kw.freeMode.minRemainHours': 20, // 权限时效闸：剩余免费时长 > 20h 就跳过（0=保留 60s 最小余量闸）
+  'musicAccount.kw.freeMode.claimFull': false, // 领满模式：启用 lanes 逐账循环领到平台拒绝/dailyMax（听歌 freemium/music，听书 cyp）
   'musicAccount.kw.freeMode.claimsPerRun': 1, // 每次手动/定时对每本账连续领取的次数（1-20）
   'musicAccount.kw.freeMode.accountGapMinSeconds': 60, // 定时路径多账号间随机错峰下限（秒）
   'musicAccount.kw.freeMode.accountGapMaxSeconds': 600, // 定时路径多账号间随机错峰上限（秒）
@@ -128,9 +130,10 @@ const config: LX.Config = {
   // 酷狗标准版签到领 2 小时免费听（2026-12-28 双盐签名 14/14 对拍 + 真凭据重放）：
   // 先读 qualification / identity，有时长或今日已签到就停；check_in 仅在可领时发一次。
   'musicAccount.kg.checkIn.enabled': false,
-  'musicAccount.kg.checkIn.minRemainHours': 0, // 0=不限；填 N 则仅剩余时长 ≤ N 小时才签到（类概念版）
+  'musicAccount.kg.checkIn.minRemainHours': 20, // 0=不限；填 N 则仅剩余时长 ≤ N 小时才签到（默认 20h 窗口闸，防提前囤时长）
   'musicAccount.kg.checkIn.minGapSeconds': 300,
   'musicAccount.kg.checkIn.startHour': 8,
+  'musicAccount.kg.checkIn.startJitterMaxSeconds': 1200, // 每天起跑随机偏移上限（秒）：默认 0~20min 破整点指纹
   'musicAccount.kg.checkIn.accountGapMinSeconds': 60,
   'musicAccount.kg.checkIn.accountGapMaxSeconds': 600,
 
@@ -140,14 +143,30 @@ const config: LX.Config = {
   'musicAccount.mg.aiBean.minBeans': 5, // 自动兑换阈值（真机 5 豆兑 1 天体验会员）
   'musicAccount.mg.aiBean.aheadHours': 24, // 会员剩余 ≤ 这个小时数才兑换（0=不限，类概念版 minRemainHours）
   'musicAccount.mg.aiBean.minGapSeconds': 300, // 自动路径两次兑换最短间隔（秒）
-  'musicAccount.mg.aiBean.startHour': 8, // 自动任务每天几点起跑（0-23）
+  'musicAccount.mg.aiBean.startJitterMaxSeconds': 1800, // 每天起跑随机偏移上限（秒）：0=整点；默认 0~30min 破固定指纹
+  'musicAccount.mg.aiBean.forceRedeemDaily': false, // false=维持会员剩余>24h不兑；true=忽略会员时效闸每天必兑一次
   'musicAccount.mg.aiBean.accountGapMinSeconds': 60, // 多账号随机错峰下限（秒）
   'musicAccount.mg.aiBean.accountGapMaxSeconds': 600, // 多账号随机错峰上限（秒）
+
+  // 咪咕每日任务（qsq/评论/打卡/国风）可配随机时间窗（北京时间，格式 "HH:MM"；默认 noon 12:10~12:50 / night 22:10~22:50）：
+  // 窗口类打卡受平台硬窗 12:00-13:00 / 22:00-23:00 约束，越界自动钳制并告警；
+  // 非窗口类（qsq/评论/国风）随 free 09:00~20:00 轮散布，catchup 21:00~21:30 随机兜底补做（绝不跨天）。
+  'musicAccount.mg.dailyTask.enabled': true,
+  'musicAccount.mg.dailyTask.noonWindowStart': '12:10',
+  'musicAccount.mg.dailyTask.noonWindowEnd': '12:50',
+  'musicAccount.mg.dailyTask.nightWindowStart': '22:10',
+  'musicAccount.mg.dailyTask.nightWindowEnd': '22:50',
+  'musicAccount.mg.dailyTask.freeWindowStart': '09:00',
+  'musicAccount.mg.dailyTask.freeWindowEnd': '20:00',
+  'musicAccount.mg.dailyTask.catchupWindowStart': '21:00',
+  'musicAccount.mg.dailyTask.catchupWindowEnd': '21:30',
 
   // 网易云每日签到领奖（低风险、幂等）：云贝签到/连签奖励/黑胶乐签/成长值/已完成任务领奖
   // 与「启用账号取链」开关解耦：这是账号自身权益维护，关掉取链也应照常领。
   'musicAccount.netease.benefitsEnabled': true, // 每日签到领奖总开关
   'musicAccount.netease.startHour': 8, // 每天几点跑（0-23）
+  'musicAccount.netease.benefitsStartJitterMaxSeconds': 1200, // 福利任务起跑随机偏移上限（秒）：默认 0~20min
+  'musicAccount.netease.listeningStartJitterMaxSeconds': 1800, // 自动听歌起跑随机偏移上限（秒）：默认 0~30min
   'musicAccount.netease.gapMinSeconds': 60, // 多账号之间的错峰间隔（秒，随机区间）
   'musicAccount.netease.gapMaxSeconds': 600,
   // 听歌得云贝（探索小众歌曲 taskId 6718451）：每首听满 30s、每日 10 首 × 150 云贝

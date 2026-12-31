@@ -22,6 +22,8 @@ export interface KugouStdCheckInConfig {
   /** 多账号随机错峰区间（秒） */
   accountGapMinSeconds: number
   accountGapMaxSeconds: number
+  /** 每天起跑随机偏移上限（秒）：0=整点；默认 1200=0~20min */
+  startJitterMaxSeconds: number
 }
 
 function config(): any { return (global as any).lx?.config || {} }
@@ -31,14 +33,20 @@ function num(key: string, def: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, Math.floor(v)))
 }
 
+/** 结构化任务日志（单行 JSON） */
+function kgTaskLog(event: string, fields: Record<string, unknown> = {}): void {
+  console.log(`[任务][酷狗标准版][check_in] ${JSON.stringify({ event, at: new Date().toISOString(), ...fields })}`)
+}
+
 export function getKugouStdCheckInConfig(): KugouStdCheckInConfig {
   return {
     enabled: config()['musicAccount.kg.checkIn.enabled'] === true,
-    minRemainHours: num('musicAccount.kg.checkIn.minRemainHours', 0, 0, 720),
+    minRemainHours: num('musicAccount.kg.checkIn.minRemainHours', 20, 0, 720),
     minGapSeconds: num('musicAccount.kg.checkIn.minGapSeconds', 300, 30, 3600),
     startHour: num('musicAccount.kg.checkIn.startHour', 8, 0, 23),
     accountGapMinSeconds: num('musicAccount.kg.checkIn.accountGapMinSeconds', 60, 5, 3600),
     accountGapMaxSeconds: num('musicAccount.kg.checkIn.accountGapMaxSeconds', 600, 5, 3600),
+    startJitterMaxSeconds: num('musicAccount.kg.checkIn.startJitterMaxSeconds', 1200, 0, 3600),
   }
 }
 
@@ -131,20 +139,26 @@ export async function claimKugouStdCheckInOnce(opts: { source: 'manual' | 'sched
     if (cfg.minRemainHours > 0 && opts.source === 'schedule') {
       const probe = await probeKugouStdFreeMode(store.getCookie('kg'))
       const leftHours = Number(probe?.qualification?.authLeftSeconds || 0) / 3600
+      // 双口径日志：资格剩余（闸门口径）与 assets type:1 到期时间（观察口径，暂不参与闸门）
+      const assetsType1 = (probe as any)?.assets?.find((a: any) => Number(a?.type) === 1)
+      const assetHours = assetsType1?.expired_at ? Math.max(0, (Number(assetsType1.expired_at) - Date.now() / 1000) / 3600) : null
+      kgTaskLog('gate_probe', {
+        authLeftHours: Number(leftHours.toFixed(2)), assetExpireHours: assetHours === null ? '-' : Number(assetHours.toFixed(2)),
+        thresholdHours: cfg.minRemainHours,
+      })
       if (leftHours > cfg.minRemainHours) {
-        console.log(`[平台账号][酷狗标准版][签到] 闸门拒绝：剩余 ${leftHours.toFixed(1)}h > 阈值 ${cfg.minRemainHours}h，不提前签到`)
+        kgTaskLog('gate_skip', { skipped: 'has_permission', authLeftHours: Number(leftHours.toFixed(2)), thresholdHours: cfg.minRemainHours })
         return { ok: false, message: `剩余 ${leftHours.toFixed(1)} 小时，未到签到窗口（≤${cfg.minRemainHours}小时）` }
       }
-      console.log(`[平台账号][酷狗标准版][签到] 闸门通过：剩余 ${leftHours.toFixed(1)}h ≤ 阈值 ${cfg.minRemainHours}h`)
     }
-    console.log(`[平台账号][酷狗标准版][签到] 发 check_in 请求 source=${opts.source} salt=NVPh… 端点=/ads.service/v1/freemode/check_in`)
+    kgTaskLog('claim_request', { source: opts.source, salt: 'NVPh…', endpoint: '/ads.service/v1/freemode/check_in' })
     const result = await claimKugouStdFreeCheckIn(store.getCookie('kg'))
     appendEntry({
       at: Date.now(), source: opts.source, ok: result.ok,
       duration: result.duration, alreadyCheckedIn: result.alreadyCheckedIn,
       errorCode: result.errorCode, reason: result.message,
     })
-    console.log(`[平台账号] 酷狗标准版签到｜${result.ok ? '成功' : '未领'} duration=${result.duration ?? '-'} already=${result.alreadyCheckedIn ?? false} code=${result.errorCode ?? '-'} msg=${result.message || '-'}`)
+    kgTaskLog('claim_result', { source: opts.source, ok: result.ok, duration: result.duration ?? '-', alreadyCheckedIn: result.alreadyCheckedIn ?? false, errorCode: result.errorCode ?? '-', message: result.message || '-' })
     return result
   } catch (e: any) {
     const msg = e?.message || String(e)
@@ -180,15 +194,22 @@ export function scheduleNextKugouStdCheckIn(): void {
   if (nextTimer) { clearTimeout(nextTimer); nextTimer = null }
   const cfg = getKugouStdCheckInConfig()
   if (!cfg.enabled) { console.log('[平台账号] 酷狗标准版签到自动任务已关闭'); return }
-  const delay = msUntilHour(cfg.startHour)
+  const delay = msUntilHour(cfg.startHour) + Math.floor(Math.random() * cfg.startJitterMaxSeconds) * 1000
   const timer = setTimeout(() => {
     nextTimer = null
-    void runKugouStdCheckInRound().catch(e => console.log(`[平台账号] 酷狗标准版签到轮次出错（忽略）：${e?.message || e}`))
+    const t0 = Date.now()
+    kgTaskLog('round_start', { startHour: cfg.startHour, jitterMaxSeconds: cfg.startJitterMaxSeconds, minRemainHours: cfg.minRemainHours })
+    void runKugouStdCheckInRound()
+      .then(r => kgTaskLog('round_summary', {
+        elapsedMs: Date.now() - t0,
+        results: r.accounts.map(a => ({ itemId: a.id, ok: a.result.ok, message: a.result.message || '-' })),
+      }))
+      .catch(e => kgTaskLog('round_error', { error: e?.message || String(e) }))
       .finally(() => { nextTimer = setTimeout(() => scheduleNextKugouStdCheckIn(), 30 * 60_000); if (nextTimer && typeof nextTimer.unref === 'function') nextTimer.unref() })
   }, delay)
   ;(timer as any)._kgStdCheckInAt = Date.now() + delay
   nextTimer = timer
   if (typeof timer.unref === 'function') timer.unref()
-  console.log(`[平台账号] 酷狗标准版签到已排程：每天 ${String(cfg.startHour).padStart(2, '0')}:00 起`)
+  kgTaskLog('scheduled', { startHour: cfg.startHour, jitterMaxSeconds: cfg.startJitterMaxSeconds, minRemainHours: cfg.minRemainHours })
 }
 export function rescheduleKugouStdCheckIn(): void { scheduleNextKugouStdCheckIn() }

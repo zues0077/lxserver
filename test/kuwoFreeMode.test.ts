@@ -313,3 +313,30 @@ test('按uid拆账本-9 主号领过不影响备号今日计次与限频', async
   assert.equal(rep.byUid['481289879'].count, 1)
   assert.equal(rep.byUid['2418283'].count, 1)
 })
+
+test('权限闸-11 剩余 > minRemainHours → has_permission，skipHasTimeGate 也绕不过', async () => {
+  reset()
+  setConfig({ 'musicAccount.kw.freeMode.minRemainHours': 20 })
+  infoEndTime = Date.now() + 25 * 3600_000
+  const r = await mod.claimKuwoFreeMode({ source: 'schedule', skipHasTimeGate: true })
+  assert.equal(r.ok, false)
+  assert.equal(r.skipped, 'has_permission')
+  assert.equal(calls.filter(c => c.url.includes('switches')).length, 0)
+})
+
+test('连领-12 skipHasTimeGate 只跳过 has_time，权限闸与账本闸照走', async () => {
+  reset()
+  setConfig({ 'musicAccount.kw.freeMode.minRemainHours': 20, 'musicAccount.kw.freeMode.minGapSeconds': 5 })
+  infoEndTime = Date.now() + 30 * 60_000
+  const a = await mod.claimKuwoFreeMode({ source: 'schedule', hasPermissionGate: false, skipHasTimeGate: true })
+  assert.equal(a.ok, true, '剩余 30min < 20h，连领第 2+ 次应放行')
+  const b = await mod.claimKuwoFreeMode({ source: 'schedule', skipHasTimeGate: true })
+  assert.equal(b.skipped, 'min_gap', '账本间隔闸不能被跳过')
+  const led = JSON.parse(fs.readFileSync(LEDGER(), 'utf-8'))
+  const day = Object.values(led.days)[0] as any
+  day.entries.forEach((e: any) => { e.at = Date.now() - 10_000 })
+  fs.writeFileSync(LEDGER(), JSON.stringify(led))
+  infoEndTime = Date.now() + 25 * 3600_000
+  const c = await mod.claimKuwoFreeMode({ source: 'schedule', skipHasTimeGate: true })
+  assert.equal(c.skipped, 'has_permission', '连领也不能绕过权限时效闸')
+})

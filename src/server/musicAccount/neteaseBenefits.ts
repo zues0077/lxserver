@@ -36,6 +36,7 @@ function num(key: string, def: number, min: number, max: number): number {
 export interface NeteaseBenefitsConfig {
   enabled: boolean
   startHour: number
+  startJitterMaxSeconds: number
   gapMinSeconds: number
   gapMaxSeconds: number
   /** 听歌得云贝（探索小众歌曲）：每首听满 30s，每日 10 首 */
@@ -54,6 +55,7 @@ export function getNeteaseBenefitsConfig(): NeteaseBenefitsConfig {
   return {
     enabled,
     startHour: num('musicAccount.netease.startHour', 8, 0, 23),
+    startJitterMaxSeconds: num('musicAccount.netease.benefitsStartJitterMaxSeconds', 1200, 0, 3600),
     gapMinSeconds: lo,
     gapMaxSeconds: hi,
     yunbeiListenEnabled: c['musicAccount.netease.yunbeiListenEnabled'] !== false,
@@ -600,7 +602,7 @@ function scheduleNeteaseBenefits(): void {
     console.log('[平台账号] 网易云福利任务处于关闭状态（后台开启后会自动排程，无需重启）')
     return
   }
-  const at = nextDailyAt(cfg.startHour)
+  const at = nextDailyAt(cfg.startHour) + Math.floor(Math.random() * cfg.startJitterMaxSeconds) * 1000
   benefitsNextRunAt = at
   const delay = Math.max(1000, at - Date.now())
   const timer = setTimeout(() => {
@@ -616,8 +618,7 @@ function scheduleNeteaseBenefits(): void {
   const when = new Date(at)
   const pad = (n: number) => String(n).padStart(2, '0')
   console.log(
-    `[平台账号] 网易云福利已排程：每天 ${pad(cfg.startHour)}:00 跑一次（VIP成长任务/红心会员单曲/听歌得云贝/云贝签到/连签奖励/黑胶乐签/成长值/任务领奖），`
-    + `账号间隔 ${cfg.gapMinSeconds}~${cfg.gapMaxSeconds} 秒随机；下次 ${when.getMonth() + 1}/${when.getDate()} ${pad(when.getHours())}:${pad(when.getMinutes())}`,
+    `[任务][网易云][benefits] ${JSON.stringify({ event: 'scheduled', startHour: cfg.startHour, jitterMaxSeconds: cfg.startJitterMaxSeconds, nextRun: when.toLocaleString('zh-CN', { hour12: false }), gap: `${cfg.gapMinSeconds}~${cfg.gapMaxSeconds}s` })}`,
   )
 }
 

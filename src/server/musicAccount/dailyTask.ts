@@ -34,6 +34,10 @@ const COMMENT_BASE = 'https://app.u.nf.migu.cn'
 const COMMENT_PATH = '/user/api/comment/add/v2.0'
 const COMMENT_RESOURCE_ID = '600931000000050316'
 const COMMENT_FK_TOKEN = '880a9b6a18d3009f4c56596c5d8e5eb7'
+const GF_QUERY_PATH = '/act-jbzx/query-tasks'
+const GF_CLAIM_PATH = '/act-jbzx/inner-task-report'
+// 国风 H5 SDK 的 taskId 数字档位（guofengTask 表，_gf_api_out.txt 存档）
+const GF_TASK_NUM: Record<string, string> = { 'gfdd-song': '94298207', 'gfdd-video': '94297869' }
 const NATIVE_FILE = 'migu-dailytask-native.json'
 const LEDGER_FILE = 'migu-dailytask-ledger.json'
 const TIMEOUT = 10000
@@ -41,7 +45,7 @@ const UA_NATIVE = 'Mozilla/5.0 (Linux; U; Android 9; zh-cn; sp1099x Build/PPR1.1
 const UA_H5 = 'Mozilla/5.0 (Linux; U; Android 14; zh-cn) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Mobile Safari/537.36'
 const LOCATION_DATA = '30.6698676660,104.1229614820'
 
-export type DailyTaskKind = 'qsq' | 'comment' | 'noon-check' | 'night-check'
+export type DailyTaskKind = 'qsq' | 'comment' | 'noon-check' | 'night-check' | 'gfdd-song' | 'gfdd-video'
 
 function config(): any { return (global as any).lx?.config || {} }
 
@@ -260,19 +264,77 @@ async function postComment(itemId: string, cookie: string, uid: string): Promise
   }
 }
 
+// ───────────────────────── 国风任务（gfdd-song/gfdd-video 领奖） ─────────────────────────
+
+interface GfTaskState { time: number; completeTime: number; rceiveTime: number; numTaskId?: string }
+
+/** 读国风两任务进度（query-tasks 返回 data 数组） */
+async function gfQuery(cookie: string): Promise<Record<string, GfTaskState>> {
+  const res = await withTimeout(request('https://app.c.nf.migu.cn' + GF_QUERY_PATH, {
+    method: 'get',
+    timeout: TIMEOUT,
+    headers: h5Headers(cookie),
+  }), TIMEOUT, '咪咕国风 query-tasks')
+  const body: any = res?.body || {}
+  if (res?.statusCode !== 200 || String(body.code ?? '') !== '000000') {
+    throw new Error(`query-tasks status=${res?.statusCode} code=${body.code} info=${body.info}`)
+  }
+  const out: Record<string, GfTaskState> = {}
+  const discovered: string[] = []
+  for (const t of (Array.isArray(body.data) ? body.data : [])) {
+    const id = String(t?.taskId || t?.id || '')
+    const time = Number(t?.time || 0)
+    const completeTime = Number(t?.completeTime || 0)
+    const rceiveTime = Number(t?.rceiveTime || 0)
+    if (id in GF_TASK_NUM) {
+      out[id] = { time, completeTime, rceiveTime }
+    } else if (Object.values(GF_TASK_NUM).includes(id)) {
+      const name = Object.keys(GF_TASK_NUM).find(k => GF_TASK_NUM[k] === id) as string
+      out[name] = { time, completeTime, rceiveTime, numTaskId: id }
+    } else if (id) {
+      discovered.push(`taskId=${id} name=${String(t?.name || t?.taskName || '-')} time=${time}/${Number(t?.needTime || 0)} rceiveTime=${rceiveTime}`)
+    }
+  }
+  // 发现未收录的国风任务只打日志不落实现，供后续补接对齐（如 gfdd-live）
+  if (discovered.length) {
+    console.log(`[任务][咪咕][daily/gf_discover] ${JSON.stringify({ event: 'untracked_tasks', count: discovered.length, tasks: discovered })}`)
+  }
+  return out
+}
+
+/** 领国风奖励：time 满额（1200000）且 rceiveTime=0 才打 inner-task-report（fkToken 固定 draw 键，实测不校验真伪） */
+async function gfClaim(cookie: string, kind: 'gfdd-song' | 'gfdd-video'): Promise<TaskResult> {
+  const st = (await gfQuery(cookie))[kind]
+  if (!st) return { ok: false, code: 'not_found', detail: 'query-tasks 未返回该任务' }
+  if (st.time < 1200000) return { ok: true, code: 'not_full', detail: `time=${st.time}/1200000 未满额，跳过领取` }
+  if (st.rceiveTime > 0) return { ok: true, code: 'already', detail: `rceiveTime=${st.rceiveTime} 今日已领` }
+  const taskId = st.numTaskId || GF_TASK_NUM[kind]
+  const res = await withTimeout(request('https://app.c.nf.migu.cn' + GF_CLAIM_PATH, {
+    method: 'post',
+    timeout: TIMEOUT,
+    headers: { ...h5Headers(cookie), Origin: 'https://h5.nf.migu.cn' },
+    body: JSON.stringify({ taskId, fkToken: COMMENT_FK_TOKEN }),
+  }), TIMEOUT, `咪咕国风 ${kind} 领奖`)
+  const body: any = res?.body || {}
+  const code = String(body.code ?? '')
+  return {
+    ok: res?.statusCode === 200 && code === '000000',
+    code,
+    respHeaders: (res as any)?.headers || {},
+    detail: `taskId=${taskId} status=${res?.statusCode} code=${code} info=${body.info ?? '-'}`,
+  }
+}
+
 // ───────────────────────── 一轮编排 ─────────────────────────
 
 /** 某触发点该做哪些 kind：幂等闸过滤当日已成功的 */
 function pendingKinds(trigger: 'noon' | 'night', itemId: string): DailyTaskKind[] {
-  const done = doneKindsToday(itemId)
-  if (trigger === 'noon') return (['qsq', 'comment', 'noon-check'] as DailyTaskKind[]).filter(k => !done.has(k))
-  // night 轮：晚安打卡 + 白天没做成的 qsq/评论补跑
-  return (['night-check', 'qsq', 'comment'] as DailyTaskKind[]).filter(k => !done.has(k))
+  return pendingKindsFor(trigger, itemId)
 }
 
 export async function runDailyTaskRound(opts: {
   source: 'schedule' | 'manual'
-  trigger: 'noon' | 'night'
+  trigger: DailyTrigger
   itemId?: string
 }): Promise<Array<{ itemId: string; results: Array<{ kind: DailyTaskKind; ok: boolean; detail?: string; skipped?: string }> }>> {
   const items = store.getCookies('mg').filter(i => !opts.itemId || i.id === opts.itemId)
@@ -284,70 +346,164 @@ export async function runDailyTaskRound(opts: {
   for (const item of items) {
     const cookie = store.getCookieOf('mg', item.id)
     const results: Array<{ kind: DailyTaskKind; ok: boolean; detail?: string; skipped?: string }> = []
-    const kinds = pendingKinds(opts.trigger, item.id)
+    const kinds = pendingKindsFor(opts.trigger, item.id)
     if (!kinds.length) {
-      results.push({ kind: opts.trigger === 'noon' ? 'noon-check' : 'night-check', ok: true, skipped: 'already_done' })
+      results.push({ kind: opts.trigger === 'noon' ? 'noon-check' : opts.trigger === 'night' ? 'night-check' : 'qsq', ok: true, skipped: 'already_done' })
+      taskLog(opts.trigger, 'account_summary', { itemId: item.id, skipped: 'already_done', done: 0, failed: 0 })
       out.push({ itemId: item.id, results })
       continue
     }
     if (!cookie) {
       for (const k of kinds) results.push({ kind: k, ok: false, skipped: 'no_account' })
+      taskLog(opts.trigger, 'account_summary', { itemId: item.id, skipped: 'no_account', done: 0, failed: kinds.length })
       out.push({ itemId: item.id, results })
       continue
     }
     const uid = await resolveMiguReportUid(cookie, String((item as any).uid || ''))
+    const t0 = Date.now()
     for (const kind of kinds) {
       try {
         let r: TaskResult
         if (kind === 'comment') r = await postComment(item.id, cookie, uid)
+        else if (kind === 'gfdd-song' || kind === 'gfdd-video') r = await gfClaim(cookie, kind)
         else r = await reportTask(cookie, kind)
         renewCookie(item.id, cookie, r.respHeaders || {})
+        // 幂等记账：not_full 不算完成（后续轮重试，刷满后能接住）；already 才算当日已办
+        const ledgerOk = r.ok && r.code !== 'not_full'
         appendEntry({
-          at: Date.now(), source: opts.source, ok: r.ok, kind,
+          at: Date.now(), source: opts.source, ok: ledgerOk, kind,
           itemId: item.id, code: r.code, reason: r.detail, commentId: r.commentId,
         })
-        console.log(`[平台账号][咪咕][日常] ${item.label || item.id} ${kind} ok=${r.ok} code=${r.code ?? '-'} ${r.detail || ''}`)
-        results.push({ kind, ok: r.ok, detail: r.detail })
+        taskLog(opts.trigger, 'task_result', {
+          itemId: item.id, kind, ok: ledgerOk, code: r.code ?? '-', skipped: r.ok && !ledgerOk ? 'not_full' : '-',
+          detail: r.detail || '-', elapsedMs: Date.now() - t0,
+        })
+        results.push({ kind, ok: ledgerOk, detail: r.detail })
       } catch (e: any) {
         const msg = e?.message || String(e)
         appendEntry({ at: Date.now(), source: opts.source, ok: false, kind, itemId: item.id, reason: msg })
-        console.log(`[平台账号][咪咕][日常] ${item.label || item.id} ${kind} 异常：${msg}`)
+        taskLog(opts.trigger, 'task_error', { itemId: item.id, kind, error: msg, elapsedMs: Date.now() - t0 })
         results.push({ kind, ok: false, detail: msg })
       }
-      // 账号间/任务间小错峰，降低同出口连坐风险
-      await new Promise(rr => setTimeout(rr, 2000 + Math.floor(Math.random() * 5000)))
+      // 账号间/任务间随机错峰（30~180s）：任务间无硬约束，纯破指纹；打卡窗口余量大
+      await new Promise(rr => setTimeout(rr, 30_000 + Math.floor(Math.random() * 150_000)))
     }
+    taskLog(opts.trigger, 'account_summary', {
+      itemId: item.id, done: results.filter(x => x.ok && !x.skipped).length,
+      failed: results.filter(x => !x.ok).length, elapsedMs: Date.now() - t0,
+    })
     out.push({ itemId: item.id, results })
   }
   return out
 }
 
-// ───────────────────────── 调度（北京时间 12:05 / 22:05） ─────────────────────────
+// ───────────────────────── 调度（用户可配随机窗口 + 不跨天保险丝） ─────────────────────────
 
-const NOON = { h: 12, m: 5 }
-const NIGHT = { h: 22, m: 5 }
-let noonTimer: ReturnType<typeof setTimeout> | null = null
-let nightTimer: ReturnType<typeof setTimeout> | null = null
+/** 窗口类（打卡）：平台硬窗 12:00-13:00 / 22:00-23:00 内的随机单点 */
+const CHECKIN_WINDOWS = {
+  noon: { start: '12:00', end: '13:00', defaultStart: '12:10', defaultEnd: '12:50', kind: 'noon-check' as DailyTaskKind },
+  night: { start: '22:00', end: '23:00', defaultStart: '22:10', defaultEnd: '22:50', kind: 'night-check' as DailyTaskKind },
+}
+type DailyTrigger = 'noon' | 'night' | 'free' | 'catchup'
+const FREE_KINDS: DailyTaskKind[] = ['qsq', 'comment', 'gfdd-song', 'gfdd-video']
+const SAFE_LATEST_HHMM = '23:30' // 任何补试/兜底绝不越过此时刻，避免跨天作废
 
-function fire(trigger: 'noon' | 'night'): void {
+let dailyTimers: Partial<Record<DailyTrigger, ReturnType<typeof setTimeout>>> = {}
+let retryTimers: ReturnType<typeof setTimeout>[] = []
+
+function cfgStr(key: string, def: string): string {
+  const v = config()[key]
+  return typeof v === 'string' && /^\d{1,2}:\d{2}$/.test(v.trim()) ? v.trim() : def
+}
+
+/** "HH:MM" → 北京时间当日毫秒偏移 */
+function hhmmMin(s: string): number {
+  const [h, m] = s.split(':').map(Number)
+  return (h * 60 + m) * 60_000
+}
+
+/** 北京时间当天 00:00 的绝对毫秒 */
+function bjMidnight(now: number = Date.now()): number {
+  return Math.floor((now + 8 * 3600_000) / 86400_000) * 86400_000 - 8 * 3600_000
+}
+
+/** 在 [start,end] 北京时间窗口内随机取一个时刻（已过则排次日同一窗口），并输出窗口日志 */
+function nextWindowAt(start: string, end: string, tag: string, now: number = Date.now()): { at: number; chosen: string; clamped: boolean } {
+  let a = hhmmMin(start), b = hhmmMin(end)
+  let clamped = false
+  if (b < a) { b = a; clamped = true }
+  const mid = bjMidnight(now)
+  const at = mid + a + Math.floor(Math.random() * (b - a + 1))
+  const fmt = (t: number) => {
+    const d = new Date(t + 8 * 3600_000)
+    return `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}:${String(d.getUTCSeconds()).padStart(2, '0')}`
+  }
+  if (clamped) console.warn(`[任务][咪咕][日常][${tag}] 窗口结束早于开始，已钳制为单点 ${start}`)
+  return { at, chosen: fmt(at), clamped }
+}
+
+/** 窗口钳制：打卡配置必须落在平台硬窗内，越界钳制并告警 */
+function clampCheckinWindow(trigger: 'noon' | 'night'): { start: string; end: string } {
+  const w = CHECKIN_WINDOWS[trigger]
+  const keyS = trigger === 'noon' ? 'musicAccount.mg.dailyTask.noonWindowStart' : 'musicAccount.mg.dailyTask.nightWindowStart'
+  const keyE = trigger === 'noon' ? 'musicAccount.mg.dailyTask.noonWindowEnd' : 'musicAccount.mg.dailyTask.nightWindowEnd'
+  let s = cfgStr(keyS, w.defaultStart)
+  let e = cfgStr(keyE, w.defaultEnd)
+  const sMin = hhmmMin(s), eMin = hhmmMin(e)
+  const lo = hhmmMin(w.start), hi = hhmmMin(w.end)
+  if (sMin < lo || sMin > hi) { s = w.defaultStart; console.warn(`[任务][咪咕][日常][${trigger}] 窗口起点越出平台硬窗 ${w.start}-${w.end}，已钳制为 ${s}`) }
+  if (eMin < lo || eMin > hi || eMin < hhmmMin(s)) { e = w.defaultEnd; console.warn(`[任务][咪咕][日常][${trigger}] 窗口终点越出平台硬窗 ${w.start}-${w.end}，已钳制为 ${e}`) }
+  return { start: s, end: e }
+}
+
+/** 结构化任务日志（单行 JSON，敏感信息不落盘） */
+function taskLog(trigger: DailyTrigger, event: string, fields: Record<string, unknown> = {}): void {
+  console.log(`[任务][咪咕][daily/${trigger}] ${JSON.stringify({ event, at: new Date().toISOString(), ...fields })}`)
+}
+
+function pendingKindsFor(trigger: DailyTrigger, itemId: string): DailyTaskKind[] {
+  const done = doneKindsToday(itemId)
+  if (trigger === 'noon') return (['noon-check'] as DailyTaskKind[]).filter(k => !done.has(k))
+  if (trigger === 'night') return (['night-check'] as DailyTaskKind[]).filter(k => !done.has(k))
+  if (trigger === 'catchup') return FREE_KINDS.filter(k => !done.has(k))
+  return FREE_KINDS.filter(k => !done.has(k))
+}
+
+function fire(trigger: DailyTrigger, windowInfo?: { start: string; end: string; chosen: string }): void {
+  const t0 = Date.now()
+  taskLog(trigger, 'start', { window: windowInfo, bjDay: bjDayKey(t0) })
   void runDailyTaskRound({ source: 'schedule', trigger })
     .then(r => {
-      const okCnt = r.flatMap(a => a.results).filter(x => x.ok && !x.skipped).length
-      if (okCnt) console.log(`[平台账号][咪咕][日常] ${trigger} 轮完成 成功 ${okCnt} 项`)
-      // 打卡报 200013（不在时间范围，理论不该发生但防时钟漂移）：+35 分钟仍在 1 小时窗口内补试
+      const all = r.flatMap(a => a.results)
+      const okCnt = all.filter(x => x.ok && !x.skipped).length
+      const failCnt = all.filter(x => !x.ok).length
+      taskLog(trigger, 'summary', {
+        done: okCnt, failed: failCnt, elapsedMs: Date.now() - t0,
+        results: all.map(x => ({ kind: x.kind, ok: x.ok, skipped: x.skipped || '-', detail: x.detail || '-' })),
+      })
+      // 打卡报 200013（不在时间范围）：+30~45 分钟补一次，但硬钳到当日 23:30 前，绝不跨天
       const retry = r.filter(a => a.results.some(x => !x.ok && x.detail?.includes('200013')))
-      for (const a of retry) scheduleCheckInRetry(trigger, a.itemId)
+      for (const a of retry) scheduleCheckInRetry(trigger === 'free' || trigger === 'catchup' ? 'night' : trigger, a.itemId)
     })
-    .catch(e => console.log(`[平台账号][咪咕][日常] ${trigger} 轮出错（忽略）：${e?.message || e}`))
+    .catch(e => taskLog(trigger, 'error', { error: e?.message || String(e) }))
     .finally(() => scheduleNextDailyTask())
 }
 
-/** 打卡时段外（200013）时 +35 分钟单补一次（仍在 1 小时窗口内） */
+/** 打卡时段外（200013）时 +30~45 分钟单补一次，最晚不越当日 23:30 */
 function scheduleCheckInRetry(trigger: 'noon' | 'night', itemId?: string): void {
+  const now = Date.now()
+  const delay = (30 + Math.floor(Math.random() * 16)) * 60_000
+  const cap = bjMidnight(now) + hhmmMin(SAFE_LATEST_HHMM)
+  if (now + delay > cap) {
+    console.warn(`[任务][咪咕][daily/${trigger}] 打卡补试将越过 ${SAFE_LATEST_HHMM}，放弃补试防跨天`)
+    return
+  }
   const t = setTimeout(() => {
+    taskLog(trigger, 'retry_start', { itemId: itemId || 'all', delayMin: Math.round(delay / 60000) })
     void runDailyTaskRound({ source: 'schedule', trigger, itemId })
       .catch(e => console.log(`[平台账号][咪咕][日常] 打卡补试出错（忽略）：${e?.message || e}`))
-  }, 35 * 60_000)
+  }, delay)
+  retryTimers.push(t)
   if (typeof t.unref === 'function') t.unref()
 }
 
@@ -356,20 +512,34 @@ export function scheduleNextDailyTask(): void {
     console.log('[平台账号][咪咕][日常] 自动任务已关闭')
     return
   }
-  if (noonTimer) { clearTimeout(noonTimer); noonTimer = null }
-  if (nightTimer) { clearTimeout(nightTimer); nightTimer = null }
-  const now = Date.now()
-  const noonAt = nextBjOccur(NOON.h, NOON.m, now)
-  const nightAt = nextBjOccur(NIGHT.h, NIGHT.m, now)
-  noonTimer = setTimeout(() => { noonTimer = null; fire('noon') }, noonAt - now)
-  nightTimer = setTimeout(() => { nightTimer = null; fire('night') }, nightAt - now)
-  if (typeof noonTimer.unref === 'function') noonTimer.unref()
-  if (typeof nightTimer.unref === 'function') nightTimer.unref()
-  const fmt = (t: number) => {
-    const d = new Date(t + 8 * 3600_000)
-    return `${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')} ${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`
+  for (const k of Object.keys(dailyTimers)) {
+    const t = dailyTimers[k as DailyTrigger]
+    if (t) { clearTimeout(t); delete dailyTimers[k as DailyTrigger] }
   }
-  console.log(`[平台账号][咪咕][日常] 已排程：noon=${fmt(noonAt)} night=${fmt(nightAt)}（北京时间，账号 ${store.getCookies('mg').length} 个）`)
+  for (const t of retryTimers) clearTimeout(t)
+  retryTimers = []
+  const now = Date.now()
+  const noonW = clampCheckinWindow('noon')
+  const nightW = clampCheckinWindow('night')
+  const freeW = { start: cfgStr('musicAccount.mg.dailyTask.freeWindowStart', '09:00'), end: cfgStr('musicAccount.mg.dailyTask.freeWindowEnd', '20:00') }
+  const catchupW = { start: cfgStr('musicAccount.mg.dailyTask.catchupWindowStart', '21:00'), end: cfgStr('musicAccount.mg.dailyTask.catchupWindowEnd', '21:30') }
+  const plans: Array<{ trigger: DailyTrigger; start: string; end: string }> = [
+    { trigger: 'noon', ...noonW },
+    { trigger: 'night', ...nightW },
+    { trigger: 'free', ...freeW },
+    { trigger: 'catchup', ...catchupW },
+  ]
+  for (const p of plans) {
+    const w = nextWindowAt(p.start, p.end, p.trigger, now)
+    const delay = Math.max(1000, w.at - now)
+    dailyTimers[p.trigger] = setTimeout(() => {
+      delete dailyTimers[p.trigger]
+      fire(p.trigger, { start: p.start, end: p.end, chosen: w.chosen })
+    }, delay)
+    if (typeof dailyTimers[p.trigger]?.unref === 'function') dailyTimers[p.trigger]!.unref()
+    taskLog(p.trigger, 'scheduled', { window: `${p.start}~${p.end}`, chosen: w.chosen, delayMin: Math.round(delay / 60000), clamped: w.clamped })
+  }
+  console.log(`[平台账号][咪咕][日常] 已排程（北京时间随机窗口，绝不跨天）：noon=${noonW.start}~${noonW.end} night=${nightW.start}~${nightW.end} free=${freeW.start}~${freeW.end} catchup=${catchupW.start}~${catchupW.end}（账号 ${store.getCookies('mg').length} 个）`)
 }
 
 export function rescheduleDailyTask(): void { scheduleNextDailyTask() }
