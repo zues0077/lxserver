@@ -28,6 +28,7 @@ import { mgSignV005 } from './miguSignV005'
 import { resolveMiguReportUid } from './miguListenFreelyReport'
 import { buildMiguAiBeanCe } from './miguAiBean'
 import { pickPacmTokenFromHeaders, mergePacmToken } from './resolvers/migu'
+import { riskAccountGate, riskLineGate, riskObserve, riskRunProbe, extractRiskCode } from './riskGuard'
 
 const TASK_REPORT_URL = 'https://app.c.nf.migu.cn/act-task/task-report'
 const COMMENT_BASE = 'https://app.u.nf.migu.cn'
@@ -266,7 +267,7 @@ async function postComment(itemId: string, cookie: string, uid: string): Promise
 
 // ───────────────────────── 国风任务（gfdd-song/gfdd-video 领奖） ─────────────────────────
 
-interface GfTaskState { time: number; completeTime: number; rceiveTime: number; numTaskId?: string }
+interface GfTaskState { time: number; completeTime: number; rceiveTime: number; claimId?: string }
 
 /** 读国风两任务进度（query-tasks 返回 data 数组） */
 async function gfQuery(cookie: string): Promise<Record<string, GfTaskState>> {
@@ -287,10 +288,11 @@ async function gfQuery(cookie: string): Promise<Record<string, GfTaskState>> {
     const completeTime = Number(t?.completeTime || 0)
     const rceiveTime = Number(t?.rceiveTime || 0)
     if (id in GF_TASK_NUM) {
-      out[id] = { time, completeTime, rceiveTime }
+      // 平台直接返回字符串 id（2026-01-02 实测；此前一段时间返回过数字档位）
+      out[id] = { time, completeTime, rceiveTime, claimId: id }
     } else if (Object.values(GF_TASK_NUM).includes(id)) {
       const name = Object.keys(GF_TASK_NUM).find(k => GF_TASK_NUM[k] === id) as string
-      out[name] = { time, completeTime, rceiveTime, numTaskId: id }
+      out[name] = { time, completeTime, rceiveTime, claimId: id }
     } else if (id) {
       discovered.push(`taskId=${id} name=${String(t?.name || t?.taskName || '-')} time=${time}/${Number(t?.needTime || 0)} rceiveTime=${rceiveTime}`)
     }
@@ -303,12 +305,19 @@ async function gfQuery(cookie: string): Promise<Record<string, GfTaskState>> {
 }
 
 /** 领国风奖励：time 满额（1200000）且 rceiveTime=0 才打 inner-task-report（fkToken 固定 draw 键，实测不校验真伪） */
-async function gfClaim(cookie: string, kind: 'gfdd-song' | 'gfdd-video'): Promise<TaskResult> {
+async function gfClaim(cookie: string, kind: 'gfdd-song' | 'gfdd-video', itemId?: string): Promise<TaskResult> {
+  const endpoint = 'inner-task-report'
+  const who = itemId || cookie.slice(-24)
+  // 风控线级闸：当日该号领奖端点已被 200011 标记（或账号已熔断）——直接跳过，不再触碰
+  const gate = riskLineGate('mg', who, endpoint)
+  if (gate.blocked) return { ok: false, code: '200011', detail: gate.reason || '领奖通道当日已被风控标记，跳过' }
   const st = (await gfQuery(cookie))[kind]
   if (!st) return { ok: false, code: 'not_found', detail: 'query-tasks 未返回该任务' }
   if (st.time < 1200000) return { ok: true, code: 'not_full', detail: `time=${st.time}/1200000 未满额，跳过领取` }
   if (st.rceiveTime > 0) return { ok: true, code: 'already', detail: `rceiveTime=${st.rceiveTime} 今日已领` }
-  const taskId = st.numTaskId || GF_TASK_NUM[kind]
+  // 领奖 taskId 以 query-tasks 返回的原样 id 为准（2026-01-02 平台已换回字符串 id，
+  // 仍按旧映射打数字 94298207 会报 299999「任务id不存在」——任务未下架，是 id 轮换）
+  const taskId = st.claimId || GF_TASK_NUM[kind]
   const res = await withTimeout(request('https://app.c.nf.migu.cn' + GF_CLAIM_PATH, {
     method: 'post',
     timeout: TIMEOUT,
@@ -317,6 +326,15 @@ async function gfClaim(cookie: string, kind: 'gfdd-song' | 'gfdd-video'): Promis
   }), TIMEOUT, `咪咕国风 ${kind} 领奖`)
   const body: any = res?.body || {}
   const code = String(body.code ?? '')
+  // 299999「任务id不存在」= 平台已下架该任务：当日记 already 档，不再每轮空打
+  if (code === '299999') {
+    return { ok: true, code: 'already', detail: `taskId=${taskId} 已下架（299999），当日跳过` }
+  }
+  // 200011「账户异常被封禁」= 领奖端点被风控（读态/签到正常，仅此端点拦截）：
+  // 返回码给轮级统一上报 riskGuard（记账 + 当日封线 + 账号熔断判定）
+  if (code === '200011') {
+    return { ok: false, code, detail: `taskId=${taskId} 领奖通道 200011 账户异常（读态正常，当日后续轮跳过）` }
+  }
   return {
     ok: res?.statusCode === 200 && code === '000000',
     code,
@@ -360,16 +378,52 @@ export async function runDailyTaskRound(opts: {
       continue
     }
     const uid = await resolveMiguReportUid(cookie, String((item as any).uid || ''))
+    // 账号级风控闸：熔断生效中 → 写操作全跳（只读类不受影响）
+    const acctGate = riskAccountGate('mg', item.id)
+    if (acctGate.blocked) {
+      console.log(`[平台账号][咪咕][日常] ${item.label || item.id} 跳过整轮：${acctGate.reason}`)
+      for (const k of kinds) results.push({ kind: k, ok: false, skipped: 'risk_blocked', detail: acctGate.reason })
+      out.push({ itemId: item.id, results })
+      continue
+    }
+    // 熔断到期未探测：本轮先只读探测，通过才继续写
+    if (acctGate.probePending) {
+      const probeOk = await riskRunProbe('mg', item.id, async () => {
+        try {
+          await gfQuery(cookie)
+          return { ok: true }
+        } catch (e: any) {
+          const c = extractRiskCode(e?.message)
+          return { ok: false, code: c }
+        }
+      })
+      if (!probeOk) {
+        for (const k of kinds) results.push({ kind: k, ok: false, skipped: 'risk_probe_failed', detail: '恢复探测未通过，本轮跳过写操作' })
+        out.push({ itemId: item.id, results })
+        continue
+      }
+    }
     const t0 = Date.now()
     for (const kind of kinds) {
       try {
+        // 线级风控闸：gfdd 两 kind 共享领奖端点，都查 inner-task-report 线
+        const ep = kind.startsWith('gfdd') ? 'inner-task-report' : kind
+        const gate = riskLineGate('mg', item.id, ep)
+        if (gate.blocked) {
+          results.push({ kind, ok: false, skipped: 'risk_blocked', detail: gate.reason })
+          continue
+        }
         let r: TaskResult
         if (kind === 'comment') r = await postComment(item.id, cookie, uid)
-        else if (kind === 'gfdd-song' || kind === 'gfdd-video') r = await gfClaim(cookie, kind)
+        else if (kind === 'gfdd-song' || kind === 'gfdd-video') r = await gfClaim(cookie, kind, item.id)
         else r = await reportTask(cookie, kind)
         renewCookie(item.id, cookie, r.respHeaders || {})
         // 幂等记账：not_full 不算完成（后续轮重试，刷满后能接住）；already 才算当日已办
         const ledgerOk = r.ok && r.code !== 'not_full'
+        // 风控观察：gfdd 线上报结果给 riskGuard（200011 实锤码会自动封线/升级熔断）
+        if (kind.startsWith('gfdd')) {
+          riskObserve('mg', item.id, kind, r.ok ? undefined : r.code, r.detail, 'inner-task-report')
+        }
         appendEntry({
           at: Date.now(), source: opts.source, ok: ledgerOk, kind,
           itemId: item.id, code: r.code, reason: r.detail, commentId: r.commentId,
@@ -433,7 +487,8 @@ function nextWindowAt(start: string, end: string, tag: string, now: number = Dat
   let clamped = false
   if (b < a) { b = a; clamped = true }
   const mid = bjMidnight(now)
-  const at = mid + a + Math.floor(Math.random() * (b - a + 1))
+  let at = mid + a + Math.floor(Math.random() * (b - a + 1))
+  if (at <= now + 60_000) at += 24 * 3600_000 // 过窗则排明天，防重排立即触发的死循环
   const fmt = (t: number) => {
     const d = new Date(t + 8 * 3600_000)
     return `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}:${String(d.getUTCSeconds()).padStart(2, '0')}`
@@ -543,3 +598,8 @@ export function scheduleNextDailyTask(): void {
 }
 
 export function rescheduleDailyTask(): void { scheduleNextDailyTask() }
+
+/** 供 miguAiBeanSchedule detail 读国风只读快照（query-tasks 本就只读） */
+export async function gfQueryForState(cookie: string): Promise<Record<string, GfTaskState>> {
+  return gfQuery(cookie)
+}

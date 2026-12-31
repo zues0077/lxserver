@@ -148,6 +148,8 @@ export interface KugouH5ActList {
   levelConfig?: Array<{ level: number; point: number }>
   commonBox?: KugouH5LevelBox[]
   adVipBox?: KugouH5LevelBox[]
+  /** battle_pass_task 明细（供执行器回读听歌计次；2026-12-31 补） */
+  tasks?: Array<{ taskType: number; points: number; totalCount: number; doneCount: number }>
   errorCode?: number
   message?: string
 }
@@ -172,6 +174,15 @@ export async function fetchKugouH5ActList(cookie: string): Promise<KugouH5ActLis
   const errcode = Number(res?.errcode ?? res?.error_code ?? 0)
   const d = res?.data || {}
   const bpl = d.battle_pass_level || {}
+  const bpt = d.battle_pass_task || {}
+  const tasks = Array.isArray(bpt.task_list)
+    ? bpt.task_list.map((x: any) => ({
+        taskType: Number(x.task_type) || 0,
+        points: Number(x.points) || 0,
+        totalCount: Number(x.total_count) || 0,
+        doneCount: Number(x.done_count) || 0,
+      }))
+    : undefined
   const mapBox = (arr: any[]): KugouH5LevelBox[] => (Array.isArray(arr) ? arr : []).map((x: any) => ({
     level: Number(x.level) || 0,
     rewardType: Number(x.reward_type) || 0,
@@ -188,6 +199,7 @@ export async function fetchKugouH5ActList(cookie: string): Promise<KugouH5ActLis
       : undefined,
     commonBox: mapBox(bpl.common_box),
     adVipBox: mapBox(bpl.ad_vip_box),
+    tasks,
     errorCode: errcode,
     message: String(res?.errmsg || ''),
   }

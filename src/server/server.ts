@@ -14000,6 +14000,8 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             'musicAccount.mg.aiBean.enabled': musicAccount.getMiguAiBeanConfig().enabled,
             'musicAccount.mg.aiBean.minBeans': musicAccount.getMiguAiBeanConfig().minBeans,
             'musicAccount.mg.aiBean.aheadHours': musicAccount.getMiguAiBeanConfig().aheadHours,
+            'musicAccount.kg.h5Claim.enabled': musicAccount.getKugouH5ClaimConfig().enabled,
+            'musicAccount.kw.freeMode.minRemainHours': musicAccount.getKuwoFreeModeConfig().minRemainHours,
             subsonicPortConflict: global.lx.subsonicPortConflict || null,
             localMusicIdentifyThreads: global.lx.config['localMusicIdentifyThreads'] ?? 2,
             'customSource.viaPreviewGuard': global.lx.config['customSource.viaPreviewGuard'] === true,
@@ -15065,6 +15067,20 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             // 酷狗标准版签到：配置 + 资格/账本（供账号悬停气泡）
             kgCheckIn: musicAccount.getKugouStdCheckInConfig(),
             kgCheckInState: await musicAccount.getKugouStdCheckInState(),
+            // 酷狗标准版积分档位领奖：配置（供面板设置区回填）
+            kgH5Claim: musicAccount.getKugouH5ClaimConfig(),
+            // 咪咕日常任务：配置 + 四组窗口（供面板设置区回填）
+            mgDailyTask: {
+              enabled: musicAccount.getDailyTaskConfig().enabled,
+              noonWindowStart: global.lx.config['musicAccount.mg.dailyTask.noonWindowStart'] ?? '12:10',
+              noonWindowEnd: global.lx.config['musicAccount.mg.dailyTask.noonWindowEnd'] ?? '12:50',
+              nightWindowStart: global.lx.config['musicAccount.mg.dailyTask.nightWindowStart'] ?? '22:10',
+              nightWindowEnd: global.lx.config['musicAccount.mg.dailyTask.nightWindowEnd'] ?? '22:50',
+              freeWindowStart: global.lx.config['musicAccount.mg.dailyTask.freeWindowStart'] ?? '09:00',
+              freeWindowEnd: global.lx.config['musicAccount.mg.dailyTask.freeWindowEnd'] ?? '20:00',
+              catchupWindowStart: global.lx.config['musicAccount.mg.dailyTask.catchupWindowStart'] ?? '21:00',
+              catchupWindowEnd: global.lx.config['musicAccount.mg.dailyTask.catchupWindowEnd'] ?? '21:30',
+            },
             // 咪咕 AI豆兑换：配置 + 攒豆/账本（供账号悬停气泡）
             mgAiBean: musicAccount.getMiguAiBeanConfig(),
             mgAiBeanState: await musicAccount.getMiguAiBeanState(),
@@ -15449,6 +15465,9 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             if (typeof patch.kwFreeModeTargetHours === 'number' && Number.isFinite(patch.kwFreeModeTargetHours)) {
               global.lx.config['musicAccount.kw.freeMode.targetHours'] = Math.min(720, Math.max(0, Math.floor(patch.kwFreeModeTargetHours)))
             }
+            if (typeof patch.kwFreeModeMinRemainHours === 'number' && Number.isFinite(patch.kwFreeModeMinRemainHours)) {
+              global.lx.config['musicAccount.kw.freeMode.minRemainHours'] = Math.min(720, Math.max(0, Math.floor(patch.kwFreeModeMinRemainHours)))
+            }
             if (typeof patch.kwFreeModeStartHour === 'number' && Number.isFinite(patch.kwFreeModeStartHour)) {
               global.lx.config['musicAccount.kw.freeMode.startHour'] = Math.min(23, Math.max(0, Math.floor(patch.kwFreeModeStartHour)))
               kwFreeDirty = true
@@ -15526,6 +15545,31 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               global.lx.config['musicAccount.kg.h5Claim.maxLevelsPerRun'] = Math.min(12, Math.max(1, Math.floor(patch.kgH5ClaimMaxLevelsPerRun)))
             }
             if (kgH5ClaimDirty) musicAccount.rescheduleKugouStdH5Claim()
+
+            // 咪咕日常任务（dailyTask）：开关 + 四组窗口（noon/night 打卡窗、free/catchup 补试窗），改完立即重排
+            let mgDailyTaskDirty = false
+            if (typeof patch.mgDailyTaskEnabled === 'boolean') {
+              global.lx.config['musicAccount.mg.dailyTask.enabled'] = patch.mgDailyTaskEnabled
+              mgDailyTaskDirty = true
+            }
+            const winPairs: Array<[keyof typeof patch, string]> = [
+              ['mgDailyTaskNoonWindowStart', 'musicAccount.mg.dailyTask.noonWindowStart'],
+              ['mgDailyTaskNoonWindowEnd', 'musicAccount.mg.dailyTask.noonWindowEnd'],
+              ['mgDailyTaskNightWindowStart', 'musicAccount.mg.dailyTask.nightWindowStart'],
+              ['mgDailyTaskNightWindowEnd', 'musicAccount.mg.dailyTask.nightWindowEnd'],
+              ['mgDailyTaskFreeWindowStart', 'musicAccount.mg.dailyTask.freeWindowStart'],
+              ['mgDailyTaskFreeWindowEnd', 'musicAccount.mg.dailyTask.freeWindowEnd'],
+              ['mgDailyTaskCatchupWindowStart', 'musicAccount.mg.dailyTask.catchupWindowStart'],
+              ['mgDailyTaskCatchupWindowEnd', 'musicAccount.mg.dailyTask.catchupWindowEnd'],
+            ]
+            for (const [pk, ck] of winPairs) {
+              const v = patch[pk]
+              if (typeof v === 'string' && /^\d{1,2}:\d{2}$/.test(v.trim())) {
+                ;(global.lx.config as any)[ck] = v.trim()
+                mgDailyTaskDirty = true
+              }
+            }
+            if (mgDailyTaskDirty) musicAccount.rescheduleDailyTask()
 
             // 播放层听歌时长上报（一期 wy）：总开关 + 阈值
             if (typeof patch.playbackReportEnabled === 'boolean') {
@@ -15694,6 +15738,18 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               kwFreeModeAccountGapMaxSeconds: musicAccount.getKuwoFreeModeConfig().accountGapMaxSeconds,
               kgCheckIn: musicAccount.getKugouStdCheckInConfig(),
               mgAiBean: musicAccount.getMiguAiBeanConfig(),
+              kgH5Claim: musicAccount.getKugouH5ClaimConfig(),
+              mgDailyTask: {
+                enabled: musicAccount.getDailyTaskConfig().enabled,
+                noonWindowStart: global.lx.config['musicAccount.mg.dailyTask.noonWindowStart'] ?? '12:10',
+                noonWindowEnd: global.lx.config['musicAccount.mg.dailyTask.noonWindowEnd'] ?? '12:50',
+                nightWindowStart: global.lx.config['musicAccount.mg.dailyTask.nightWindowStart'] ?? '22:10',
+                nightWindowEnd: global.lx.config['musicAccount.mg.dailyTask.nightWindowEnd'] ?? '22:50',
+                freeWindowStart: global.lx.config['musicAccount.mg.dailyTask.freeWindowStart'] ?? '09:00',
+                freeWindowEnd: global.lx.config['musicAccount.mg.dailyTask.freeWindowEnd'] ?? '20:00',
+                catchupWindowStart: global.lx.config['musicAccount.mg.dailyTask.catchupWindowStart'] ?? '21:00',
+                catchupWindowEnd: global.lx.config['musicAccount.mg.dailyTask.catchupWindowEnd'] ?? '21:30',
+              },
               neteaseBenefitsEnabled: neteaseBenefitsCfg.enabled,
               neteaseBenefitsStartHour: neteaseBenefitsCfg.startHour,
               neteaseBenefitsGapMin: neteaseBenefitsCfg.gapMinSeconds,

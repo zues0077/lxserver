@@ -5403,6 +5403,8 @@ class App {
             this._kgCheckIn = data.kgCheckIn || {};
             this._kgCheckInState = data.kgCheckInState || {};
             this._mgAiBeanState = data.mgAiBeanState || {};
+            this._mgDailyTask = data.mgDailyTask || {};
+            this._kgH5Claim = data.kgH5Claim || {};
             this.renderMusicAccounts(data.accounts || [], data.health || null);
             this.fillMusicAccountCheckSchedule(data.healthCheck || null);
             void this.renderMusicAccountPerms(data.allowedUsers || []);
@@ -6089,6 +6091,29 @@ class App {
                    </div>`
                 : '';
 
+            // 酷狗标准版积分档位领奖：开关 + 单轮档数（间隔固定内置）
+            const h5c = this._kgH5Claim || {};
+            const kgH5ClaimSection = isKg
+                ? `<div class="music-acc-section">
+                       <div class="music-acc-section-title"><span>积分档位领奖 · 酷狗标准版</span></div>
+                       <div class="music-acc-auto-grid">
+                           <label class="music-acc-auto-field music-acc-auto-field--switch"
+                               title="定时轮自动领取已达标且未领的积分档位。默认关；手动「立即领取」不受此开关限制">
+                               <input type="checkbox" id="kg-h5c-enabled" ${h5c.enabled === true ? 'checked' : ''}
+                                   onchange="app.saveKugouH5Claim()"> 启用积分档位自动领奖
+                           </label>
+                           <label class="music-acc-auto-field" title="定时轮单次最多领几个已达标档位（1~12）">单轮最多领（档）
+                               <input type="number" id="kg-h5c-max-levels" min="1" max="12" step="1" value="${typeof h5c.maxLevelsPerRun === 'number' ? h5c.maxLevelsPerRun : 6}"
+                                   onchange="app.saveKugouH5Claim()">
+                           </label>
+                       </div>
+                       <div class="music-acc-auto-actions">
+                           <button type="button" class="btn-primary" onclick="app.claimKugouH5ClaimNow(this)">立即领取一次</button>
+                       </div>
+                       <div class="music-acc-auto-tip">每日听歌达标后档位可领；领多少、间隔多少由内置策略控制。详细过程（档位/账本/响应）见服务器日志。</div>
+                   </div>`
+                : '';
+
             // 咪咕卡片内的 AI豆兑换设置区：攒够豆自动兑 1 天天籁体验会员
             const mgBean = this._mgAiBean || {};
             const mgBeanCfg = mgBean.config || {};
@@ -6131,6 +6156,44 @@ class App {
                        <div class="music-acc-auto-tip">不兑换也会每日读 song-task 攒豆；只到会员剩余 ≤「到期前兑换」阈值才用豆续 1 天。详细过程（任务档位/豆数/会员到期/闸门/签名/响应/账本）见服务器日志。</div>
                        <div class="music-acc-auto-tip" id="mg-bean-state">${mgBeanTask.ok ? `当前 ${mgBeanTask.aiBeanNum || 0} 豆 · ` : ''}今日兑换 ${mgBeanToday.okCount || 0} 次；手动兑换绕过总开关，但仍走余额闸门。</div>
                        <div class="music-acc-last-round" id="mg-bean-last-round" style="display:none;"></div>
+                   </div>`
+                : '';
+
+            // 咪咕日常任务（qsq/评论/打卡/国风）窗口设置：开关 + 四组时段，抖动/间隔不暴露
+            const mdt = this._mgDailyTask || {};
+            const timeInput = (id, val, title) => `<input type="time" id="${id}" value="${typeof val === 'string' && /^\d{1,2}:\d{2}$/.test(val) ? val : ''}"
+                                   onchange="app.saveMiguDailyTask()">`;
+            const mgDailyTaskSection = isMg
+                ? `<div class="music-acc-section">
+                       <div class="music-acc-section-title"><span>日常任务 · 咪咕</span></div>
+                       <div class="music-acc-auto-grid">
+                           <label class="music-acc-auto-field music-acc-auto-field--switch"
+                               title="每日 qsq/评论/打卡/国风领奖总开关。窗口内随机单点触发，打卡窗越界自动钳回平台硬窗">
+                               <input type="checkbox" id="mg-dt-enabled" ${mdt.enabled === true ? 'checked' : ''}
+                                   onchange="app.saveMiguDailyTask()"> 启用日常任务自动轮
+                           </label>
+                           <label class="music-acc-auto-field" title="平台硬窗 12:00-13:00，越界自动钳制">饭点打卡窗口
+                               ${timeInput('mg-dt-noon-s', mdt.noonWindowStart)}
+                               ~
+                               ${timeInput('mg-dt-noon-e', mdt.noonWindowEnd)}
+                           </label>
+                           <label class="music-acc-auto-field" title="平台硬窗 22:00-23:00，越界自动钳制">晚安打卡窗口
+                               ${timeInput('mg-dt-night-s', mdt.nightWindowStart)}
+                               ~
+                               ${timeInput('mg-dt-night-e', mdt.nightWindowEnd)}
+                           </label>
+                           <label class="music-acc-auto-field" title="qsq/评论/国风在此时段内随机触发">自由任务窗口
+                               ${timeInput('mg-dt-free-s', mdt.freeWindowStart)}
+                               ~
+                               ${timeInput('mg-dt-free-e', mdt.freeWindowEnd)}
+                           </label>
+                           <label class="music-acc-auto-field" title="漏做的任务在此窗口补试一次（不跨天）">补试窗口
+                               ${timeInput('mg-dt-catchup-s', mdt.catchupWindowStart)}
+                               ~
+                               ${timeInput('mg-dt-catchup-e', mdt.catchupWindowEnd)}
+                           </label>
+                       </div>
+                       <div class="music-acc-auto-tip">触发在窗口内随机取点（抖动固定内置，不暴露）；保存后立即按新窗口重排当日/次日计划。详细过程见服务器日志。</div>
                    </div>`
                 : '';
 
@@ -6263,6 +6326,11 @@ class App {
                                <input type="number" id="kw-free-target-hours" min="0" max="720" step="1" value="${typeof kwFree.targetHours === 'number' ? kwFree.targetHours : 0}"
                                    onchange="app.saveKuwoFreeMode()">
                            </label>
+                           <label class="music-acc-auto-field" title="剩余免费听时长 ≥ 这个小时数就不再自动领（0=不看剩余，每轮都补）">
+                               剩余 ≥N 小时不领（0=不看）
+                               <input type="number" id="kw-free-min-remain" min="0" max="720" step="1" value="${typeof kwFree.minRemainHours === 'number' ? kwFree.minRemainHours : 20}"
+                                   onchange="app.saveKuwoFreeMode()">
+                           </label>
                            <label class="music-acc-auto-field" title="定时路径多账号之间的随机错峰下限（秒），防同 IP 短时连打被风控">
                                账号错峰最短（秒）
                                <input type="number" id="kw-free-gap-min" min="5" max="3600" step="5" value="${typeof kwFree.accountGapMinSeconds === 'number' ? kwFree.accountGapMinSeconds : 60}"
@@ -6350,7 +6418,9 @@ class App {
                 kglitePlaybackSection,
                 miguPlaybackSection,
                 kgCheckInSection,
+                kgH5ClaimSection,
                 mgBeanSection,
+                mgDailyTaskSection,
                 txPlaybackSection,
                 kugouPlaybackSection,
                 kuwoPlaybackSection,
@@ -7412,6 +7482,7 @@ class App {
             kwFreeModeStartHour: numOf('kw-free-start-hour', 0),
             kwFreeModeStartJitterMaxSeconds: numOf('kw-free-start-jitter', 0),
             kwFreeModeTargetHours: numOf('kw-free-target-hours', 0),
+            kwFreeModeMinRemainHours: numOf('kw-free-min-remain', 20),
             kwFreeModeAccountGapMinSeconds: numOf('kw-free-gap-min', 60),
             kwFreeModeAccountGapMaxSeconds: numOf('kw-free-gap-max', 600),
         };
@@ -7482,28 +7553,88 @@ class App {
         });
     }
 
-    /** 咪咕账号行悬停气泡：AI豆攒豆/任务档位/兑换账本（对照网易云 data-wy-tip） */
+    /** 咪咕账号行悬停气泡（2026-01-02 分组重排）：按 App 同款分类——签到/听歌/日常/国风/兑换/风控。
+     *  多账号逐行取各号自己的状态（?itemId=），不再全平台共用一份文案。 */
     renderMgAccountTips() {
-        if (!this._mgAiBeanState) return;
-        const t = this._mgAiBeanState.task || {};
-        const today = this._mgAiBeanState.today || {};
-        const cfg = this._mgAiBeanState.config || {};
-        const entries = today.entries || [];
-        // status: 0=未完成，1=已完成待领，2=已领取；1 和 2 都算「今天这档做完了」
-        const done = (t.tasks || []).filter(x => x.status >= 1).map(x => `${x.name}(+${x.num}豆)`).join('、') || '无';
-        const lines = [
-            `AI豆 ${t.aiBeanNum ?? '-'} 豆 · 当前任务 ${t.currentTaskId || '-'} · 兑换阈值 ${cfg.minBeans ?? 5} 豆`,
-            `已完成听歌档位 ${done}`,
-            `兑换账本 今日${today.okCount || 0}次成功 / ${today.count || 0}条记录 · 自动${cfg.enabled === true ? '开' : '关'}`,
-        ];
-        if (entries.length) {
-            const e = entries[0];
-            lines.push(`最近一次 ${e.ok ? `兑换成功 ${e.prizeName || ''}` : '未兑换'} · ${e.reason || '-'}`);
-        }
-        document.querySelectorAll('.music-acc-item[data-platform="mg"] .music-acc-acct').forEach(row => {
+        const rows = document.querySelectorAll('.music-acc-item[data-platform="mg"] .music-acc-acct');
+        if (!rows.length) return;
+        rows.forEach(row => {
             if (!row.dataset) return;
-            row.dataset.mgTip = lines.join('\n');
+            const itemId = row.dataset.itemId || '';
+            void this._renderMgAccountTipForRow(row, itemId);
         });
+    }
+
+    async _renderMgAccountTipForRow(row, itemId) {
+        try {
+            const url = itemId
+                ? `/api/music/accounts/mg/ai-bean?itemId=${encodeURIComponent(itemId)}`
+                : '/api/music/accounts/mg/ai-bean';
+            const res = await this.request(url);
+            const st = (res && res.data) || {};
+            row.dataset.mgTip = this._buildMgTipLines(st).join('\n');
+        } catch (e) { /* 取数失败保留旧气泡，不弹错 */ }
+    }
+
+    /** 咪咕气泡分组文案（数据全部只读：任务表 + 各账本当日条目 + 国风 query-tasks 快照 + 风控状态） */
+    _buildMgTipLines(st) {
+        const t = st.task || {};
+        const today = st.today || {};
+        const cfg = st.config || {};
+        const detail = st.detail || {};
+        const entries = today.entries || [];
+        const lines = [];
+        const mark = (ok, skipped) => skipped === 'already_done' ? '✓(已做)' : (ok ? '✓' : '✗');
+        // 【签到】
+        const sign = detail.sign || [];
+        if (sign.length) {
+            const nameOf = k => k === 'sign-ninan' ? '呢喃日签' : k === 'sign-aibean' ? 'AI豆签到' : k;
+            lines.push(`【签到】` + sign.map(s => `${nameOf(s.kind)} ${mark(s.ok, s.skipped)}`).join(' · '));
+        }
+        // 【听歌】AI豆余额 + 已领档位 + 下一档
+        const tasks = t.tasks || [];
+        const claimedTiers = tasks.filter(x => x.status >= 1).map(x => `${x.name}(+${x.num}豆)`);
+        const nextTier = tasks.find(x => x.status === 0);
+        const listenParts = [];
+        if (t.ok) listenParts.push(`AI豆 ${t.aiBeanNum ?? '-'} 豆`);
+        if (claimedTiers.length) listenParts.push(`已领 ${claimedTiers.join('、')}`);
+        if (nextTier) listenParts.push(`下一档 ${nextTier.name}(+${nextTier.num}豆)`);
+        if (listenParts.length) lines.push(`【听歌】${listenParts.join(' · ')}`);
+        // 【日常】qsq/评论/打卡（国风不在日常组）
+        const dailyNames = { qsq: '浏览社区', comment: '评论歌曲', 'noon-check': '午间打卡', 'night-check': '晚安打卡' };
+        const daily = (detail.daily || []).filter(d => dailyNames[d.kind]);
+        if (daily.length) {
+            lines.push(`【日常】` + daily.map(d => `${dailyNames[d.kind]} ${mark(d.ok, d.skipped)}`).join(' · '));
+        }
+        // 【国风】活动视频 / 歌单听歌 进度与领取
+        const gfNames = { 'gfdd-song': '歌单听歌', 'gfdd-video': '活动视频' };
+        const gf = detail.gf || [];
+        if (gf.length) {
+            lines.push(`【国风】` + gf.map(g => {
+                if (g.claimed) return `${gfNames[g.taskId] || g.taskId} 已领`;
+                const pct = `${Math.round((g.time || 0) / 60000)}分/${Math.round((g.needTime || 1200000) / 60000)}分`;
+                return `${gfNames[g.taskId] || g.taskId} 进行中 ${pct}`;
+            }).join(' · '));
+        }
+        // 【兑换】账本（失败原因直出——平台 info 本就是人话，如「今天已签到」）
+        const redeemParts = [`今日${today.okCount || 0}次成功 / ${today.count || 0}条记录`, `自动${cfg.enabled === true ? '开' : '关'}`, `阈值${cfg.minBeans ?? 5}豆`];
+        const lastRedeem = entries.find(e => !e.kind || e.kind === 'redeem');
+        if (lastRedeem) {
+            redeemParts.push(`最近一次 ${lastRedeem.ok ? `兑换成功 ${lastRedeem.prizeName || ''}` : `未兑换：${lastRedeem.reason || '-'}`}`);
+        }
+        lines.push(`【兑换】` + redeemParts.join(' · '));
+        // 【风控】熔断/封线时显式说明，正常也标一行免得用户猜
+        const risk = detail.risk || {};
+        if (risk.supported) {
+            const pb = risk.platformBreaker;
+            const breaker = (risk.breakers || []).find(b => b.active || b.probePending);
+            const bannedLine = (risk.lines || []).find(l => l.active);
+            if (pb && pb.active) lines.push(`【风控】平台级熔断（${(pb.accounts || []).join(',')} 连坐），全平台写操作暂停至 ${pb.untilText}`);
+            else if (breaker) lines.push(`【风控】${breaker.active ? `已熔断至 ${breaker.untilText}` : '熔断到期待探测'}（${breaker.code}），写操作暂停`);
+            else if (bannedLine) lines.push(`【风控】任务线 ${bannedLine.endpoint} 当日封禁（${bannedLine.code}）`);
+            else lines.push('【风控】正常');
+        }
+        return lines;
     }
 
     /** 酷狗标准版签到：读资格 + 配置 + 今日账本 */
@@ -7550,6 +7681,59 @@ class App {
             await this.loadKugouStdCheckIn();
             showSuccess('已保存，酷狗标准版签到按新设置执行');
         } catch (e) { showError(`保存失败：${e.message}`); }
+    }
+
+    /** 咪咕日常任务：开关 + 四组窗口 */
+    async saveMiguDailyTask() {
+        const tv = id => {
+            const el = document.getElementById(id);
+            const v = el ? String(el.value).trim() : '';
+            return /^\d{1,2}:\d{2}$/.test(v) ? v : undefined;
+        };
+        const body = {
+            mgDailyTaskEnabled: !!(document.getElementById('mg-dt-enabled') || {}).checked,
+            mgDailyTaskNoonWindowStart: tv('mg-dt-noon-s'),
+            mgDailyTaskNoonWindowEnd: tv('mg-dt-noon-e'),
+            mgDailyTaskNightWindowStart: tv('mg-dt-night-s'),
+            mgDailyTaskNightWindowEnd: tv('mg-dt-night-e'),
+            mgDailyTaskFreeWindowStart: tv('mg-dt-free-s'),
+            mgDailyTaskFreeWindowEnd: tv('mg-dt-free-e'),
+            mgDailyTaskCatchupWindowStart: tv('mg-dt-catchup-s'),
+            mgDailyTaskCatchupWindowEnd: tv('mg-dt-catchup-e'),
+        };
+        try {
+            await this.request('/api/music/accounts/config', { method: 'POST', body: JSON.stringify(body) });
+            showSuccess('已保存，咪咕日常任务按新窗口重排');
+        } catch (e) { showError(`保存失败：${e.message}`); }
+    }
+
+    /** 酷狗标准版积分档位领奖：开关 + 单轮档数 */
+    async saveKugouH5Claim() {
+        const numOf = (id, def) => {
+            const el = document.getElementById(id);
+            if (!el || String(el.value).trim() === '') return def;
+            const n = Number(el.value);
+            return Number.isFinite(n) ? n : def;
+        };
+        const body = {
+            kgH5ClaimEnabled: !!(document.getElementById('kg-h5c-enabled') || {}).checked,
+            kgH5ClaimMaxLevelsPerRun: numOf('kg-h5c-max-levels', 6),
+        };
+        try {
+            await this.request('/api/music/accounts/config', { method: 'POST', body: JSON.stringify(body) });
+            showSuccess('已保存，酷狗标准版积分档位领奖按新设置执行');
+        } catch (e) { showError(`保存失败：${e.message}`); }
+    }
+
+    /** 酷狗标准版积分档位领奖：手动领一次 */
+    async claimKugouH5ClaimNow(btn) {
+        if (btn) btn.disabled = true;
+        try {
+            const res = await this.request('/api/music/accounts/kg/h5-claim/claim', { method: 'POST', body: '{}' });
+            const d = (res && res.data) || {};
+            showSuccess(d.message || `本轮领奖完成（领取 ${d.claimed ?? '-'} 档）`);
+        } catch (e) { showError(`领取失败：${e.message}`); }
+        finally { if (btn) btn.disabled = false; }
     }
 
     /** 手动签到一次 */

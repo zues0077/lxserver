@@ -156,6 +156,8 @@ export interface KugouH5ClaimState {
   config: KugouH5ClaimConfig
   list: KugouH5ActList | null
   pickable: number[]
+  /** battle_pass_task 明细透出（执行器回读听歌计次用） */
+  tasks?: Array<{ taskType: number; points: number; totalCount: number; doneCount: number }>
   today: { count: number; okCount: number; entries: KugouH5ClaimEntry[] }
 }
 
@@ -204,6 +206,7 @@ export async function getKugouH5ClaimState(): Promise<KugouH5ClaimState> {
     config: cfg,
     list,
     pickable: list ? pickClaimableLevels(list).slice(0, cfg.maxLevelsPerRun) : [],
+    tasks: list?.tasks,
     today: { count: entries.length, okCount: entries.filter(e => e.ok).length, entries: entries.slice(-20).reverse() },
   }
 }

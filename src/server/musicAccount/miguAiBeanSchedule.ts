@@ -13,6 +13,8 @@ import { getMusicAccountDataDir } from './store'
 import { request, withTimeout } from './http'
 import { fetchMiguAiBeanTasks, redeemMiguAiBean, claimMiguTierRewards, type MiguAiBeanRedeemResult, type MiguAiBeanState as MiguTaskState, phoneFromLabel } from './miguAiBean'
 import { mergePacmToken, pickPacmTokenFromHeaders } from './resolvers/migu'
+import { riskAccountGate, riskLineGate, riskObserve, extractRiskCode, getRiskState } from './riskGuard'
+import { gfQueryForState } from './dailyTask'
 
 export interface MiguAiBeanConfig {
   enabled: boolean
@@ -120,6 +122,39 @@ export interface MiguAiBeanState {
   task: MiguTaskState | null
   today: { count: number; okCount: number; entries: MiguAiBeanLedgerEntry[] }
   nextRunAt: number | null
+  /** 该账号分组明细（2026-01-02 起）：签到/日常/国风只读快照 + 风控状态 */
+  detail?: MgDetailState
+}
+
+export interface MgDetailState {
+  sign: Array<{ kind: string; ok: boolean; skipped?: string; reason?: string; at?: number }>
+  daily: Array<{ kind: string; ok: boolean; code?: string; reason?: string; at?: number }>
+  gf: Array<{ taskId: string; time: number; needTime: number; rceiveTime: number; claimed: boolean }>
+  risk: ReturnType<typeof getRiskState>
+}
+
+/** 日常任务账本读取（detail 用；dailyTask 的账本文件结构：days: Record<day, entry[]>） */
+function readDailyTaskLedgerToday(): Array<any> {
+  try {
+    const file = path.join(getMusicAccountDataDir(), 'migu-dailytask-ledger.json')
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8'))
+    const d = new Date(Date.now() + 8 * 3600_000)
+    const day = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`
+    return Array.isArray(raw?.days?.[day]) ? raw.days[day] : []
+  } catch { return [] }
+}
+
+/** 国风两任务只读快照（query-tasks 本就只读；失败静默返回空数组，不影响整体） */
+async function readGfSnapshot(cookie: string): Promise<MgDetailState['gf']> {
+  try {
+    const st = await gfQueryForState(cookie)
+    return ['gfdd-song', 'gfdd-video'].map(k => {
+      const s = st[k]
+      return s
+        ? { taskId: k, time: s.time, needTime: 1200000, rceiveTime: s.rceiveTime, claimed: s.rceiveTime > 0 }
+        : { taskId: k, time: 0, needTime: 1200000, rceiveTime: 0, claimed: false }
+    })
+  } catch { return [] }
 }
 
 let nextTimer: ReturnType<typeof setTimeout> | null = null
@@ -128,11 +163,34 @@ let nextTimer: ReturnType<typeof setTimeout> | null = null
 export async function getMiguAiBeanState(itemId?: string): Promise<MiguAiBeanState> {
   const cfg = getMiguAiBeanConfig()
   let task: MiguTaskState | null = null
+  let detail: MgDetailState | undefined
   console.log(`[平台账号][咪咕][AI豆] 读状态入口 enabled=${cfg.enabled} minBeans=${cfg.minBeans} hasAccount=${store.hasAccount('mg')} itemId=${itemId || '主账号'}`)
   if (store.hasAccount('mg')) {
     const items = store.getCookies('mg')
     const prim = itemId ? items.find(i => i.id === itemId) : (items.find(i => i.primary) || items[0])
     const primaryCookie = prim ? store.getCookieOf('mg', prim.id) : store.getCookie('mg')
+    const detailItemId = prim?.id || itemId || 'primary'
+    // 只读明细并行取：国风快照（H5 query-tasks）+ 日常/签到账本
+    const [gfSnap] = await Promise.all([
+      primaryCookie ? readGfSnapshot(primaryCookie) : Promise.resolve([]),
+    ])
+    const signLedger = todayEntries().filter(e => e.kind === 'sign-ninan' || e.kind === 'sign-aibean')
+    const dailyLedger = readDailyTaskLedgerToday().filter(e => !e.itemId || e.itemId === detailItemId)
+    const risk = getRiskState('mg', detailItemId)
+    const latestByKind = (list: Array<any>) => {
+      const m = new Map<string, any>()
+      for (const e of list) { if (!e.kind) continue; if (!m.has(e.kind) || (e.at || 0) > (m.get(e.kind).at || 0)) m.set(e.kind, e) }
+      return [...m.values()]
+    }
+    detail = {
+      sign: latestByKind(signLedger).map(e => ({ kind: e.kind, ok: !!e.ok, skipped: e.skipped, reason: e.reason, at: e.at })),
+      daily: latestByKind(dailyLedger.filter(e => !String(e.kind || '').startsWith('sign'))).map(e => ({
+        kind: e.kind, ok: e.kind === 'gfdd-song' || e.kind === 'gfdd-video' ? e.ok && e.code !== 'not_full' : !!e.ok,
+        code: e.code, reason: e.reason, at: e.at,
+      })),
+      gf: gfSnap,
+      risk,
+    }
     task = await fetchMiguAiBeanTasks(primaryCookie, undefined, phoneFromLabel(prim?.label))
     console.log(
       `[平台账号][咪咕][AI豆] 任务表 ok=${task.ok} aiBeanNum=${task.aiBeanNum} songTime=${task.songTime} `
@@ -155,6 +213,7 @@ export async function getMiguAiBeanState(itemId?: string): Promise<MiguAiBeanSta
     task,
     today: { count: entries.length, okCount, entries: entries.slice(-20).reverse() },
     nextRunAt: nextTimer ? (nextTimer as any)._miguAiBeanAt || null : null,
+    detail,
   }
 }
 
@@ -191,6 +250,18 @@ export async function claimMiguAiBean(opts: {
       return { ok: false, skipped: 'busy', error: `距上次按需兑换不足 ${cfg.minGapSeconds} 秒` }
     }
   }
+  // 账号级风控闸：熔断生效中 → 写操作全跳
+  const acctGate = riskAccountGate('mg', opts.itemId || 'primary')
+  if (acctGate.blocked) {
+    console.log(`[平台账号] 咪咕 AI豆｜跳过：${acctGate.reason}`)
+    return { ok: false, skipped: 'busy', error: acctGate.reason }
+  }
+  // 兑换端点线级闸：该号当日已被风控标记则不再触碰
+  const lineGate = riskLineGate('mg', opts.itemId || 'primary', 'ai-bean-redeem')
+  if (lineGate.blocked) {
+    console.log(`[平台账号] 咪咕 AI豆｜跳过：${lineGate.reason}`)
+    return { ok: false, skipped: 'busy', error: lineGate.reason }
+  }
   try {
     const aheadHours = cfg.forceRedeemDaily ? 0 : cfg.aheadHours
     console.log(`[任务][咪咕][ai_bean] ${JSON.stringify({ event: 'redeem_request', source: opts.source, itemId: opts.itemId || 'primary', minBeans: cfg.minBeans, aheadHours, forceRedeemDaily: cfg.forceRedeemDaily })}`)
@@ -204,6 +275,8 @@ export async function claimMiguAiBean(opts: {
       uid: result.uid, itemId: opts.itemId,
       skipped: result.skipped, reason: result.error, channel: result.channel,
     })
+    // 风控观察：兑换响应带风控码时自动封线/升级熔断
+    riskObserve('mg', opts.itemId || 'primary', 'redeem', extractRiskCode(result.error), result.error, 'ai-bean-redeem')
     console.log(
       `[平台账号] 咪咕 AI豆｜${result.ok ? '兑换成功' : '未兑换'} `
       + `source=${opts.source} prize=${result.prizeName || '-'} beans=${result.aiBeanNum ?? '-'} `
@@ -266,8 +339,23 @@ export async function runMiguTierClaimRound(opts: { source?: 'schedule' | 'manua
       out.push({ itemId: item.id, label: item.label, claimed: 0, ok: false, skipped: 'no_account' })
       continue
     }
+    // 账号级风控闸 + 档位领取端点线级闸
+    const acctGate = riskAccountGate('mg', item.id)
+    if (acctGate.blocked) {
+      console.log(`[平台账号][咪咕][档位豆] ${item.label || item.id} 跳过：${acctGate.reason}`)
+      out.push({ itemId: item.id, label: item.label, claimed: 0, ok: false, skipped: 'risk_blocked', error: acctGate.reason })
+      continue
+    }
+    const lineGate = riskLineGate('mg', item.id, 'receive-task-rewards')
+    if (lineGate.blocked) {
+      out.push({ itemId: item.id, label: item.label, claimed: 0, ok: false, skipped: 'risk_blocked', error: lineGate.reason })
+      continue
+    }
     try {
       const r = await claimMiguTierRewards({ cookie, itemId: item.id, msisdnHint: phoneFromLabel(item.label) })
+      // 风控观察：领取结果里出现实锤码自动封线
+      const riskCode = (r.items || []).find(i => !i.ok && i.code && i.code !== '000000')
+      riskObserve('mg', item.id, 'tier-claim', riskCode && (riskCode as any).code, riskCode && (riskCode as any).detail, 'receive-task-rewards')
       // 响应续票写回
       if (r.newPacmtoken) {
         try {
@@ -439,9 +527,23 @@ export async function runMiguDailySigns(opts: {
         results.push({ ok: false, kind, skipped: 'no_account' })
         continue
       }
+      // 账号级风控闸 + 签到线级闸（skipped 用 busy 档承载风控原因，类型不变）
+      const acctGate = riskAccountGate('mg', item.id)
+      if (acctGate.blocked) {
+        console.log(`[平台账号] 咪咕每日签到｜${kind} 跳过：${acctGate.reason}`)
+        results.push({ ok: false, kind, skipped: 'busy', detail: acctGate.reason })
+        continue
+      }
+      const lineGate = riskLineGate('mg', item.id, 'migu-sign')
+      if (lineGate.blocked) {
+        results.push({ ok: false, kind, skipped: 'busy', detail: lineGate.reason })
+        continue
+      }
       try {
         const r = kind === 'sign-ninan' ? await signNinan(cookie) : await signAiBean(cookie)
         renewToken(item.id, cookie, r)
+        // 风控观察：签到响应带风控码时自动封线
+        riskObserve('mg', item.id, kind, extractRiskCode(r.detail || (r as any).info), r.detail, 'migu-sign')
         console.log(`[平台账号] 咪咕每日签到｜${kind === 'sign-ninan' ? '呢喃日签' : 'AI豆签到'} `
           + `ok=${r.ok} itemId=${item.id} label=${item.label} status=${r.status || '-'} ${r.detail || ''}`)
         appendEntry({
