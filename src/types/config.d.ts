@@ -384,6 +384,13 @@ declare namespace LX {
     'musicAccount.kg.checkIn.accountGapMinSeconds'?: number
     'musicAccount.kg.checkIn.accountGapMaxSeconds'?: number
 
+    /** 酷狗标准版免听积分档位领奖（h5_act_claim）：总开关（默认 false，与签到独立） */
+    'musicAccount.kg.h5Claim.enabled'?: boolean
+    /** 自动路径两次领奖最短间隔（秒） */
+    'musicAccount.kg.h5Claim.minGapSeconds'?: number
+    /** 单次调用最多连领几档 */
+    'musicAccount.kg.h5Claim.maxLevelsPerRun'?: number
+
     /** 咪咕 AI豆自动兑换 1 天天籁体验会员：总开关（默认 false） */
     'musicAccount.mg.aiBean.enabled'?: boolean
     /** 自动兑换阈值（豆数，默认 5） */

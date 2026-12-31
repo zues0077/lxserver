@@ -2388,6 +2388,14 @@ export { probeKugouStdFreeMode } from './resolvers/kugouStdFreeMode'
 export { claimKugouStdCheckInOnce, getKugouStdCheckInState, runKugouStdCheckInRound, scheduleNextKugouStdCheckIn, rescheduleKugouStdCheckIn, getKugouStdCheckInConfig } from './kugouStdFreeCheckIn'
 export type { KugouStdCheckInConfig, KugouStdCheckInState } from './kugouStdFreeCheckIn'
 
+// ---- 酷狗标准版免听积分档位领奖（h5_act_claim，默认关） ----
+export { claimKugouH5ActOnce, getKugouH5ClaimState, runKugouH5ClaimRound, scheduleNextKugouH5Claim, rescheduleKugouStdH5Claim, getKugouH5ClaimConfig } from './kugouStdH5Claim'
+export type { KugouH5ClaimConfig, KugouH5ClaimState } from './kugouStdH5Claim'
+export { pickClaimableLevels } from './kugouStdH5ActPick'
+export { fetchKugouH5ActList, claimKugouH5ActLevel, kgH5AuthSign, kgH5UrlSignature } from './resolvers/kugouStdH5Act'
+export type { KugouH5ActList, KugouH5ClaimResult } from './resolvers/kugouStdH5Act'
+
+
 // ---- 咪咕 AI豆兑换 1 天天籁体验会员 ----
 export { claimMiguAiBean, getMiguAiBeanState, runMiguAiBeanRound, scheduleNextMiguAiBean, rescheduleMiguAiBean, getMiguAiBeanConfig, maybeRedeemMiguAiBeanOnDemand, runMiguDailySigns } from './miguAiBeanSchedule'
 export type { MiguAiBeanConfig, MiguAiBeanState } from './miguAiBeanSchedule'

@@ -137,6 +137,13 @@ const config: LX.Config = {
   'musicAccount.kg.checkIn.accountGapMinSeconds': 60,
   'musicAccount.kg.checkIn.accountGapMaxSeconds': 600,
 
+  // 酷狗标准版免听积分档位领奖（h5_act_claim，2027-01-01 签名三件套 2/2 对拍 + 真账号重放）：
+  // auth_sign = md5(kugouid + req_id + "@Tp4eVroZBRU")；URL signature 走双盐
+  // md5(SALT + sorted(k=v) + body + SALT)。只领已达标且未领的档位，默认关。
+  'musicAccount.kg.h5Claim.enabled': false,
+  'musicAccount.kg.h5Claim.minGapSeconds': 300,
+  'musicAccount.kg.h5Claim.maxLevelsPerRun': 6,
+
   // 咪咕 AI豆兑换 1 天天籁体验会员（2026-12-28 真机签名逐字节对拍）：
   // 先读 /act-jbzx/song-task/v2.0 攒豆数，够 minBeans 再查 prize-and-status，最后打 member/redeem。
   'musicAccount.mg.aiBean.enabled': false, // 自动兑换总开关（默认关，需手动打开）

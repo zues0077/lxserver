@@ -15513,6 +15513,20 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             }
             if (kgCheckInDirty) musicAccount.rescheduleKugouStdCheckIn()
 
+            // 酷狗标准版积分档位领奖（h5_act_claim）：enabled / minGapSeconds / maxLevelsPerRun，改完立即重排
+            let kgH5ClaimDirty = false
+            if (typeof patch.kgH5ClaimEnabled === 'boolean') {
+              global.lx.config['musicAccount.kg.h5Claim.enabled'] = patch.kgH5ClaimEnabled
+              kgH5ClaimDirty = true
+            }
+            if (typeof patch.kgH5ClaimMinGapSeconds === 'number' && Number.isFinite(patch.kgH5ClaimMinGapSeconds)) {
+              global.lx.config['musicAccount.kg.h5Claim.minGapSeconds'] = Math.min(3600, Math.max(30, Math.floor(patch.kgH5ClaimMinGapSeconds)))
+            }
+            if (typeof patch.kgH5ClaimMaxLevelsPerRun === 'number' && Number.isFinite(patch.kgH5ClaimMaxLevelsPerRun)) {
+              global.lx.config['musicAccount.kg.h5Claim.maxLevelsPerRun'] = Math.min(12, Math.max(1, Math.floor(patch.kgH5ClaimMaxLevelsPerRun)))
+            }
+            if (kgH5ClaimDirty) musicAccount.rescheduleKugouStdH5Claim()
+
             // 播放层听歌时长上报（一期 wy）：总开关 + 阈值
             if (typeof patch.playbackReportEnabled === 'boolean') {
               global.lx.config['musicAccount.playbackReport.enabled'] = patch.playbackReportEnabled
@@ -15966,6 +15980,34 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           return
         }
         void musicAccount.claimKugouStdCheckInOnce({ source: 'manual' })
+          .then(data => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ success: true, data })) })
+          .catch((e: any) => { res.writeHead(500, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ success: false, error: e?.message || String(e) })) })
+        return
+      }
+
+      // 酷狗标准版积分档位领奖（h5_act_claim）：读状态（GET 只读，不发领取请求）
+      if (pathname === '/api/music/accounts/kg/h5-claim' && req.method === 'GET') {
+        const auth = req.headers['x-frontend-auth']
+        if (auth !== global.lx.config['admin.password']) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        void musicAccount.getKugouH5ClaimState()
+          .then(data => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ success: true, data })) })
+          .catch((e: any) => { res.writeHead(500, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ success: false, error: e?.message || String(e) })) })
+        return
+      }
+
+      // 酷狗标准版积分档位领奖（h5_act_claim）：手动领一次（只领已达标且未领的档）
+      if (pathname === '/api/music/accounts/kg/h5-claim/claim' && req.method === 'POST') {
+        const auth = req.headers['x-frontend-auth']
+        if (auth !== global.lx.config['admin.password']) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        void musicAccount.claimKugouH5ActOnce({ source: 'manual' })
           .then(data => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ success: true, data })) })
           .catch((e: any) => { res.writeHead(500, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ success: false, error: e?.message || String(e) })) })
         return
@@ -17602,6 +17644,12 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
       musicAccount.scheduleNextKugouStdCheckIn()
     } catch (e: any) {
       console.warn('[平台账号] 酷狗标准版签到启动失败（不影响服务运行）:', e?.message || e)
+    }
+    // 酷狗标准版积分档位领奖（h5_act_claim，默认关，开了才排程）
+    try {
+      musicAccount.scheduleNextKugouH5Claim()
+    } catch (e: any) {
+      console.warn('[平台账号] 酷狗标准版积分领奖启动失败（不影响服务运行）:', e?.message || e)
     }
     // 咪咕 AI豆自动兑换（默认关，开了才排程）
     try {
