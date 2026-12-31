@@ -6161,37 +6161,26 @@ class App {
 
             // 咪咕日常任务（qsq/评论/打卡/国风）窗口设置：开关 + 四组时段，抖动/间隔不暴露
             const mdt = this._mgDailyTask || {};
-            const timeInput = (id, val, title) => `<input type="time" id="${id}" value="${typeof val === 'string' && /^\d{1,2}:\d{2}$/.test(val) ? val : ''}"
-                                   onchange="app.saveMiguDailyTask()">`;
+            const mdtInputCss = 'padding:.22rem .4rem;font-size:.8rem;border-radius:6px;background:rgba(0,0,0,.18);border:1px solid rgba(127,127,127,.24);color:inherit;width:auto;';
+            const mdtTime = (id, val) => `<input type="time" id="${id}" value="${typeof val === 'string' && /^\d{1,2}:\d{2}$/.test(val) ? val : ''}"
+                                   style="${mdtInputCss}" onchange="app.saveMiguDailyTask()">`;
+            const mdtRow = (label, sId, sVal, eId, eVal, title) => `<div title="${title}" style="display:flex;align-items:center;gap:8px;">
+                           <span style="width:76px;flex:none;font-size:.78rem;color:var(--text-secondary,#8b8b8b);">${label}</span>
+                           <span style="display:flex;align-items:center;gap:4px;">${mdtTime(sId, sVal)} ~ ${mdtTime(eId, eVal)}</span>
+                       </div>`;
             const mgDailyTaskSection = isMg
                 ? `<div class="music-acc-section">
                        <div class="music-acc-section-title"><span>日常任务 · 咪咕</span></div>
-                       <div class="music-acc-auto-grid">
-                           <label class="music-acc-auto-field music-acc-auto-field--switch"
-                               title="每日 qsq/评论/打卡/国风领奖总开关。窗口内随机单点触发，打卡窗越界自动钳回平台硬窗">
+                       <div style="display:flex;flex-direction:column;gap:6px;margin-top:6px;">
+                           <label title="每日 qsq/评论/打卡/国风领奖总开关。窗口内随机单点触发，打卡窗越界自动钳回平台硬窗"
+                               style="display:flex;align-items:center;gap:.4rem;font-size:.78rem;color:var(--text-secondary,#8b8b8b);">
                                <input type="checkbox" id="mg-dt-enabled" ${mdt.enabled === true ? 'checked' : ''}
                                    onchange="app.saveMiguDailyTask()"> 启用日常任务自动轮
                            </label>
-                           <label class="music-acc-auto-field" title="平台硬窗 12:00-13:00，越界自动钳制">饭点打卡窗口
-                               ${timeInput('mg-dt-noon-s', mdt.noonWindowStart)}
-                               ~
-                               ${timeInput('mg-dt-noon-e', mdt.noonWindowEnd)}
-                           </label>
-                           <label class="music-acc-auto-field" title="平台硬窗 22:00-23:00，越界自动钳制">晚安打卡窗口
-                               ${timeInput('mg-dt-night-s', mdt.nightWindowStart)}
-                               ~
-                               ${timeInput('mg-dt-night-e', mdt.nightWindowEnd)}
-                           </label>
-                           <label class="music-acc-auto-field" title="qsq/评论/国风在此时段内随机触发">自由任务窗口
-                               ${timeInput('mg-dt-free-s', mdt.freeWindowStart)}
-                               ~
-                               ${timeInput('mg-dt-free-e', mdt.freeWindowEnd)}
-                           </label>
-                           <label class="music-acc-auto-field" title="漏做的任务在此窗口补试一次（不跨天）">补试窗口
-                               ${timeInput('mg-dt-catchup-s', mdt.catchupWindowStart)}
-                               ~
-                               ${timeInput('mg-dt-catchup-e', mdt.catchupWindowEnd)}
-                           </label>
+                           ${mdtRow('饭点打卡', 'mg-dt-noon-s', mdt.noonWindowStart, 'mg-dt-noon-e', mdt.noonWindowEnd, '平台硬窗 12:00-13:00，越界自动钳制')}
+                           ${mdtRow('晚安打卡', 'mg-dt-night-s', mdt.nightWindowStart, 'mg-dt-night-e', mdt.nightWindowEnd, '平台硬窗 22:00-23:00，越界自动钳制')}
+                           ${mdtRow('自由任务', 'mg-dt-free-s', mdt.freeWindowStart, 'mg-dt-free-e', mdt.freeWindowEnd, 'qsq/评论/国风在此时段内随机触发')}
+                           ${mdtRow('补试', 'mg-dt-catchup-s', mdt.catchupWindowStart, 'mg-dt-catchup-e', mdt.catchupWindowEnd, '漏做的任务在此窗口补试一次（不跨天）')}
                        </div>
                        <div class="music-acc-auto-tip">触发在窗口内随机取点（抖动固定内置，不暴露）；保存后立即按新窗口重排当日/次日计划。详细过程见服务器日志。</div>
                    </div>`
