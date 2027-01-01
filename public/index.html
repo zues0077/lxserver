@@ -1122,6 +1122,75 @@
                                     </div>
                                 </div>
 
+                                <div class="config-card glass config-card--wide">
+                                    <div class="config-card-header">
+                                        <div class="config-card-icon"
+                                            >
+                                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                                                stroke-width="2">
+                                                <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
+                                                <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+                                            </svg>
+                                        </div>
+                                        <div class="config-card-head-text">
+                                            <h3 class="config-card-title">消息推送</h3>
+                                            <p class="config-card-desc">风控熔断、任务失败等异常事件推送微信（pushplus）</p>
+                                        </div>
+                                    </div>
+                                    <div class="config-card-body">
+                                        <div class="config-toggle-row">
+                                            <div class="config-toggle-info">
+                                                <span class="config-toggle-label">启用消息推送</span>
+                                                <span class="config-toggle-desc">关闭后所有事件只记服务端日志</span>
+                                            </div>
+                                            <label class="toggle-switch">
+                                                <input type="checkbox" name="notify.enabled" />
+                                                <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                                            </label>
+                                        </div>
+                                        <div class="config-field">
+                                            <label class="config-label">pushplus token</label>
+                                            <input type="password" name="notify.pushplus.token" class="form-input config-input"
+                                                placeholder="已设置，留空则不修改" autocomplete="off" />
+                                            <small class="config-hint">在
+                                                <a href="https://www.pushplus.plus/" target="_blank" rel="noopener">pushplus.plus</a>
+                                                微信扫码登录后复制 token（一对一推送需实名）。同类事件 10 分钟窗口内自动聚合，不会刷屏。</small>
+                                        </div>
+                                        <div class="config-subhead">推送类目（勾选才推）</div>
+                                        <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px 16px;">
+                                            <label style="display:flex;align-items:center;gap:10px;">
+                                                <input type="checkbox" name="notify.cat.risk" />
+                                                <span>风控/熔断事件</span>
+                                            </label>
+                                            <label style="display:flex;align-items:center;gap:10px;">
+                                                <input type="checkbox" name="notify.cat.dailyFail" />
+                                                <span>每日轮失败</span>
+                                            </label>
+                                            <label style="display:flex;align-items:center;gap:10px;">
+                                                <input type="checkbox" name="notify.cat.device" />
+                                                <span>设备侧异常</span>
+                                            </label>
+                                            <label style="display:flex;align-items:center;gap:10px;">
+                                                <input type="checkbox" name="notify.cat.ticket" />
+                                                <span>账号票据过期</span>
+                                            </label>
+                                            <label style="display:flex;align-items:center;gap:10px;">
+                                                <input type="checkbox" name="notify.cat.kgActivate" />
+                                                <span>酷狗激活失败</span>
+                                            </label>
+                                            <label style="display:flex;align-items:center;gap:10px;">
+                                                <input type="checkbox" name="notify.cat.dailyReport" />
+                                                <span>每日完成播报</span>
+                                            </label>
+                                        </div>
+                                        <div class="config-field" style="margin-top:12px;">
+                                            <button type="button" class="btn-secondary" id="notify-test-btn"
+                                                onclick="app.testNotifyPush(this)">发送测试消息</button>
+                                            <small class="config-hint">先点上方「保存」，再点测试（测试不走类目开关，配置了 token 即发）</small>
+                                        </div>
+                                    </div>
+                                </div>
+
                                 </div>
                         </section>
 

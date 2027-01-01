@@ -1158,6 +1158,9 @@ async function keepaliveOne(id: string, itemId?: string): Promise<void> {
         const msg = `[平台账号] ${name}短期凭证连续 ${res.failCount} 次无法续期，已标记为「需重新登录」，请到后台更新 Cookie`
         console.warn(msg)
         syncLog.warn(msg)
+        // 票据过期推送：justFlagged 只在跨过失败阈值时为 true，天然去重
+        import('./notify.js').then(m => m.notify('ticket', `${name}账号需重新登录`,
+          `${name} ${itemId ? '子账号 ' + itemId : '主账号'} 短期凭证连续 ${res.failCount} 次无法续期，<br>已标记「需重新登录」，任务会静默空转，请尽快更新 Cookie。`)).catch(() => {})
       }
     }
   } catch (e: any) {
@@ -2392,6 +2395,7 @@ export type { KugouStdCheckInConfig, KugouStdCheckInState } from './kugouStdFree
 export { claimKugouH5ActOnce, getKugouH5ClaimState, runKugouH5ClaimRound, scheduleNextKugouH5Claim, rescheduleKugouStdH5Claim, getKugouH5ClaimConfig } from './kugouStdH5Claim'
 export type { KugouH5ClaimConfig, KugouH5ClaimState } from './kugouStdH5Claim'
 export { pickClaimableLevels } from './kugouStdH5ActPick'
+export { getNotifyConfigPublic, sendTestNotify, reportScriptEvent, startNotifyFlush, notify } from './notify'
 export { fetchKugouH5ActList, claimKugouH5ActLevel, kgH5AuthSign, kgH5UrlSignature } from './resolvers/kugouStdH5Act'
 export type { KugouH5ActList, KugouH5ClaimResult } from './resolvers/kugouStdH5Act'
 

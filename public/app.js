@@ -2719,6 +2719,23 @@ class App {
                 form.elements['soda.previewTtlHours'].value = config['soda.previewTtlHours'] || 168;
             }
 
+            // 统一告警（pushplus）：token 只回显「是否已设置」，类目按逗号串勾选
+            if (form.elements['notify.enabled']) {
+                form.elements['notify.enabled'].checked = config['notify.enabled'] !== false;
+            }
+            if (form.elements['notify.pushplus.token']) {
+                form.elements['notify.pushplus.token'].value = '';
+                form.elements['notify.pushplus.token'].placeholder = config['notify.pushplus.tokenSet']
+                    ? '已设置，留空则不修改' : '在 pushplus.plus 微信扫码登录后复制';
+            }
+            {
+                const cats = String(config['notify.categories'] || 'risk,dailyFail,device,ticket').split(',').map(s => s.trim());
+                ['risk', 'dailyFail', 'device', 'ticket', 'kgActivate', 'dailyReport'].forEach(c => {
+                    const el = form.elements[`notify.cat.${c}`];
+                    if (el) el.checked = cats.includes(c);
+                });
+            }
+
             // WebDAV 配置
             if (form.elements['webdav.enable']) {
                 form.elements['webdav.enable'].checked = config['webdav.enable'] === true;
@@ -3671,6 +3688,14 @@ class App {
             'player.enableAuth': formData.get('player.enableAuth') === 'on',
             'soda.allowPreview': formData.get('soda.allowPreview') === 'on',
             'soda.previewTtlHours': Math.min(8760, Math.max(1, parseInt(formData.get('soda.previewTtlHours')) || 168)),
+            // 统一告警（pushplus）：token 留空不放进 payload（后端不覆盖）
+            ...(formData.get('notify.pushplus.token') ? { 'notify.pushplus.token': String(formData.get('notify.pushplus.token')).trim() } : {}),
+            'notify.enabled': formData.get('notify.enabled') === 'on',
+            'notify.categories': (() => {
+                const cats = ['risk', 'dailyFail', 'device', 'ticket', 'kgActivate', 'dailyReport']
+                    .filter(c => formData.get(`notify.cat.${c}`) === 'on');
+                return cats.join(',');
+            })(),
             ...(playerPasswordInput ? { 'player.password': playerPasswordInput } : {}),
             'webdav.enable': formData.get('webdav.enable') === 'on',
             'webdav.url': formData.get('webdav.url'),
@@ -6259,6 +6284,13 @@ class App {
                            <span>免费畅听 · 酷我</span>
                            <span class="music-acc-section-sub" id="kw-free-summary" style="display:none;"></span>
                        </div>
+                       <div class="music-acc-auto-tip" style="margin-bottom:0.6rem;">
+                           三本账互不通用：<br>
+                           · <b>歌曲(freemium)</b>：会员歌曲免费畅听 30 分钟/次（每日上限 99 次，默认勾选）。只对「会员歌曲」有效，不解锁听书/儿童/漫剧。<br>
+                           · <b>听书(cyp)</b>：App 端「听书体验会员」30 分钟/次（50 次/天，默认关）。实测<b>对 lxserver 接口取链无增益</b>，也不解锁 App 内尾部超级会员付费集（如仙逆 2299 集）；仅手机 App 需要时手动勾。<br>
+                           · <b>广告(music)</b>：App 看广告畅听账 30 分钟/次（20 次/天，默认关）。协议直领发放不稳（可能扣次数不给时长或首次给整天），主要需手机 App 刷广告。<br>
+                           · <b>有声书取链提示</b>：lxserver 酷我有声书完整版已改为直接带 loginUid 取链（已上线），不再需要靠领 cyp 解锁。
+                       </div>
                        <div class="music-acc-auto-grid">
                            <label class="music-acc-auto-field music-acc-auto-field--switch"
                                title="自动领取总开关。默认关；开启后按所选模式触发，且始终遵循「先读 info，还有免费时长就停」这道闸">
@@ -6271,14 +6303,14 @@ class App {
                                    onchange="app.saveKuwoFreeMode()"> 歌曲(freemium)·30分×99次
                            </label>
                            <label class="music-acc-auto-field music-acc-auto-field--switch"
-                               title="有声书功能栏酷我源必需：章节 VIP_REQUIRED 时按 cyp 领听书时长">
-                               <input type="checkbox" id="kw-free-lane-cyp" ${kwFree.lanes?.cyp !== false ? 'checked' : ''}
+                               title="App 端听书体验会员 30 分钟/次（实测对接口取链无增益，不解锁 lxserver 有声书完整版，默认关，仅建议手机端需要时勾选）">
+                               <input type="checkbox" id="kw-free-lane-cyp" ${kwFree.lanes?.cyp === true ? 'checked' : ''}
                                    onchange="app.saveKuwoFreeMode()"> 听书(cyp)·30分×50次
                            </label>
                            <label class="music-acc-auto-field music-acc-auto-field--switch"
                                title="App 广告畅听账，发放不稳（首发整天、后续 singleTime=0 仍扣次数），默认关">
                                <input type="checkbox" id="kw-free-lane-music" ${kwFree.lanes?.music === true ? 'checked' : ''}
-                                   onchange="app.saveKuwoFreeMode()"> 广告(music)·60分×20次
+                                   onchange="app.saveKuwoFreeMode()"> 广告(music)·30分×20次
                            </label>
                            <label class="music-acc-auto-field">触发模式
                                <select id="kw-free-mode" onchange="app.saveKuwoFreeMode()">
@@ -7407,6 +7439,11 @@ class App {
             const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = String(v); };
             const enEl = document.getElementById('kw-free-enabled');
             if (enEl) enEl.checked = cfg.enabled === true;
+            const laneCfg = cfg.lanes || {};
+            const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = !!v; };
+            setChk('kw-free-lane-freemium', laneCfg.freemium !== false);
+            setChk('kw-free-lane-cyp', laneCfg.cyp === true);
+            setChk('kw-free-lane-music', laneCfg.music === true);
             setVal('kw-free-mode', cfg.mode || 'ondemand');
             setVal('kw-free-claims-per-run', typeof cfg.claimsPerRun === 'number' ? cfg.claimsPerRun : 1);
             setVal('kw-free-daily-max', typeof cfg.dailyMax === 'number' ? cfg.dailyMax : 0);
@@ -7528,7 +7565,7 @@ class App {
         const cfg = this._kgCheckInState.config || {};
         const entries = today.entries || [];
         const lines = [
-            `免费听资格 今日${q.usedTimes ?? 0}/${q.number ?? '-'}次 · 单次${q.seconds ? Math.round(q.seconds / 60) + '分' : '-'} · 剩余${q.authLeftSeconds ?? 0}秒`,
+            `免费听资格 今日${q.usedTimes ?? 0}/${q.number ?? '-'}次 · 单次${q.seconds ? Math.round(q.seconds / 60) + '分' : '-'} · 剩余${Math.round((q.authLeftSeconds ?? 0) / 60)}分`,
             `免费时长到期 ${id.expiredAt ? new Date(id.expiredAt * 1000).toLocaleString('zh-CN', { hour12: false }) : '无'}`,
             `签到账本 今日${today.okCount || 0}次成功 / ${today.count || 0}条记录 · 自动${cfg.enabled === true ? '开' : '关'}`,
         ];
@@ -7565,63 +7602,63 @@ class App {
         } catch (e) { /* 取数失败保留旧气泡，不弹错 */ }
     }
 
-    /** 咪咕气泡分组文案（数据全部只读：任务表 + 各账本当日条目 + 国风 query-tasks 快照 + 风控状态） */
+    /** 咪咕气泡分组文案（2026-01-02 精简版）：签到 / 听歌 / 日常 / 国风 / 兑换，风控仅异常才占一行。
+     *  口径：听歌「得豆」与兑换阈值都看账户总余额 availableNum（query-available），
+     *  不再把当日进度 aiBeanNum 当余额，也不直出账本失败原因。 */
     _buildMgTipLines(st) {
         const t = st.task || {};
-        const today = st.today || {};
         const cfg = st.config || {};
         const detail = st.detail || {};
-        const entries = today.entries || [];
         const lines = [];
-        const mark = (ok, skipped) => skipped === 'already_done' ? '✓(已做)' : (ok ? '✓' : '✗');
-        // 【签到】
+        // 【签到】完成 n/2
         const sign = detail.sign || [];
         if (sign.length) {
-            const nameOf = k => k === 'sign-ninan' ? '呢喃日签' : k === 'sign-aibean' ? 'AI豆签到' : k;
-            lines.push(`【签到】` + sign.map(s => `${nameOf(s.kind)} ${mark(s.ok, s.skipped)}`).join(' · '));
+            const done = sign.filter(s => s.ok || s.skipped === 'already_done').length;
+            lines.push(`签到 ${done}/${sign.length} 完成`);
         }
-        // 【听歌】AI豆余额 + 已领档位 + 下一档
+        // 【听歌】已完成档位/总档位 + 今日已达成档位豆/当日满额
         const tasks = t.tasks || [];
-        const claimedTiers = tasks.filter(x => x.status >= 1).map(x => `${x.name}(+${x.num}豆)`);
-        const nextTier = tasks.find(x => x.status === 0);
-        const listenParts = [];
-        if (t.ok) listenParts.push(`AI豆 ${t.aiBeanNum ?? '-'} 豆`);
-        if (claimedTiers.length) listenParts.push(`已领 ${claimedTiers.join('、')}`);
-        if (nextTier) listenParts.push(`下一档 ${nextTier.name}(+${nextTier.num}豆)`);
-        if (listenParts.length) lines.push(`【听歌】${listenParts.join(' · ')}`);
-        // 【日常】qsq/评论/打卡（国风不在日常组）
-        const dailyNames = { qsq: '浏览社区', comment: '评论歌曲', 'noon-check': '午间打卡', 'night-check': '晚安打卡' };
-        const daily = (detail.daily || []).filter(d => dailyNames[d.kind]);
-        if (daily.length) {
-            lines.push(`【日常】` + daily.map(d => `${dailyNames[d.kind]} ${mark(d.ok, d.skipped)}`).join(' · '));
+        const beans = t.availableNum !== undefined && t.availableNum !== null ? t.availableNum : null;
+        if (t.ok && tasks.length) {
+            const done = tasks.filter(x => x.status >= 1).length;
+            const gotBeans = tasks.filter(x => x.status >= 1).reduce((s, x) => s + (Number(x.num) || 0), 0);
+            const allBeans = tasks.reduce((s, x) => s + (Number(x.num) || 0), 0);
+            lines.push(`听歌 ${done}/${tasks.length}档 得豆${gotBeans}/${allBeans}`);
         }
-        // 【国风】活动视频 / 歌单听歌 进度与领取
-        const gfNames = { 'gfdd-song': '歌单听歌', 'gfdd-video': '活动视频' };
+        // 【日常】固定两项：浏览社区 / 评论歌曲（当日无账本记录即未完成）；打卡只在有记录时附在行尾
+        const daily = detail.daily || [];
+        if (t.ok || daily.length) {
+            const qsq = daily.find(d => d.kind === 'qsq');
+            const cmt = daily.find(d => d.kind === 'comment');
+            const st1 = d => (d && d.ok === true) ? '完成' : '未完成';
+            const parts = [`浏览社区${st1(qsq)}`, `评论${st1(cmt)}`];
+            const marks = ['noon-check', 'night-check'].filter(k => daily.some(d => d.kind === k && d.ok === true)).length;
+            if (marks) parts.push(`打卡${marks}/2`);
+            lines.push(`日常 ${parts.join(' ')}`);
+        }
+        // 【国风】歌单听歌 / 活动视频
+        const gfNames = { 'gfdd-song': '歌单', 'gfdd-video': '视频' };
         const gf = detail.gf || [];
         if (gf.length) {
-            lines.push(`【国风】` + gf.map(g => {
-                if (g.claimed) return `${gfNames[g.taskId] || g.taskId} 已领`;
-                const pct = `${Math.round((g.time || 0) / 60000)}分/${Math.round((g.needTime || 1200000) / 60000)}分`;
-                return `${gfNames[g.taskId] || g.taskId} 进行中 ${pct}`;
-            }).join(' · '));
+            lines.push('国风 ' + gf.map(g => {
+                const nm = gfNames[g.taskId] || g.taskId;
+                if (g.claimed) return `${nm}完成`;
+                if ((g.time || 0) >= (g.needTime || 1200000)) return `${nm}待领`;
+                return `${nm}进行中`;
+            }).join(' '));
         }
-        // 【兑换】账本（失败原因直出——平台 info 本就是人话，如「今天已签到」）
-        const redeemParts = [`今日${today.okCount || 0}次成功 / ${today.count || 0}条记录`, `自动${cfg.enabled === true ? '开' : '关'}`, `阈值${cfg.minBeans ?? 5}豆`];
-        const lastRedeem = entries.find(e => !e.kind || e.kind === 'redeem');
-        if (lastRedeem) {
-            redeemParts.push(`最近一次 ${lastRedeem.ok ? `兑换成功 ${lastRedeem.prizeName || ''}` : `未兑换：${lastRedeem.reason || '-'}`}`);
-        }
-        lines.push(`【兑换】` + redeemParts.join(' · '));
-        // 【风控】熔断/封线时显式说明，正常也标一行免得用户猜
+        // 【兑换】账户 AI豆总余额 / 阈值（余额与听歌当日得豆是两个口径，兑换只看余额）
+        const threshold = cfg.minBeans ?? 5;
+        lines.push(`豆余额 ${beans === null ? '-' : beans}（满${threshold}豆兑换）`);
+        // 【风控】正常不占行，异常才写短标签
         const risk = detail.risk || {};
         if (risk.supported) {
             const pb = risk.platformBreaker;
             const breaker = (risk.breakers || []).find(b => b.active || b.probePending);
             const bannedLine = (risk.lines || []).find(l => l.active);
-            if (pb && pb.active) lines.push(`【风控】平台级熔断（${(pb.accounts || []).join(',')} 连坐），全平台写操作暂停至 ${pb.untilText}`);
-            else if (breaker) lines.push(`【风控】${breaker.active ? `已熔断至 ${breaker.untilText}` : '熔断到期待探测'}（${breaker.code}），写操作暂停`);
-            else if (bannedLine) lines.push(`【风控】任务线 ${bannedLine.endpoint} 当日封禁（${bannedLine.code}）`);
-            else lines.push('【风控】正常');
+            if (pb && pb.active) lines.push('风控 平台熔断');
+            else if (breaker) lines.push(breaker.active ? '风控 熔断' : '风控 待探测');
+            else if (bannedLine) lines.push('风控 封线');
         }
         return lines;
     }
@@ -7644,7 +7681,7 @@ class App {
             const idn = (d.probe && d.probe.identity) || {};
             const stateEl = document.getElementById('kg-checkin-state');
             if (stateEl) {
-                stateEl.textContent = `今日 ${q.usedTimes ?? 0}/${q.number ?? '-'} 次 · 剩余 ${q.authLeftSeconds ?? 0} 秒 · 到期 ${idn.expiredAt ? new Date(idn.expiredAt * 1000).toLocaleString('zh-CN', { hour12: false }) : '无'}；手动签到绕过总开关。`;
+                stateEl.textContent = `今日 ${q.usedTimes ?? 0}/${q.number ?? '-'} 次 · 剩余 ${Math.round((q.authLeftSeconds ?? 0) / 60)} 分钟 · 到期 ${idn.expiredAt ? new Date(idn.expiredAt * 1000).toLocaleString('zh-CN', { hour12: false }) : '无'}；手动签到绕过总开关。`;
             }
             const sumEl = document.getElementById('kg-checkin-summary');
             if (sumEl) sumEl.textContent = cfg.enabled === true ? '开' : '关';
@@ -7833,7 +7870,18 @@ class App {
         const itemUidMap = report.itemUidMap || {};
         const lanesByUid = report.lanesByUid || {};
         const fmtEnd = (ms) => ms ? new Date(ms).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '空';
-        const next = report.nextRunAt ? fmtEnd(report.nextRunAt) : '无';
+        // 剩余时长按「X天Y小时Z分」写，面板上「至空」这种写法看不出到底还有多久
+        const fmtLeft = (ms) => {
+            const left = ms - Date.now();
+            if (left <= 0) return '已过期';
+            const mins = Math.floor(left / 60000);
+            const d = Math.floor(mins / 1440), h = Math.floor((mins % 1440) / 60), m = mins % 60;
+            return `${d ? d + '天' : ''}${h ? h + '小时' : ''}${m}分`;
+        };
+        // report.nextRunAt 只有 /free-mode 会给；按需模式下本就是 0，这时写「模式 按需」而不是「下次 无」
+        const modeLabel = { ondemand: '按需', schedule: '定时', both: '定时+按需' }[cfg.mode] || cfg.mode || '按需';
+        const next = report.nextRunAt ? `下次 ${fmtEnd(report.nextRunAt)}` : `模式 ${modeLabel}`;
+        const laneKeys = ['freemium', 'cyp', 'music'];
         document.querySelectorAll('.music-acc-item[data-platform="kw"] .music-acc-acct').forEach(row => {
             if (!row.dataset || !row.dataset.itemId) return;
             const itemId = row.dataset.itemId;
@@ -7841,13 +7889,26 @@ class App {
             const day = byUid[uid] || {};
             const bl = day.byLane || (day.today && day.today.byLane) || {};
             const lanes = lanesByUid[uid];
-            const laneText = lanes
-                ? ['freemium', 'cyp', 'music'].map(k => `${k} 至${fmtEnd(lanes[k] && lanes[k].endTime)}`).join(' / ')
-                : '';
+            // 平台侧今日已用次数（手机 App 点广告也落在这两本账上，lxserver 自己的账本记不到）；
+            // freemium 的平台回包只给 remainCount 总池、不给日限，所以这里只能列 cyp / music
+            const quotaText = lanes ? laneKeys.filter(k => {
+                const v = lanes[k] || {};
+                return v.ok && typeof v.dayLimit === 'number' && v.dayLimit > 0 && typeof v.dayRemain === 'number';
+            }).map(k => {
+                const v = lanes[k];
+                return `${k} ${Math.max(0, v.dayLimit - v.dayRemain)}/${v.dayLimit}`;
+            }).join(' · ') : '';
+            // 三本账各自的剩余时长：无到期就写「无」，不再写「至空」
+            const leftText = lanes ? laneKeys.map(k => {
+                const v = lanes[k] || {};
+                if (!v.ok) return `${k} 读取失败`;
+                if (!v.endTime) return `${k} 无`;
+                return `${k} 剩${fmtLeft(v.endTime)}（至 ${fmtEnd(v.endTime)}）`;
+            }).join(' · ') : '';
             const lines = [
-                `酷我 uid ${uid || '未知'} · 今日 freemium ${bl.freemium || 0} / cyp ${bl.cyp || 0} / music ${bl.music || 0} 次`,
-                laneText ? `三本账到期 ${laneText}` : `自动畅听 ${cfg.enabled === true ? '开' : '关'} · 每次${cfg.claimsPerRun || 1}次 · ${cfg.mode || 'ondemand'}`,
-                `下次 ${next}`,
+                `酷我 uid ${uid || '未知'}${quotaText ? ` · 平台今日已用 ${quotaText} 次` : ''}`,
+                leftText ? `畅听剩余 ${leftText}` : `自动畅听 ${cfg.enabled === true ? '开' : '关'} · 每次${cfg.claimsPerRun || 1}次 · ${cfg.mode || 'ondemand'}`,
+                `lxserver 今日领 freemium ${bl.freemium || 0} / cyp ${bl.cyp || 0} / music ${bl.music || 0} 次 · ${next}`,
             ];
             row.dataset.kwTip = lines.join('\n');
         });
@@ -8052,11 +8113,26 @@ class App {
         }
     }
 
+    /** 消息推送测试按钮：走 /notify/test，服务端用已保存的 token 发一条 */
+    async testNotifyPush(btn) {
+        if (btn && btn.disabled) return;
+        const old = btn ? btn.textContent : '';
+        if (btn) { btn.disabled = true; btn.textContent = '发送中…'; }
+        try {
+            const res = await this.request('/api/music/accounts/notify/test', { method: 'POST' });
+            if (res.success) showSuccess(res.message || '已发送，请查收微信');
+            else showError(res.message || '发送失败');
+        } catch (e) {
+            showError(`测试发送失败：${e.message || e}`);
+        } finally {
+            if (btn) { btn.disabled = false; btn.textContent = old || '发送测试消息'; }
+        }
+    }
+
     async saveNeteaseBenefits(btn) {
         if (btn && btn.disabled) return;
         const old = btn ? btn.textContent : '';
-        if (btn) { btn.disabled = true; btn.textContent = '保存中…'; }
-        const hourEl = document.getElementById('wy-benefits-start-hour');
+        if (btn) { btn.disabled = true; btn.textContent = '保存中…'; }        const hourEl = document.getElementById('wy-benefits-start-hour');
         try {
             const patch = {
                 neteaseBenefitsEnabled: !!(document.getElementById('wy-benefits-enabled') || {}).checked,

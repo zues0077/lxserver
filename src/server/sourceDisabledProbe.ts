@@ -169,6 +169,23 @@ export async function runDisabledSourceProbe(options: { only?: Array<{ owner: st
     if (!conf.restoreIntervalMinutes) return { ...empty, message: '复检间隔为 0，停用源复检不执行' }
 
     beginHostActivity('sourceDisabledProbe', '停用源复检中')
+    try {
+      return await runDisabledSourceProbeInner()
+    } finally {
+      endHostActivity('sourceDisabledProbe')
+    }
+}
+
+const runDisabledSourceProbeInner = async (options: { only?: Array<{ owner: string; id: string }> } = {}): Promise<DisabledProbeRunResult> => {
+    const startedAt = Date.now()
+    const conf = configOf()
+    const empty: DisabledProbeRunResult = {
+        startedAt, durationMs: 0, sourcesChecked: 0, enabledCount: 0,
+        markedDeadCount: 0, trashedCount: 0, skippedThrottled: 0, skippedAfterImport: 0, message: '',
+    }
+    if (!conf.enabled) return { ...empty, message: '巡检已关闭' }
+    if (!conf.restoreIntervalMinutes) return { ...empty, message: '复检间隔为 0，停用源复检不执行' }
+
     markSourceBusy(conf.timeoutMs * 4)
 
     // 收集候选：enabled=false 且标签为 after-import / probe-dead 的条目

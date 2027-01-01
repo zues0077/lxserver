@@ -85,7 +85,8 @@ function readMode(): 'ondemand' | 'schedule' | 'both' {
 
 function readLanes(): Record<KuwoFreeLane, boolean> {
   const raw = config()['musicAccount.kw.freeMode.lanes']
-  const out: Record<KuwoFreeLane, boolean> = { freemium: true, cyp: true, music: false }
+  // cyp 实测对 lxserver 接口取链无增益（2027-01-01 备号对照），默认关，只保留手动勾选
+  const out: Record<KuwoFreeLane, boolean> = { freemium: true, cyp: false, music: false }
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
     for (const lane of ['freemium', 'cyp', 'music'] as KuwoFreeLane[]) {
       if (typeof raw[lane] === 'boolean') out[lane] = raw[lane]

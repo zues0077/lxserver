@@ -1,8 +1,10 @@
 /**
  * 咪咕 AI豆兑换编排层（沿用酷我免费畅听的账本/定时/详细日志口径）。
  *
- * 业务闸门：先读 /act-jbzx/song-task/v2.0 的 aiBeanNum，够 5 豆再读
+ * 业务闸门：先读 /act-jbzx/ai-bean/query-available 的 availableNum（账户总余额），够 5 豆再读
  * /act-xyhlhythree-public/prize-and-status 看 newGift，最后才打 member/redeem。
+ * 注意：/act-jbzx/song-task/v2.0 的 aiBeanNum 是**当日听歌档位进度**（0 点重置、领完归零），
+ * 不能当余额用；真实余额只有 availableNum 一份口径。
  *  Manual（面板「立即兑换一次」）绕过总开关与最小间隔，但仍走余额闸门，
  *  避免没豆时白扣/报错。
  */
@@ -11,7 +13,7 @@ import path from 'node:path'
 import * as store from './store'
 import { getMusicAccountDataDir } from './store'
 import { request, withTimeout } from './http'
-import { fetchMiguAiBeanTasks, redeemMiguAiBean, claimMiguTierRewards, type MiguAiBeanRedeemResult, type MiguAiBeanState as MiguTaskState, phoneFromLabel } from './miguAiBean'
+import { fetchMiguAiBeanTasks, fetchMiguAiBeanBalance, redeemMiguAiBean, claimMiguTierRewards, type MiguAiBeanRedeemResult, type MiguAiBeanState as MiguTaskState, phoneFromLabel } from './miguAiBean'
 import { mergePacmToken, pickPacmTokenFromHeaders } from './resolvers/migu'
 import { riskAccountGate, riskLineGate, riskObserve, extractRiskCode, getRiskState } from './riskGuard'
 import { gfQueryForState } from './dailyTask'
@@ -197,6 +199,10 @@ export async function getMiguAiBeanState(itemId?: string): Promise<MiguAiBeanSta
       + `currentTaskId=${task.currentTaskId} allCompleted=${task.allCompleted} 已完成档位=${task.tasks.filter(t => t.status >= 1).map(t => t.id).join(',') || '无'} `
       + `uid=${task.uid} newPacmtoken=${task.newPacmtoken ? '已续票' : '无'} error=${task.error || '-'}`,
     )
+    // 账户总余额（兑换闸门同口径）：气泡与闸门都看 availableNum，不再用当日进度 aiBeanNum 冒充余额
+    const bal = primaryCookie ? await fetchMiguAiBeanBalance(primaryCookie) : { ok: false, availableNum: null, error: '无账号' }
+    console.log(`[平台账号][咪咕][AI豆] 余额 ok=${bal.ok} availableNum=${bal.availableNum ?? '-'} error=${bal.error || '-'}`)
+    task.availableNum = bal.ok && bal.availableNum !== null ? bal.availableNum : undefined
     if (task.newPacmtoken) {
       try {
         const cur = primaryCookie || ''
@@ -207,12 +213,13 @@ export async function getMiguAiBeanState(itemId?: string): Promise<MiguAiBeanSta
   }
   const entries = todayEntries()
   const okCount = entries.filter(e => e.ok).length
-  console.log(`[平台账号][咪咕][AI豆] 今日账本 记录=${entries.length} 成功=${okCount} 下次排程=${nextTimer ? new Date((nextTimer as any)._miguAiBeanAt).toLocaleString('zh-CN', { hour12: false }) : '无'}`)
+  const nextAt = nextTimer ? ((nextTimer as any)._miguAiBeanAt || null) : null
+  console.log(`[平台账号][咪咕][AI豆] 今日账本 记录=${entries.length} 成功=${okCount} 下次排程=${nextAt ? new Date(nextAt).toLocaleString('zh-CN', { hour12: false }) : '待排程'}`)
   return {
     config: cfg,
     task,
     today: { count: entries.length, okCount, entries: entries.slice(-20).reverse() },
-    nextRunAt: nextTimer ? (nextTimer as any)._miguAiBeanAt || null : null,
+    nextRunAt: nextAt,
     detail,
   }
 }

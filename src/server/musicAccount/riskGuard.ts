@@ -21,6 +21,7 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { getMusicAccountDataDir } from './store'
+import { notify } from './notify'
 
 const GUARD_FILE = 'migu-risk-guard.json'
 const EVENTS_FILE = 'migu-risk-events.json'
@@ -144,12 +145,16 @@ export function riskObserve(
     g.breakers[itemId] = { from: Date.now(), until, level, code }
     console.log(`[平台账号][风控] 账号熔断 platform=${platform} itemId=${itemId} level=${level} ` +
       `至=${new Date(until).toLocaleString('zh-CN', { hour12: false })} 触发线=${[...todayEps].join(',')} code=${code}`)
+    notify('risk', `账号熔断 ${platform}/${itemId}`,
+      `账号 ${itemId} 触发账号级熔断（level=${level}，code=${code}），<br>触发线：${[...todayEps].join('、')}<br>写操作暂停至 ${new Date(until).toLocaleString('zh-CN', { hour12: false })}`)
   }
   // 先做平台级熔断判定（可能再改 g），再统一落盘
   maybePlatformBreaker(platform, g)
   saveGuard(g)
   appendEvent({ at: Date.now(), platform, itemId, kind, endpoint: ep, code, info: info?.slice(0, 300) })
   console.log(`[平台账号][风控] 线级封禁（当日）platform=${platform} itemId=${itemId} endpoint=${ep} code=${code} info=${info?.slice(0, 120) || '-'}`)
+  notify('risk', `风控封线 ${platform}/${ep}`,
+    `账号 ${itemId} 任务线 ${ep} 收到风控码 ${code}，当日该线已跳过。<br>info: ${info?.slice(0, 200) || '-'}`)
 }
 
 const suspectCounts = new Map<string, number>()
@@ -167,6 +172,8 @@ function maybePlatformBreaker(platform: string, g: GuardFile): void {
   console.warn(`[平台账号][风控] 平台级熔断 platform=${platform} 当日风控账号数=${hitAccounts.size}（${hitAccounts.size >= PLATFORM_BREAKER_THRESHOLD ? [...hitAccounts].join(',') : ''}），` +
     `全平台写操作暂停至 ${new Date(until).toLocaleString('zh-CN', { hour12: false })}（次日 00:00 + 随机 0~2h 错峰恢复）`)
   appendEvent({ at: Date.now(), platform, itemId: '*', kind: 'platform_breaker', endpoint: '*', code: 'platform_breaker' })
+  notify('risk', `平台级熔断 ${platform}`,
+    `${platform} 当日 ${hitAccounts.size} 个账号连坐出风控码（${[...hitAccounts].join('、')}），<br>全平台写操作暂停至 ${new Date(until).toLocaleString('zh-CN', { hour12: false })}`)
 }
 
 /** 账号级闸门：熔断生效中 → 全部写操作跳过；刚到期未探测 → probePending=true。
@@ -245,6 +252,8 @@ export async function riskRunProbe(
     b.clearedAt = undefined
     saveGuard(g)
     appendEvent({ at: Date.now(), platform, itemId, kind: 'probe', endpoint: 'probe', code: r.code! })
+    notify('risk', `熔断续封 ${platform}/${itemId}`,
+      `恢复探测仍是风控码（${r.code}），${platform} 账号 ${itemId} 续封 level=${b.level} 至 ${new Date(b.until).toLocaleString('zh-CN', { hour12: false })}`)
   }
   return false
 }

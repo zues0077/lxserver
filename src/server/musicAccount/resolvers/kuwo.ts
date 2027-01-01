@@ -20,12 +20,14 @@
  *    所以「从高到低试，拿到第一个就收」会把 aac 当成功返回。
  *    这里改成**并行探完各档再择优**，既避开这个坑，也只用一次往返的时间。
  *
- * 3) **这个接口目前不校验账号权益，Cookie 带不带结果一样。**
- *    2026-10-24 在 120 上用真实酷我账号 Cookie 做过三组对照（免费曲 / PAY≠0 付费曲 /
- *    时长完整性），无 Cookie 与有 Cookie 拿到的 bitrate、format、duration 完全一致，
- *    也不存在「试听片段」（duration 与曲目真实时长逐首对上）。
- *    所以「配了账号音质更好」在酷我身上暂时**不成立** —— 别拿 Cookie 去解释音质差，
- *    该看的是这首歌本身有没有那个档位的资源。Cookie 仍然照发，等平台收紧时才会用到。
+ * 3) **歌曲音质不看 Cookie，但有声书等长音频必须带 `loginUid` query 参数。**
+ *    2026-10-24 歌曲三组对照：Cookie 带不带音质/时长一致。
+ *    2027-01-01 有声书实测（32 个 needPay 付费章 + 10 免费章，8 本热门书）：
+ *      - 不带 `loginUid`（只带 Cookie）时，过半有声书章节返回 `code:200` + `duration:6, bitrate:1`
+ *        的固定占位音频 `.../lx/resource/n1/31/97/939056485.mp3`（101273B），领 cyp 前后毫无变化；
+ *      - 只要 query 带 `loginUid=<非0数字>`（Cookie 里的 userid，缺省兜底 '1'），
+ *        匿名（不带 Cookie）即可 42/42 拿到完整时长 mp3（付费章 32/32 通过）。
+ *    因此 probe() 必须带 `loginUid` 并过滤 `bitrate<=1` 的占位音频，否则前端拿到 6 秒提示音。
  */
 
 import { request, withTimeout, extFromUrl, hasLoginKey, parseCookie } from '../http'
@@ -227,9 +229,20 @@ export async function getAccountInfo(cookie: string): Promise<AccountInfo> {
   }
 }
 
-/** 探测一个档位；失败/无链接一律返回 null，不抛 */
+/** mobi.s 对未传 loginUid 的有声书等返回的固定 6 秒占位提示音特征 */
+function isPlaceholderStream(duration: number, bitrate: number, url: string): boolean {
+  if (bitrate > 0 && bitrate <= 1) return true
+  if (url.includes('/939056485.mp3')) return true
+  return Number.isFinite(duration) && duration > 0 && duration <= 10 && !(bitrate > 0)
+}
+
+/** 探测一个档位；失败/无链接/占位音频一律返回 null，不抛 */
 async function probe(rid: string, br: string, cookie: string): Promise<{ br: string; url: string; bitrate: number; format: string } | null> {
   const user = `C_APK_guanwang_${Date.now()}${Math.floor(Math.random() * 1_000_000)}`
+  // mobi.s 按 query 里的 loginUid（非0数字）放行完整长音频；实测任意非0 uid 均有效，优先用 Cookie 里的真实 userid。
+  const map = parseCookie(cookie || '')
+  const rawUid = String(map['userid'] || map['user_id'] || map['loginUid'] || '').trim()
+  const loginUid = /^\d+$/.test(rawUid) && Number(rawUid) > 0 ? rawUid : '1'
   const params = new URLSearchParams({
     f: 'web',
     source: SOURCE,
@@ -238,6 +251,7 @@ async function probe(rid: string, br: string, cookie: string): Promise<{ br: str
     br,
     rid,
     user,
+    loginUid,
   })
   try {
     const resp = await withTimeout(request(`${MOBI_API}?${params.toString()}`, {
@@ -250,7 +264,11 @@ async function probe(rid: string, br: string, cookie: string): Promise<{ br: str
     // mobi 对「查无此歌 / 无权限」有时不返空，而是把 Python 的 None 原样序列化成字符串 "None"。
     // 不校验的话它会被当成取链成功，前端拿 "None" 当 src，播不出来还查不到原因。
     if (!/^https?:\/\//i.test(url)) return null
-    return { br, url, bitrate: Number(data?.bitrate), format: String(data?.format || '') }
+    const bitrate = Number(data?.bitrate)
+    const duration = Number(data?.duration)
+    // 过滤 6 秒占位提示音（dur=6, br=1）：避免当成功地址返回前端播 6 秒就断
+    if (isPlaceholderStream(duration, bitrate, url)) return null
+    return { br, url, bitrate, format: String(data?.format || '') }
   } catch {
     return null
   }

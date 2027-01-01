@@ -13967,6 +13967,12 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             'musicAccount.enabled': global.lx.config['musicAccount.enabled'] ?? false,
             'musicAccount.priority': global.lx.config['musicAccount.priority'] !== false,
             'musicAccount.timeoutMs': global.lx.config['musicAccount.timeoutMs'] ?? 15000,
+            // 统一告警（pushplus）：token 不回传明文，回「是否已设置」哨兵
+            'notify.enabled': global.lx.config['notify.enabled'] !== false,
+            'notify.pushplus.tokenSet': !!global.lx.config['notify.pushplus.token'],
+            'notify.categories': Array.isArray(global.lx.config['notify.categories'])
+              ? global.lx.config['notify.categories'].join(',')
+              : '',
             'musicAccount.kglite.autoClaim': global.lx.config['musicAccount.kglite.autoClaim'] !== false,
             'musicAccount.kglite.startHour': global.lx.config['musicAccount.kglite.startHour'] ?? 6,
             'musicAccount.kglite.gapMinSeconds': musicAccount.getKugouLiteAutoClaimConfig().gapMinSeconds,
@@ -14096,6 +14102,16 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               // 汽水试听兜底：开关 + 试听缓存 TTL（小时）
               if (newConfig['soda.allowPreview'] !== undefined)
                 global.lx.config['soda.allowPreview'] = !!newConfig['soda.allowPreview']
+              // 统一告警（pushplus）：token 留空 = 不修改；哨兵值不落配置
+              if (newConfig['notify.enabled'] !== undefined)
+                global.lx.config['notify.enabled'] = !!newConfig['notify.enabled']
+              if (newConfig['notify.pushplus.token'] !== undefined && String(newConfig['notify.pushplus.token']).trim() !== '')
+                global.lx.config['notify.pushplus.token'] = String(newConfig['notify.pushplus.token']).trim()
+              if (newConfig['notify.categories'] !== undefined) {
+                const valid = ['risk', 'dailyFail', 'device', 'ticket', 'kgActivate', 'dailyReport']
+                const cats = String(newConfig['notify.categories']).split(',').map((s: string) => s.trim()).filter(s => valid.includes(s))
+                global.lx.config['notify.categories'] = cats.length ? cats : valid.slice(0, 4)
+              }
               if (newConfig['soda.previewTtlHours'] !== undefined)
                 global.lx.config['soda.previewTtlHours'] = Math.min(8760, Math.max(1, parseInt(newConfig['soda.previewTtlHours']) || 168))
 
@@ -16013,6 +16029,50 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         return
       }
 
+      // 统一告警：配置读取（GET）+ 测试发送（POST /test）+ 脚本侧事件上报（POST /report）
+      // report 供青龙脚本调：带 x-frontend-auth 头即放行，走服务端 token 发 pushplus，
+      // 脚本本身不存任何凭据。
+      if (pathname === '/api/music/accounts/notify' && req.method === 'GET') {
+        const auth = req.headers['x-frontend-auth']
+        if (auth !== global.lx.config['admin.password']) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ success: true, data: musicAccount.getNotifyConfigPublic() }))
+        return
+      }
+      if (pathname === '/api/music/accounts/notify/test' && req.method === 'POST') {
+        const auth = req.headers['x-frontend-auth']
+        if (auth !== global.lx.config['admin.password']) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        void musicAccount.sendTestNotify().then(r => {
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: r.ok, message: r.message }))
+        })
+        return
+      }
+      if (pathname === '/api/music/accounts/notify/report' && req.method === 'POST') {
+        const auth = req.headers['x-frontend-auth']
+        if (auth !== global.lx.config['admin.password']) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        void readBody(req).then(raw => {
+          let body: any = {}
+          try { body = raw ? JSON.parse(raw) : {} } catch { body = {} }
+          const ok = musicAccount.reportScriptEvent(body)
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: ok }))
+        })
+        return
+      }
+
       // 酷狗标准版签到：读资格 + 配置 + 今日账本（GET 只读）
       if (pathname === '/api/music/accounts/kg/check-in' && req.method === 'GET') {
         const auth = req.headers['x-frontend-auth']
@@ -17718,6 +17778,12 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
       musicAccount.scheduleNextDailyTask()
     } catch (e: any) {
       console.warn('[平台账号] 咪咕日常任务启动失败（不影响服务运行）:', e?.message || e)
+    }
+    // 统一告警聚合 flush 定时器（pushplus 推送窗口汇总）
+    try {
+      musicAccount.startNotifyFlush()
+    } catch (e: any) {
+      console.warn('[平台账号] 告警 flush 启动失败（不影响服务运行）:', e?.message || e)
     }
     // 网易云每日签到领奖：云贝签到/连签奖励/黑胶乐签/成长值/任务领奖（默认开、幂等）
     try {

@@ -118,7 +118,8 @@ export async function getKugouStdCheckInState(): Promise<KugouStdCheckInState> {
   }
   const entries = todayEntries()
   const okCount = entries.filter(e => e.ok).length
-  console.log(`[平台账号][酷狗标准版][签到] 今日账本 记录=${entries.length} 成功=${okCount} 下次排程=${nextTimer ? new Date((nextTimer as any)._kgStdCheckInAt).toLocaleString('zh-CN', { hour12: false }) : '无'}`)
+  const nextAt = nextTimer ? ((nextTimer as any)._kgStdCheckInAt || null) : null
+  console.log(`[平台账号][酷狗标准版][签到] 今日账本 记录=${entries.length} 成功=${okCount} 下次排程=${nextAt ? new Date(nextAt).toLocaleString('zh-CN', { hour12: false }) : '待排程'}`)
   return { config: cfg, probe, today: { count: entries.length, okCount, entries: entries.slice(-20).reverse() } }
 }
 

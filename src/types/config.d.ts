@@ -335,14 +335,14 @@ declare namespace LX {
     'musicAccount.kw.freeMode.enabled'?: boolean
 
     /**
-     * 用哪本账：freemium（30 分钟 × 99 次/天，默认）/ cyp（30 分钟 × 50 次）/ music（60 分钟 × 20 次）。
+     * 用哪本账：freemium（30 分钟 × 99 次/天，默认）/ cyp（30 分钟 × 50 次）/ music（30 分钟 × 20 次）。
      * 三本账互不影响，各扣各的 dayRemain；music 是 App 看广告领奖的账，无签写＝跳广告。
      */
     'musicAccount.kw.freeMode.lane'?: 'freemium' | 'cyp' | 'music'
 
     /**
-     * 按需路径启用的账本：freemium=会员歌曲（默认开）、cyp=听书/小说（有声书功能栏必需，默认开）、
-     * music=会员歌曲广告账（发放不稳，默认关）。三本账按业务域各自触发、按 lane 独立计次。
+     * 启用的账本：freemium=会员歌曲（默认开）、cyp=听书体验（App 端时长，对接口取链无增益，默认关）、
+     * music=会员歌曲广告账（发放不稳，默认关）。三本账各自独立计次。
      */
     'musicAccount.kw.freeMode.lanes'?: Partial<Record<'freemium' | 'cyp' | 'music', boolean>>
 
@@ -993,5 +993,11 @@ declare namespace LX {
      * 每首都要跑 fpcalc + AcoustID 网络查询, 并发过高会触发上游限流。
      */
     'localMusicIdentifyThreads'?: number
+    /** 统一告警推送总开关（默认 true） */
+    'notify.enabled'?: boolean
+    /** pushplus token（面板保存，脚本上报走服务端发送，不落脚本侧） */
+    'notify.pushplus.token'?: string
+    /** 推送类目白名单（逗号分隔存储为 string[]） */
+    'notify.categories'?: string[]
   }
 }

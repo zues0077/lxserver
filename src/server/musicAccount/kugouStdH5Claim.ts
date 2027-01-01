@@ -16,6 +16,7 @@ import * as store from './store'
 import { getMusicAccountDataDir } from './store'
 import { fetchKugouH5ActList, claimKugouH5ActLevel, type KugouH5ActList, type KugouH5ClaimResult } from './resolvers/kugouStdH5Act'
 import { pickClaimableLevels } from './kugouStdH5ActPick'
+import { notify } from './notify'
 
 export { pickClaimableLevels }
 
@@ -44,6 +45,34 @@ export function getKugouH5ClaimConfig(): KugouH5ClaimConfig {
 
 function h5TaskLog(event: string, fields: Record<string, unknown> = {}): void {
   console.log(`[任务][酷狗标准版][h5_act_claim] ${JSON.stringify({ event, at: new Date().toISOString(), ...fields })}`)
+}
+
+// ---------------- 酷狗线熔断（2027-01-01 接入）----------------
+// 连续失败 N 次 → 当日停手（进程内内存态，跨日自然失效）。风控码由调用侧
+// 通过 riskObserve('kg', …) 登记（RISK_CODES 注册 kg 后自动生效）。
+const KG_FAIL_LIMIT = 3
+let kgFailCount = 0
+let kgFailDay = ''
+let kgFailLastReason = ''
+
+export function kgClaimLineBlocked(): boolean {
+  if (kgFailDay !== dayKey()) { kgFailDay = dayKey(); kgFailCount = 0 }
+  return kgFailCount >= KG_FAIL_LIMIT
+}
+
+function kgRecordFailure(reason: string): void {
+  if (kgFailDay !== dayKey()) { kgFailDay = dayKey(); kgFailCount = 0 }
+  kgFailCount++
+  kgFailLastReason = reason
+  if (kgFailCount === KG_FAIL_LIMIT) {
+    console.warn(`[平台账号][风控] 酷狗 h5 领奖线连续 ${kgFailCount} 次失败（${reason}），当日停手`)
+    notify('risk', '酷狗领奖线当日停手',
+      `酷狗标准版 h5 领奖连续 ${kgFailCount} 次失败（${reason.slice(0, 150)}），<br>当日自动领奖已停手，次日自动恢复。`)
+  }
+}
+
+function kgRecordSuccess(): void {
+  kgFailCount = 0
 }
 
 const LEDGER_FILE = 'kugou-std-h5-claim-ledger.json'
@@ -115,13 +144,21 @@ export async function claimKugouH5ActOnce(opts: { source: 'manual' | 'ondemand' 
       }
     }
     const cookie = store.getCookie('kg')
+    if (kgClaimLineBlocked()) {
+      h5TaskLog('claim_blocked', { reason: 'line_breaker', fails: kgFailCount, lastReason: kgFailLastReason })
+      return { ok: false, message: `领奖线当日已熔断（连续失败 ${kgFailCount} 次：${kgFailLastReason}），跳过` }
+    }
     const list = await fetchKugouH5ActList(cookie)
     h5TaskLog('list', {
       ok: list.ok, points: list.havePoints ?? '-', areaId: list.areaId || '-',
       boxes: (list.commonBox || []).map(b => `${b.level}:${b.receiveStatus}`).join(',') || '-',
       errorCode: list.errorCode ?? '-', message: list.message || '-',
     })
-    if (!list.ok) return { ok: false, message: list.message || `h5_act_list 失败（${list.errorCode}）` }
+    if (!list.ok) {
+      kgRecordFailure(list.message || `h5_act_list 失败（${list.errorCode}）`)
+      return { ok: false, message: list.message || `h5_act_list 失败（${list.errorCode}）` }
+    }
+    kgRecordSuccess()
     const pickable = pickClaimableLevels(list).slice(0, cfg.maxLevelsPerRun)
     if (!pickable.length) {
       h5TaskLog('claim_skip', { skipped: 'no_claimable_level', points: list.havePoints ?? 0, source: opts.source })
@@ -133,9 +170,9 @@ export async function claimKugouH5ActOnce(opts: { source: 'manual' | 'ondemand' 
       const res = await claimKugouH5ActLevel(cookie, level)
       lastResult = res
       appendEntry({ at: Date.now(), source: opts.source, ok: res.ok, level, rewardId: res.rewardId, errorCode: res.errorCode, reason: res.message })
-      if (res.ok) claimed.push({ level, rewardId: res.rewardId, orderId: res.orderId })
-      // 平台拒绝（无权限等）说明该档现在领不了，停手不空打
-      else break
+      if (res.ok) { claimed.push({ level, rewardId: res.rewardId, orderId: res.orderId }); kgRecordSuccess() }
+      // 平台拒绝（无权限等）说明该档现在领不了：计数失败并停手不空打
+      else { kgRecordFailure(res.message || `level=${level} 领取失败（${res.errorCode}）`); break }
     }
     return {
       ok: claimed.length > 0,
@@ -202,6 +239,8 @@ export async function getKugouH5ClaimState(): Promise<KugouH5ClaimState> {
     }
   }
   const entries = todayEntries()
+  const nextAt = nextTimer ? ((nextTimer as any)._kgStdH5ClaimAt || null) : null
+  console.log(`[平台账号][酷狗标准版][h5领奖] 今日账本 记录=${entries.length} 成功=${entries.filter(e => e.ok).length} 下次排程=${nextAt ? new Date(nextAt).toLocaleString('zh-CN', { hour12: false }) : '待排程'}`)
   return {
     config: cfg,
     list,

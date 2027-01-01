@@ -35,6 +35,8 @@ const REDEEM_PATH = '/act-jbzx/member/redeem'
 const TIER_REWARD_PATH = '/act-jbzx/receive-task-rewards/v2.0'
 const IDENTITY_PATH = '/member/api/user/identity/v1.0?userId='
 const IDENTITY_BASE = 'https://app.u.nf.migu.cn'
+/** 账户 AI 豆总余额（H5 福利中心同款接口，Cookie: pacmtoken，返回 data.availableNum） */
+const BALANCE_PATH = '/act-jbzx/ai-bean/query-available'
 const TIMEOUT = 10000
 const UA = 'Mozilla/5.0 (Linux; U; Android 9; zh-cn; sp1099x Build/PPR1.180610.011) AppleWebKit/533.1 (KHTML, like Gecko) Version/5.0 Mobile Safari/533.1'
 
@@ -112,7 +114,10 @@ export interface MiguAiBeanTask {
 export interface MiguAiBeanState {
   ok: boolean
   songTime: number
+  /** 当日听歌档位已入账的豆数（song-task 口径，**不是**账户余额，0 点重置/领取后清零） */
   aiBeanNum: number
+  /** 账户可用的 AI 豆总余额（query-available 的 availableNum，兑换闸门按这个判） */
+  availableNum?: number
   currentTaskId: string
   allCompleted: boolean
   tasks: MiguAiBeanTask[]
@@ -186,6 +191,27 @@ export async function fetchMiguAiBeanTasks(cookie: string, accountUid?: string, 
     }
   } catch (e: any) {
     return { ok: false, songTime: 0, aiBeanNum: 0, currentTaskId: '', allCompleted: false, tasks: [], uid: '', error: e?.message || String(e) }
+  }
+}
+
+/** 读账户 AI 豆总余额（H5 福利中心同款：GET /act-jbzx/ai-bean/query-available → data.availableNum）
+ *  兑换闸门必须用这个：song-task 的 aiBeanNum 只是当日档位进度，凌晨重置/领完即归零。 */
+export async function fetchMiguAiBeanBalance(cookie: string): Promise<{
+  ok: boolean
+  availableNum: number | null
+  error?: string
+  newPacmtoken?: string
+}> {
+  try {
+    const res = await callH5(cookie, 'get', BALANCE_PATH)
+    const body = res.body || {}
+    if (res.statusCode !== 200 || String(body?.code ?? '') !== '000000') {
+      return { ok: false, availableNum: null, error: `query-available 返回异常 status=${res.statusCode} code=${body?.code} info=${body?.info}`, newPacmtoken: res.newPacmtoken }
+    }
+    const n = Number(body?.data?.availableNum)
+    return { ok: true, availableNum: Number.isFinite(n) ? n : null, newPacmtoken: res.newPacmtoken }
+  } catch (e: any) {
+    return { ok: false, availableNum: null, error: e?.message || String(e) }
   }
 }
 
@@ -337,11 +363,20 @@ export async function redeemMiguAiBean(opts: {
         return { ok: false, aiBeanNum: 0, uid, error: task.error || '任务表读取失败' }
       }
       const threshold = Number.isFinite(opts.minBeans) ? Math.max(0, Number(opts.minBeans)) : 5
-      if (task.aiBeanNum < threshold) {
-        console.log(`[平台账号][咪咕][AI豆] 闸门拒绝：豆数不足 aiBeanNum=${task.aiBeanNum} < minBeans=${threshold}`)
-        return { ok: false, skipped: 'below_threshold', aiBeanNum: task.aiBeanNum, uid, error: `当前 ${task.aiBeanNum} 豆，未达阈值 ${threshold}` }
+      // 闸门按账户总余额判（availableNum），不能用 song-task.aiBeanNum——那只是当日档位进度
+      const bal = await fetchMiguAiBeanBalance(opts.cookie)
+      const beans = bal.ok && bal.availableNum !== null ? bal.availableNum : null
+      console.log(`[平台账号][咪咕][AI豆] 余额查询 ok=${bal.ok} availableNum=${beans ?? '-'} 当日进度aiBeanNum=${task.aiBeanNum} error=${bal.error || '-'}`)
+      if (beans === null) {
+        // 余额读不到时退回当日进度口径，宁可放过闸门也不误报「豆不足」
+        console.log(`[平台账号][咪咕][AI豆] 余额接口失败，退回当日进度口径 aiBeanNum=${task.aiBeanNum}`)
       }
-      console.log(`[平台账号][咪咕][AI豆] 豆数闸通过 aiBeanNum=${task.aiBeanNum} >= minBeans=${threshold}，查询今日兑换状态`)
+      const effBeans = beans === null ? task.aiBeanNum : beans
+      if (effBeans < threshold) {
+        console.log(`[平台账号][咪咕][AI豆] 闸门拒绝：豆数不足 availableNum=${effBeans} < minBeans=${threshold}`)
+        return { ok: false, skipped: 'below_threshold', aiBeanNum: effBeans, uid, error: `当前 ${effBeans} 豆，未达阈值 ${threshold}` }
+      }
+      console.log(`[平台账号][咪咕][AI豆] 豆数闸通过 availableNum=${effBeans} >= minBeans=${threshold}，查询今日兑换状态`)
       const aheadHours = Number(opts.aheadHours || 0)
       if (aheadHours > 0) {
         const ce = buildMiguCe(cePlainOf(opts.cookie, uid, opts.msisdnHint))

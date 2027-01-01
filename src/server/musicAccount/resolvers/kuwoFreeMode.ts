@@ -11,7 +11,8 @@
  *   2) freeMode cyp    写 /openapi/v1/user/freeMode/h5/switches?loginUid=&srcType=cyp&apiv=1
  *                      单次 +30 分钟，每日 50 次（dayLimit/dayRemain/dayUseTotal）
  *   3) freeMode music  同上但 srcType=music&apiv=3
- *                      单次 60 分钟，每日 20 次；但无签第一发实测给 86400（整天）、
+ *                      单次 30 分钟（2027-01-01 用户在 App 端核对 + info singleTime=1800 确认），
+ *                      每日 20 次；但无签第一发实测给 86400（整天）、
  *                      之后再打 singleTime 恒 0 仍扣次数 —— 发放逻辑不稳，默认不用
  *
  * ⚠️ 必须记住的实测事实：
@@ -162,7 +163,7 @@ export async function probeFreemium(uid: string): Promise<KuwoFreemiumInfo> {
   }
 }
 
-/** 读 freeMode 账（cyp = 30 分钟 × 50 次，music = 60 分钟 × 20 次） */
+/** 读 freeMode 账（cyp = 30 分钟 × 50 次，music = 30 分钟 × 20 次） */
 export async function probeFreeMode(uid: string, lane: 'cyp' | 'music'): Promise<KuwoFreeModeInfo> {
   const empty: KuwoFreeModeInfo = {
     ok: false, status: 0, endTime: 0, singleTime: 0,
@@ -234,7 +235,7 @@ export async function claimFreemium(uid: string): Promise<KuwoFreeClaimResult> {
   }
 }
 
-/** 领一次 freeMode（cyp 30 分钟 / music 60 分钟） */
+/** 领一次 freeMode（cyp / music 均 30 分钟） */
 export async function claimFreeMode(uid: string, lane: 'cyp' | 'music'): Promise<KuwoFreeClaimResult> {
   if (!uid) return { ok: false, gainedMinutes: 0, singleTime: 0, endTime: 0, reason: 'no_uid' }
   try {
