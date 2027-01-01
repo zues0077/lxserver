@@ -583,6 +583,12 @@ function msUntilHour(startHour: number, now: Date = new Date()): number {
 
 /** 排下一次自动任务（到点跑一轮，然后按 30 分钟复查，没豆就安静跳过） */
 export function scheduleNextMiguAiBean(): void {
+  // 新版流水线接管咪咕每日排程时（默认启用），不再单独按 startHour 跑旧兑换轮，
+  // 改由 miguDailyPipeline 在「签到→缺口补足→全领」完成后调 claimMiguAiBean 触发兑换。
+  if (config()['musicAccount.mg.pipe.enabled'] !== false) {
+    console.log('[平台账号] 咪咕 AI豆自动兑换已并入每日流水线（miguDailyPipeline），旧独立定时器停用')
+    return
+  }
   if (nextTimer) { clearTimeout(nextTimer); nextTimer = null }
   const cfg = getMiguAiBeanConfig()
   if (!cfg.enabled) {

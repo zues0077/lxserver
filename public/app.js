@@ -5430,6 +5430,7 @@ class App {
             this._mgAiBeanState = data.mgAiBeanState || {};
             this._mgDailyTask = data.mgDailyTask || {};
             this._kgH5Claim = data.kgH5Claim || {};
+            this._mgDailyTask.mgPipe = data.mgPipe || null;
             this.renderMusicAccounts(data.accounts || [], data.health || null);
             this.fillMusicAccountCheckSchedule(data.healthCheck || null);
             void this.renderMusicAccountPerms(data.allowedUsers || []);
@@ -6204,10 +6205,82 @@ class App {
                            </label>
                            ${mdtRow('饭点打卡', 'mg-dt-noon-s', mdt.noonWindowStart, 'mg-dt-noon-e', mdt.noonWindowEnd, '平台硬窗 12:00-13:00，越界自动钳制')}
                            ${mdtRow('晚安打卡', 'mg-dt-night-s', mdt.nightWindowStart, 'mg-dt-night-e', mdt.nightWindowEnd, '平台硬窗 22:00-23:00，越界自动钳制')}
-                           ${mdtRow('自由任务', 'mg-dt-free-s', mdt.freeWindowStart, 'mg-dt-free-e', mdt.freeWindowEnd, 'qsq/评论/国风在此时段内随机触发')}
-                           ${mdtRow('补试', 'mg-dt-catchup-s', mdt.catchupWindowStart, 'mg-dt-catchup-e', mdt.catchupWindowEnd, '漏做的任务在此窗口补试一次（不跨天）')}
                        </div>
-                       <div class="music-acc-auto-tip">触发在窗口内随机取点（抖动固定内置，不暴露）；保存后立即按新窗口重排当日/次日计划。详细过程见服务器日志。</div>
+                       <div class="music-acc-auto-tip">打卡受平台硬窗 12:00-13:00 / 22:00-23:00 约束，窗口内随机触发；保存后立即重排。</div>
+                   </div>`
+                : '';
+
+            // 咪咕每日流水线（miguDailyPipeline）：凌晨主阶段 → 早上签到联动补差 → 自动兑换
+            const mp = (mdt.mgPipe && mdt.mgPipe.config) || this._mgPipeCfg || {};
+            const mpSchedule = (mdt.mgPipe && Array.isArray(mdt.mgPipe.schedule)) ? mdt.mgPipe.schedule : [];
+            const mpLabelMap = { nightMain: '凌晨主阶段', gfVideo: '国风视频', dailyKinds: '浏览+评论', morningSign: '早上签到联动链', morningCatchupOnly: '早上缺口补足(兜底)', eveningClaim: '晚间轻补领' };
+            const mpNextText = mpSchedule.length
+                ? mpSchedule.map(s => `${mpLabelMap[s.key] || s.key} ${s.bjTime || '-'}`).join(' · ')
+                : '总开关关闭时不排程';
+            const mpCb = (id, label, checked, tip) => `<label title="${tip || ''}" style="display:flex;align-items:center;gap:5px;font-size:.78rem;color:var(--text-secondary,#8b8b8b);cursor:pointer;">
+                           <input type="checkbox" id="${id}" ${checked !== false ? 'checked' : ''} onchange="app.saveMiguPipe()"> ${label}
+                       </label>`;
+            const mpWin = (sId, sVal, eId, eVal, allowEmpty) => {
+                const ok = v => typeof v === 'string' && /^\d{1,2}:\d{2}$/.test(v) ? v : '';
+                return `<span style="display:flex;align-items:center;gap:4px;">
+                           <input type="time" id="${sId}" value="${ok(sVal)}" style="${mdtInputCss}" onchange="app.saveMiguPipe()" title="${allowEmpty ? '留空=跟随凌晨主阶段' : ''}">
+                           <span style="font-size:.72rem;color:var(--text-secondary,#8b8b8b);">~</span>
+                           <input type="time" id="${eId}" value="${ok(eVal)}" style="${mdtInputCss}" onchange="app.saveMiguPipe()" title="${allowEmpty ? '留空=跟随凌晨主阶段' : ''}">
+                       </span>`;
+            };
+            const mgPipeSection = isMg
+                ? `<div class="music-acc-section">
+                       <div class="music-acc-section-title"><span>每日流水线 · 咪咕</span></div>
+                       <div style="display:flex;flex-direction:column;gap:6px;margin-top:6px;">
+                           ${mpCb('mp-enabled', '启用咪咕每日流水线总开关（开启后接管旧自由任务/补试与旧定时兑换）', mp.enabled, '关闭后回到旧的日常轮/兑换排程')}
+                           <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;padding-top:3px;">
+                               ${mpCb('mp-night-main-enabled', '凌晨主阶段（国风听歌→全领）', mp.nightMainEnabled, '凌晨主阶段总开关：播国风歌单补缺口→全领，再做视频与日常')}
+                               ${mpWin('mp-night-s', mp.nightMainWindowStart || '00:20', 'mp-night-e', mp.nightMainWindowEnd || '01:00')}
+                           </div>
+                           <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;padding-left:18px;">
+                               ${mpCb('mp-gf-song-enabled', '国风听歌任务', mp.gfSongEnabled, '国风听歌满额20分钟(10豆)，顺带计入普通听歌时长')}
+                               <span style="font-size:.74rem;color:var(--text-secondary,#8b8b8b);">缺口驱动 · 播完即全领</span>
+                           </div>
+                           <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;padding-left:18px;">
+                               ${mpCb('mp-gf-video-enabled', '国风视频任务', mp.gfVideoEnabled, '演唱会视频挂机补满20分钟(10豆)→立即全领')}
+                               ${mpWin('mp-video-s', mp.gfVideoWindowStart, 'mp-video-e', mp.gfVideoWindowEnd, true)}
+                           </div>
+                           <div style="font-size:.72rem;color:var(--text-secondary,#8b8b8b);padding-left:18px;">国风视频时间留空=紧跟凌晨国风听歌后；填了时间=按独立窗口跑（可挪到白天）</div>
+                           <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding-left:18px;">
+                               ${mpCb('mp-qsq-enabled', '浏览社区(qsq·8豆)', mp.qsqEnabled, '浏览社区任务，上报即自动入账')}
+                               ${mpCb('mp-comment-enabled', '评论歌曲(5豆)', mp.commentEnabled, '随机模板库评论，上报即自动入账')}
+                           </div>
+                           <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;padding-left:18px;">
+                               <span style="font-size:.75rem;color:var(--text-secondary,#8b8b8b);">qsq+评论独立窗口</span>
+                               ${mpWin('mp-daily-s', mp.dailyWindowStart, 'mp-daily-e', mp.dailyWindowEnd, true)}
+                           </div>
+                           <div style="font-size:.72rem;color:var(--text-secondary,#8b8b8b);padding-left:18px;">留空=跟随凌晨主阶段末尾执行；填时间=在独立窗口执行</div>
+                           <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;padding-top:4px;border-top:1px dashed rgba(127,127,127,.2);">
+                               ${mpCb('mp-sign-enabled', '早上签到两件套（日签+AI豆签到）', mp.signEnabled, '签到后自动触发：全领→缺口补足→全领→自动兑换')}
+                               ${mpWin('mp-sign-s', mp.signWindowStart || '07:30', 'mp-sign-e', mp.signWindowEnd || '08:30')}
+                           </div>
+                           <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding-left:18px;">
+                               ${mpCb('mp-morning-catchup-enabled', '早上缺口补足', mp.morningCatchupEnabled, '紧跟签到自动开始（不设窗口）；普通7档已满则0秒不播')}
+                               ${mpCb('mp-song-catchup-enabled', '含普通听歌补差', mp.songCatchupEnabled, '开启后普通7档未满部分继续播国风歌单补齐')}
+                           </div>
+                           <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;padding-left:18px;">
+                               <span style="font-size:.75rem;color:var(--text-secondary,#8b8b8b);" title="仅当上方「早上签到两件套」开关关闭、但「早上缺口补足」开启时，按此时点自己触发">签到关闭时补差兜底时点</span>
+                               <input type="time" id="mp-fallback-time" value="${typeof mp.morningCatchupFallbackTime === 'string' ? mp.morningCatchupFallbackTime : '08:30'}" style="${mdtInputCss}" onchange="app.saveMiguPipe()">
+                           </div>
+                           <div style="padding-left:18px;">
+                               ${mpCb('mp-redeem-enabled', '补差完成后自动兑换检查（+5~15分钟随机，余额/会员时效规则沿用上方 AI豆设置）', mp.redeemEnabled)}
+                           </div>
+                           <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;padding-top:4px;border-top:1px dashed rgba(127,127,127,.2);">
+                               ${mpCb('mp-evening-enabled', '晚间轻补领（纯协议收待领豆，不占手机）', mp.eveningClaimEnabled, '收白天手动听歌产生的待领取档位豆')}
+                               ${mpWin('mp-evening-s', mp.eveningClaimWindowStart || '20:30', mp.eveningClaimWindowEnd || '21:00')}
+                           </div>
+                           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:4px;">
+                               <button type="button" class="btn btn-sm" style="font-size:.74rem;padding:.22rem .55rem;" onclick="app.runMiguPipeManual('claimAll', this)">立即全领一次</button>
+                               <button type="button" class="btn btn-sm" style="font-size:.74rem;padding:.22rem .55rem;" onclick="app.runMiguPipeManual('catchup', this)" title="先读缺口，只播缺口部分，跑完自动全领">按缺口补播</button>
+                               <button type="button" class="btn btn-sm" style="font-size:.74rem;padding:.22rem .55rem;" onclick="app.runMiguPipeManual('nightMain', this)" title="跑完整凌晨主体（国风听歌+视频+qsq/评论，耗时较长）">手动跑凌晨主体</button>
+                           </div>
+                       </div>
+                       <div class="music-acc-auto-tip" id="mp-next-tip">下一次排程：${this.escapeHtml(mpNextText)}</div>
                    </div>`
                 : '';
 
@@ -6442,6 +6515,7 @@ class App {
                 kgH5ClaimSection,
                 mgBeanSection,
                 mgDailyTaskSection,
+                mgPipeSection,
                 txPlaybackSection,
                 kugouPlaybackSection,
                 kuwoPlaybackSection,
@@ -7729,8 +7803,72 @@ class App {
         };
         try {
             await this.request('/api/music/accounts/config', { method: 'POST', body: JSON.stringify(body) });
-            showSuccess('已保存，咪咕日常任务按新窗口重排');
+            showSuccess('已保存，咪咕打卡窗口已重排');
         } catch (e) { showError(`保存失败：${e.message}`); }
+    }
+
+    /** 咪咕每日流水线：独立开关 + 可手动修改时间窗口（支持留空=跟随凌晨主阶段） */
+    async saveMiguPipe() {
+        const ck = id => !!(document.getElementById(id) || {}).checked;
+        const tv = id => {
+            const el = document.getElementById(id);
+            if (!el) return '';
+            const v = String(el.value || '').trim();
+            if (v === '') return '';
+            return /^\d{1,2}:\d{2}$/.test(v) ? v : '';
+        };
+        const body = {
+            mgPipeEnabled: ck('mp-enabled'),
+            mgPipeNightMainEnabled: ck('mp-night-main-enabled'),
+            mgPipeNightMainWindowStart: tv('mp-night-s') || '00:20',
+            mgPipeNightMainWindowEnd: tv('mp-night-e') || '01:00',
+            mgPipeGfSongEnabled: ck('mp-gf-song-enabled'),
+            mgPipeGfVideoEnabled: ck('mp-gf-video-enabled'),
+            mgPipeGfVideoWindowStart: tv('mp-video-s'),
+            mgPipeGfVideoWindowEnd: tv('mp-video-e'),
+            mgPipeQsqEnabled: ck('mp-qsq-enabled'),
+            mgPipeCommentEnabled: ck('mp-comment-enabled'),
+            mgPipeDailyWindowStart: tv('mp-daily-s'),
+            mgPipeDailyWindowEnd: tv('mp-daily-e'),
+            mgPipeSignEnabled: ck('mp-sign-enabled'),
+            mgPipeSignWindowStart: tv('mp-sign-s') || '07:30',
+            mgPipeSignWindowEnd: tv('mp-sign-e') || '08:30',
+            mgPipeMorningCatchupEnabled: ck('mp-morning-catchup-enabled'),
+            mgPipeMorningCatchupFallbackTime: tv('mp-fallback-time') || '08:30',
+            mgPipeSongCatchupEnabled: ck('mp-song-catchup-enabled'),
+            mgPipeRedeemEnabled: ck('mp-redeem-enabled'),
+            mgPipeEveningClaimEnabled: ck('mp-evening-enabled'),
+            mgPipeEveningClaimWindowStart: tv('mp-evening-s') || '20:30',
+            mgPipeEveningClaimWindowEnd: tv('mp-evening-e') || '21:00',
+        };
+        try {
+            const res = await this.request('/api/music/accounts/config', { method: 'POST', body: JSON.stringify(body) });
+            const mp = (res && res.data && res.data.mgPipe) || null;
+            if (mp && this._mgDailyTask) this._mgDailyTask.mgPipe = mp;
+            const labelMap = { nightMain: '凌晨主阶段', gfVideo: '国风视频', dailyKinds: '浏览+评论', morningSign: '早上签到联动链', morningCatchupOnly: '早上缺口补足(兜底)', eveningClaim: '晚间轻补领' };
+            const tip = document.getElementById('mp-next-tip');
+            if (tip && mp && Array.isArray(mp.schedule)) {
+                tip.textContent = '下一次排程：' + (mp.schedule.length
+                    ? mp.schedule.map(s => `${labelMap[s.key] || s.key} ${s.bjTime || '-'}`).join(' · ')
+                    : '总开关关闭时不排程');
+            }
+            showSuccess('已保存，咪咕流水线定时器已按新窗口立即重排');
+        } catch (e) { showError(`保存失败：${e.message}`); }
+    }
+
+    async runMiguPipeManual(action, btn) {
+        if (btn) btn.disabled = true;
+        try {
+            const res = await this.request('/api/music/accounts/mg/pipe/run', { method: 'POST', body: JSON.stringify({ action }) });
+            const d = (res && res.data) || {};
+            if (action === 'claimAll') {
+                const rs = (d.results || []).map(r => `${r.label || r.itemId}: 档位豆+${r.tierClaimed} 国风+${(r.gfClaimed || []).length}${r.skipped ? '(' + r.skipped + ')' : ''}`).join('；');
+                showSuccess(rs || d.message || '全领完成');
+            } else {
+                showSuccess(d.message || '已受理，后台执行中');
+            }
+        } catch (e) { showError(`执行失败：${e.message}`); }
+        finally { if (btn) btn.disabled = false; }
     }
 
     /** 酷狗标准版积分档位领奖：开关 + 单轮档数 */

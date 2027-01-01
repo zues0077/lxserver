@@ -2405,6 +2405,7 @@ export { claimMiguAiBean, getMiguAiBeanState, runMiguAiBeanRound, scheduleNextMi
 export type { MiguAiBeanConfig, MiguAiBeanState } from './miguAiBeanSchedule'
 export { fetchMiguAiBeanTasks, redeemMiguAiBean } from './miguAiBean'
 export { runDailyTaskRound, scheduleNextDailyTask, rescheduleDailyTask, getDailyTaskConfig } from './dailyTask'
+export { getMiguPipeConfig, getMiguPipeStatus, getMiguPipeAccounts, scheduleNextMiguPipe, rescheduleMiguPipe, runMiguPipeManual, reportPipeCallback, claimAllClaimable, fetchMiguAccountGaps } from './miguDailyPipeline'
 export type { DailyTaskLedgerEntry, DailyTaskKind } from './dailyTask'
 
 // ---- 浏览器扩展包（一键同步 Cookie） ----

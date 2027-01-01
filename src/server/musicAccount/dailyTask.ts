@@ -267,7 +267,7 @@ async function postComment(itemId: string, cookie: string, uid: string): Promise
 
 // ───────────────────────── 国风任务（gfdd-song/gfdd-video 领奖） ─────────────────────────
 
-interface GfTaskState { time: number; completeTime: number; rceiveTime: number; claimId?: string }
+interface GfTaskState { time: number; completeTime: number; needTime: number; rceiveTime: number; claimId?: string }
 
 /** 读国风两任务进度（query-tasks 返回 data 数组） */
 async function gfQuery(cookie: string): Promise<Record<string, GfTaskState>> {
@@ -289,10 +289,10 @@ async function gfQuery(cookie: string): Promise<Record<string, GfTaskState>> {
     const rceiveTime = Number(t?.rceiveTime || 0)
     if (id in GF_TASK_NUM) {
       // 平台直接返回字符串 id（2026-01-02 实测；此前一段时间返回过数字档位）
-      out[id] = { time, completeTime, rceiveTime, claimId: id }
+      out[id] = { time, completeTime, needTime: Number(t?.needTime || 1200000), rceiveTime, claimId: id }
     } else if (Object.values(GF_TASK_NUM).includes(id)) {
       const name = Object.keys(GF_TASK_NUM).find(k => GF_TASK_NUM[k] === id) as string
-      out[name] = { time, completeTime, rceiveTime, claimId: id }
+      out[name] = { time, completeTime, needTime: Number(t?.needTime || 1200000), rceiveTime, claimId: id }
     } else if (id) {
       discovered.push(`taskId=${id} name=${String(t?.name || t?.taskName || '-')} time=${time}/${Number(t?.needTime || 0)} rceiveTime=${rceiveTime}`)
     }
@@ -520,8 +520,78 @@ function pendingKindsFor(trigger: DailyTrigger, itemId: string): DailyTaskKind[]
   const done = doneKindsToday(itemId)
   if (trigger === 'noon') return (['noon-check'] as DailyTaskKind[]).filter(k => !done.has(k))
   if (trigger === 'night') return (['night-check'] as DailyTaskKind[]).filter(k => !done.has(k))
+  // 新版流水线（miguDailyPipeline）接管 qsq/comment/gfdd 的排程与独立开关；
+  // 这里 free/catchup 仅在流水线未启用时保留旧行为，避免两边重复触发评论/浏览。
+  const pipeEnabled = config()['musicAccount.mg.pipe.enabled'] !== false
+  if (pipeEnabled) return []
   if (trigger === 'catchup') return FREE_KINDS.filter(k => !done.has(k))
   return FREE_KINDS.filter(k => !done.has(k))
+}
+
+/**
+ * 供咪咕流水线（miguDailyPipeline）调用的单项日常协议任务（qsq 浏览社区 / comment 评论歌曲）。
+ * 上报即入账（无独立领奖接口）；复用风控闸、账本幂等与 V005 签名。
+ * respectLedger=false 供手动测试强制再跑一次；schedule 源受当日账本幂等保护（防重复发评论）。
+ */
+export async function runMgProtocolDailyKind(
+  kind: 'qsq' | 'comment',
+  itemId: string,
+  opts: { source?: 'schedule' | 'manual'; respectLedger?: boolean } = {},
+): Promise<{ kind: string; ok: boolean; code?: string; detail?: string; skipped?: string }> {
+  const source = opts.source || 'schedule'
+  const respectLedger = opts.respectLedger !== false
+  if (respectLedger && source === 'schedule' && doneKindsToday(itemId).has(kind)) {
+    return { kind, ok: true, skipped: 'already_done', detail: '当日账本已完成，幂等跳过' }
+  }
+  const cookie = store.getCookieOf('mg', itemId)
+  if (!cookie) return { kind, ok: false, skipped: 'no_account', detail: '未配置咪咕账号 Cookie' }
+  const acctGate = riskAccountGate('mg', itemId)
+  if (acctGate.blocked) return { kind, ok: false, skipped: 'risk_blocked', detail: acctGate.reason }
+  const gate = riskLineGate('mg', itemId, kind)
+  if (gate.blocked) return { kind, ok: false, skipped: 'risk_blocked', detail: gate.reason }
+  const item = store.getCookies('mg').find(i => i.id === itemId)
+  const uid = await resolveMiguReportUid(cookie, String((item as any)?.uid || ''))
+  try {
+    const r = kind === 'comment' ? await postComment(itemId, cookie, uid) : await reportTask(cookie, kind)
+    renewCookie(itemId, cookie, r.respHeaders || {})
+    appendEntry({ at: Date.now(), source, ok: r.ok, kind, itemId, code: r.code, reason: r.detail, commentId: r.commentId })
+    riskObserve('mg', itemId, kind, r.ok ? undefined : r.code, r.detail, kind)
+    return { kind, ok: r.ok, code: r.code, detail: r.detail }
+  } catch (e: any) {
+    const msg = e?.message || String(e)
+    appendEntry({ at: Date.now(), source, ok: false, kind, itemId, reason: msg })
+    return { kind, ok: false, detail: msg }
+  }
+}
+
+/** 供咪咕流水线读取国风任务完整状态（含 needTime / claimId，供全领与缺口计算） */
+export async function queryMiguGfTasks(cookie: string): Promise<Record<string, GfTaskState>> {
+  return gfQuery(cookie)
+}
+
+/** 供咪咕流水线触发单个国风任务领奖（复用 riskGuard 的 inner-task-report 线级闸与账本） */
+export async function claimMiguGfTask(
+  kind: 'gfdd-song' | 'gfdd-video',
+  itemId: string,
+  source: 'schedule' | 'manual' = 'schedule',
+): Promise<{ kind: string; ok: boolean; code?: string; detail?: string; skipped?: string }> {
+  // 不查本地账本拦截：平台 rceiveTime>0 本身就是天然幂等闸，以实时 query-tasks 为准防漏领
+  const cookie = store.getCookieOf('mg', itemId)
+  if (!cookie) return { kind, ok: false, skipped: 'no_account', detail: '未配置咪咕账号 Cookie' }
+  const acctGate = riskAccountGate('mg', itemId)
+  if (acctGate.blocked) return { kind, ok: false, skipped: 'risk_blocked', detail: acctGate.reason }
+  try {
+    const r = await gfClaim(cookie, kind, itemId)
+    const ledgerOk = r.ok && r.code !== 'not_full'
+    if (ledgerOk) appendEntry({ at: Date.now(), source, ok: true, kind, itemId, code: r.code, reason: r.detail })
+    riskObserve('mg', itemId, kind, r.ok ? undefined : r.code, r.detail, 'inner-task-report')
+    return { kind, ok: ledgerOk, code: r.code, detail: r.detail, skipped: r.ok && !ledgerOk ? 'not_full' : undefined }
+  } catch (e: any) {
+    const msg = e?.message || String(e)
+    appendEntry({ at: Date.now(), source, ok: false, kind, itemId, reason: msg })
+    riskObserve('mg', itemId, kind, extractRiskCode(msg), msg, 'inner-task-report')
+    return { kind, ok: false, detail: msg }
+  }
 }
 
 function fire(trigger: DailyTrigger, windowInfo?: { start: string; end: string; chosen: string }): void {

@@ -15099,6 +15099,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             },
             // 咪咕 AI豆兑换：配置 + 攒豆/账本（供账号悬停气泡）
             mgAiBean: musicAccount.getMiguAiBeanConfig(),
+            mgPipe: musicAccount.getMiguPipeStatus(),
             mgAiBeanState: await musicAccount.getMiguAiBeanState(),
             // 播放层听歌时长上报（一期 wy）：面板回填 + 当天计数
             playbackReport: { ...musicAccount.getPlaybackReportConfig(), txKeepaliveHours: musicAccount.getQqKeepaliveIntervalHours() },
@@ -15587,6 +15588,49 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             }
             if (mgDailyTaskDirty) musicAccount.rescheduleDailyTask()
 
+            // 咪咕每日任务流水线：独立开关 + 可手动修改时间窗口（留空表示跟随主阶段），改完立即重排
+            let mgPipeDirty = false
+            const pipeBoolMap: Array<[string, string]> = [
+              ['mgPipeEnabled', 'musicAccount.mg.pipe.enabled'],
+              ['mgPipeNightMainEnabled', 'musicAccount.mg.pipe.nightMainEnabled'],
+              ['mgPipeGfSongEnabled', 'musicAccount.mg.pipe.gfSongEnabled'],
+              ['mgPipeGfVideoEnabled', 'musicAccount.mg.pipe.gfVideoEnabled'],
+              ['mgPipeQsqEnabled', 'musicAccount.mg.pipe.qsqEnabled'],
+              ['mgPipeCommentEnabled', 'musicAccount.mg.pipe.commentEnabled'],
+              ['mgPipeSignEnabled', 'musicAccount.mg.pipe.signEnabled'],
+              ['mgPipeMorningCatchupEnabled', 'musicAccount.mg.pipe.morningCatchupEnabled'],
+              ['mgPipeSongCatchupEnabled', 'musicAccount.mg.pipe.songCatchupEnabled'],
+              ['mgPipeRedeemEnabled', 'musicAccount.mg.pipe.redeemEnabled'],
+              ['mgPipeEveningClaimEnabled', 'musicAccount.mg.pipe.eveningClaimEnabled'],
+            ]
+            for (const [pk, ck] of pipeBoolMap) {
+              if (typeof patch[pk] === 'boolean') { ;(global.lx.config as any)[ck] = patch[pk]; mgPipeDirty = true }
+            }
+            const pipeWinMap: Array<[string, string]> = [
+              ['mgPipeNightMainWindowStart', 'musicAccount.mg.pipe.nightMainWindowStart'],
+              ['mgPipeNightMainWindowEnd', 'musicAccount.mg.pipe.nightMainWindowEnd'],
+              ['mgPipeGfVideoWindowStart', 'musicAccount.mg.pipe.gfVideoWindowStart'],
+              ['mgPipeGfVideoWindowEnd', 'musicAccount.mg.pipe.gfVideoWindowEnd'],
+              ['mgPipeDailyWindowStart', 'musicAccount.mg.pipe.dailyWindowStart'],
+              ['mgPipeDailyWindowEnd', 'musicAccount.mg.pipe.dailyWindowEnd'],
+              ['mgPipeSignWindowStart', 'musicAccount.mg.pipe.signWindowStart'],
+              ['mgPipeSignWindowEnd', 'musicAccount.mg.pipe.signWindowEnd'],
+              ['mgPipeMorningCatchupFallbackTime', 'musicAccount.mg.pipe.morningCatchupFallbackTime'],
+              ['mgPipeEveningClaimWindowStart', 'musicAccount.mg.pipe.eveningClaimWindowStart'],
+              ['mgPipeEveningClaimWindowEnd', 'musicAccount.mg.pipe.eveningClaimWindowEnd'],
+            ]
+            for (const [pk, ck] of pipeWinMap) {
+              const v = patch[pk]
+              if (typeof v === 'string') {
+                const t = v.trim()
+                if (t === '' || /^\d{1,2}:\d{2}$/.test(t)) { ;(global.lx.config as any)[ck] = t; mgPipeDirty = true }
+              }
+            }
+            if (typeof patch.mgPipeQlPassword === 'string' && patch.mgPipeQlPassword.trim()) {
+              global.lx.config['musicAccount.mg.pipe.qlPassword'] = patch.mgPipeQlPassword.trim()
+            }
+            if (mgPipeDirty) musicAccount.rescheduleMiguPipe()
+
             // 播放层听歌时长上报（一期 wy）：总开关 + 阈值
             if (typeof patch.playbackReportEnabled === 'boolean') {
               global.lx.config['musicAccount.playbackReport.enabled'] = patch.playbackReportEnabled
@@ -15766,6 +15810,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                 catchupWindowStart: global.lx.config['musicAccount.mg.dailyTask.catchupWindowStart'] ?? '21:00',
                 catchupWindowEnd: global.lx.config['musicAccount.mg.dailyTask.catchupWindowEnd'] ?? '21:30',
               },
+              mgPipe: musicAccount.getMiguPipeStatus(),
               neteaseBenefitsEnabled: neteaseBenefitsCfg.enabled,
               neteaseBenefitsStartHour: neteaseBenefitsCfg.startHour,
               neteaseBenefitsGapMin: neteaseBenefitsCfg.gapMinSeconds,
@@ -16170,6 +16215,58 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             res.writeHead(500, { 'Content-Type': 'application/json' })
             res.end(JSON.stringify({ success: false, error: e?.message || String(e) }))
           }
+        })
+        return
+      }
+
+      // 咪咕每日流水线：只读状态 / 手动触发阶段 / 青龙 worker 回调
+      if (pathname === '/api/music/accounts/mg/pipe/status' && req.method === 'GET') {
+        if (req.headers['x-frontend-auth'] !== global.lx.config['admin.password']) {
+          res.writeHead(401, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ success: false, message: 'Unauthorized' })); return
+        }
+        const u = new URL(req.url || '', 'http://localhost')
+        const mgIds = u.searchParams.get('gaps') === '1' ? musicAccount.getMiguPipeAccounts() : []
+        const gaps = mgIds.length
+          ? Promise.all(mgIds.map(id => musicAccount.fetchMiguAccountGaps(id)))
+          : Promise.resolve(undefined)
+        void gaps.then(g => {
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: true, data: { ...musicAccount.getMiguPipeStatus(), gaps: g } }))
+        }).catch(e => { res.writeHead(500, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ success: false, error: e?.message || String(e) })) })
+        return
+      }
+      if (pathname === '/api/music/accounts/mg/pipe/run' && req.method === 'POST') {
+        if (req.headers['x-frontend-auth'] !== global.lx.config['admin.password']) {
+          res.writeHead(401, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ success: false, message: 'Unauthorized' })); return
+        }
+        void readBody(req).then(body => {
+          const parsed = JSON.parse(body || '{}')
+          const action = String(parsed.action || '')
+          const itemId = parsed.itemId ? String(parsed.itemId) : undefined
+          if (action !== 'claimAll') {
+            // 含设备播放的动作异步后台跑，立即返回已受理（前端轮询 status 看进度），避免 HTTP 超时
+            void musicAccount.runMiguPipeManual(action, { itemId })
+              .catch(e => console.log(`[任务][咪咕][pipeline] 手动触发 ${action} 失败：${e?.message || e}`))
+            res.writeHead(200, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ success: true, data: { accepted: true, message: '已受理，后台按顺序执行中（可在面板刷新看进度）' } }))
+            return
+          }
+          void musicAccount.runMiguPipeManual(action, { itemId })
+            .then(data => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ success: true, data })) })
+            .catch(e => { res.writeHead(500, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ success: false, error: e?.message || String(e) })) })
+        })
+        return
+      }
+      if (pathname === '/api/music/accounts/mg/pipe/callback' && req.method === 'POST') {
+        // 青龙 worker 回调：校验 x-frontend-auth（worker 内嵌同一 LX_AUTH）
+        if (req.headers['x-frontend-auth'] !== global.lx.config['admin.password']) {
+          res.writeHead(401, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ success: false, message: 'Unauthorized' })); return
+        }
+        void readBody(req).then(body => {
+          try {
+            const r = musicAccount.reportPipeCallback(JSON.parse(body || '{}'))
+            res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ success: r.ok }))
+          } catch (e) { res.writeHead(400, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ success: false })) }
         })
         return
       }
@@ -17778,6 +17875,12 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
       musicAccount.scheduleNextDailyTask()
     } catch (e: any) {
       console.warn('[平台账号] 咪咕日常任务启动失败（不影响服务运行）:', e?.message || e)
+    }
+    // 咪咕每日任务流水线（凌晨主体 → 早上签到联动补缺口 → 自动兑换；接管国风/日常/补领排程）
+    try {
+      musicAccount.scheduleNextMiguPipe()
+    } catch (e: any) {
+      console.warn('[平台账号] 咪咕每日流水线启动失败（不影响服务运行）:', e?.message || e)
     }
     // 统一告警聚合 flush 定时器（pushplus 推送窗口汇总）
     try {

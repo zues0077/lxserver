@@ -168,6 +168,36 @@ const config: LX.Config = {
   'musicAccount.mg.dailyTask.catchupWindowStart': '21:00',
   'musicAccount.mg.dailyTask.catchupWindowEnd': '21:30',
 
+  // 咪咕每日任务流水线（2027-01-02 定案）：凌晨主阶段做主体 → 早上签到后联动补缺口 → 自动兑换。
+  // 所有非硬窗时间窗口均可由面板手动修改（HH:MM），缺口补足紧跟签到无独立窗口。
+  'musicAccount.mg.pipe.enabled': true,
+  'musicAccount.mg.pipe.nightMainEnabled': true,
+  'musicAccount.mg.pipe.nightMainWindowStart': '00:20',
+  'musicAccount.mg.pipe.nightMainWindowEnd': '01:00',
+  'musicAccount.mg.pipe.gfSongEnabled': true,
+  'musicAccount.mg.pipe.gfVideoEnabled': true,
+  'musicAccount.mg.pipe.gfVideoWindowStart': '', // 留空=跟随凌晨主阶段；填 HH:MM 则独立窗口执行
+  'musicAccount.mg.pipe.gfVideoWindowEnd': '',
+  'musicAccount.mg.pipe.qsqEnabled': true,
+  'musicAccount.mg.pipe.commentEnabled': true,
+  'musicAccount.mg.pipe.dailyWindowStart': '', // 留空=跟随凌晨主阶段；填 HH:MM 则独立窗口执行
+  'musicAccount.mg.pipe.dailyWindowEnd': '',
+  'musicAccount.mg.pipe.signEnabled': true,
+  'musicAccount.mg.pipe.signWindowStart': '07:30',
+  'musicAccount.mg.pipe.signWindowEnd': '08:30',
+  'musicAccount.mg.pipe.morningCatchupEnabled': true, // 紧跟签到后自动开始（不设窗口）
+  'musicAccount.mg.pipe.morningCatchupFallbackTime': '08:30', // 签到关但缺口补足开时的兜底时点
+  'musicAccount.mg.pipe.songCatchupEnabled': true,
+  'musicAccount.mg.pipe.redeemEnabled': true, // 补差后 +5~15min 自动兑换（兑换规则沿用 aiBean.*）
+  'musicAccount.mg.pipe.eveningClaimEnabled': true,
+  'musicAccount.mg.pipe.eveningClaimWindowStart': '20:30',
+  'musicAccount.mg.pipe.eveningClaimWindowEnd': '21:00',
+  'musicAccount.mg.pipe.qlBase': 'http://192.168.1.246:8200',
+  'musicAccount.mg.pipe.qlUsername': 'admin',
+  'musicAccount.mg.pipe.qlPassword': '', // 青龙登录密码（用于自动换新 JWT 派发设备任务；可在 config.js 填）
+  'musicAccount.mg.pipe.qlToken': '',    // 或填固定 JWT
+  'musicAccount.mg.pipe.androidUserMap': 'a8c6cadcb:0,a115f2b5c:10',
+
   // 网易云每日签到领奖（低风险、幂等）：云贝签到/连签奖励/黑胶乐签/成长值/已完成任务领奖
   // 与「启用账号取链」开关解耦：这是账号自身权益维护，关掉取链也应照常领。
   'musicAccount.netease.benefitsEnabled': true, // 每日签到领奖总开关

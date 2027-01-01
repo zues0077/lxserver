@@ -419,6 +419,35 @@ declare namespace LX {
     'musicAccount.mg.dailyTask.catchupWindowStart'?: string
     'musicAccount.mg.dailyTask.catchupWindowEnd'?: string
 
+    /** 咪咕每日任务流水线（miguDailyPipeline） */
+    'musicAccount.mg.pipe.enabled'?: boolean
+    'musicAccount.mg.pipe.nightMainEnabled'?: boolean
+    'musicAccount.mg.pipe.nightMainWindowStart'?: string
+    'musicAccount.mg.pipe.nightMainWindowEnd'?: string
+    'musicAccount.mg.pipe.gfSongEnabled'?: boolean
+    'musicAccount.mg.pipe.gfVideoEnabled'?: boolean
+    'musicAccount.mg.pipe.gfVideoWindowStart'?: string
+    'musicAccount.mg.pipe.gfVideoWindowEnd'?: string
+    'musicAccount.mg.pipe.qsqEnabled'?: boolean
+    'musicAccount.mg.pipe.commentEnabled'?: boolean
+    'musicAccount.mg.pipe.dailyWindowStart'?: string
+    'musicAccount.mg.pipe.dailyWindowEnd'?: string
+    'musicAccount.mg.pipe.signEnabled'?: boolean
+    'musicAccount.mg.pipe.signWindowStart'?: string
+    'musicAccount.mg.pipe.signWindowEnd'?: string
+    'musicAccount.mg.pipe.morningCatchupEnabled'?: boolean
+    'musicAccount.mg.pipe.morningCatchupFallbackTime'?: string
+    'musicAccount.mg.pipe.songCatchupEnabled'?: boolean
+    'musicAccount.mg.pipe.redeemEnabled'?: boolean
+    'musicAccount.mg.pipe.eveningClaimEnabled'?: boolean
+    'musicAccount.mg.pipe.eveningClaimWindowStart'?: string
+    'musicAccount.mg.pipe.eveningClaimWindowEnd'?: string
+    'musicAccount.mg.pipe.qlBase'?: string
+    'musicAccount.mg.pipe.qlUsername'?: string
+    'musicAccount.mg.pipe.qlPassword'?: string
+    'musicAccount.mg.pipe.qlToken'?: string
+    'musicAccount.mg.pipe.androidUserMap'?: string
+
     /** 播放层听歌时长上报（一期 wy）：总开关，默认开 */
     'musicAccount.playbackReport.enabled'?: boolean
     /** 分平台开关：{ wy: true }，一期只开 wy */
