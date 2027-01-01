@@ -310,7 +310,7 @@ async function gfClaim(cookie: string, kind: 'gfdd-song' | 'gfdd-video', itemId?
   const who = itemId || cookie.slice(-24)
   // 风控线级闸：当日该号领奖端点已被 200011 标记（或账号已熔断）——直接跳过，不再触碰
   const gate = riskLineGate('mg', who, endpoint)
-  if (gate.blocked) return { ok: false, code: '200011', detail: gate.reason || '领奖通道当日已被风控标记，跳过' }
+  if (gate.blocked) return { ok: false, code: 'risk_blocked', detail: gate.reason || '领奖通道当日已被风控标记，跳过' }
   const st = (await gfQuery(cookie))[kind]
   if (!st) return { ok: false, code: 'not_found', detail: 'query-tasks 未返回该任务' }
   if (st.time < 1200000) return { ok: true, code: 'not_full', detail: `time=${st.time}/1200000 未满额，跳过领取` }
@@ -330,16 +330,13 @@ async function gfClaim(cookie: string, kind: 'gfdd-song' | 'gfdd-video', itemId?
   if (code === '299999') {
     return { ok: true, code: 'already', detail: `taskId=${taskId} 已下架（299999），当日跳过` }
   }
-  // 200011「账户异常被封禁」= 领奖端点被风控（读态/签到正常，仅此端点拦截）：
-  // 返回码给轮级统一上报 riskGuard（记账 + 当日封线 + 账号熔断判定）
-  if (code === '200011') {
-    return { ok: false, code, detail: `taskId=${taskId} 领奖通道 200011 账户异常（读态正常，当日后续轮跳过）` }
-  }
+  // 2027-01-01 纠偏：200011 等所有非 0 失败码一律如实记录平台返回的原始 info（及必要 data 摘要），
+  // 不再把 200011 硬编码写成「账户异常」而丢掉平台原话；是否重试交给下一次查询的 time/rceiveTime 判断。
   return {
     ok: res?.statusCode === 200 && code === '000000',
     code,
     respHeaders: (res as any)?.headers || {},
-    detail: `taskId=${taskId} status=${res?.statusCode} code=${code} info=${body.info ?? '-'}`,
+    detail: `taskId=${taskId} status=${res?.statusCode} code=${code} info=${body.info ?? '-'}${body.data !== undefined ? ' data=' + JSON.stringify(body.data).slice(0, 200) : ''}`,
   }
 }
 
@@ -420,7 +417,7 @@ export async function runDailyTaskRound(opts: {
         renewCookie(item.id, cookie, r.respHeaders || {})
         // 幂等记账：not_full 不算完成（后续轮重试，刷满后能接住）；already 才算当日已办
         const ledgerOk = r.ok && r.code !== 'not_full'
-        // 风控观察：gfdd 线上报结果给 riskGuard（200011 实锤码会自动封线/升级熔断）
+        // 风控观察：200011 已不在 hard 名单，此处上报仅记录单次结果，不会封线/熔断（防再次误伤）
         if (kind.startsWith('gfdd')) {
           riskObserve('mg', item.id, kind, r.ok ? undefined : r.code, r.detail, 'inner-task-report')
         }
