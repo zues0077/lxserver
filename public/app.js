@@ -6232,8 +6232,8 @@ class App {
                 ? `<div class="music-acc-section">
                        <div class="music-acc-section-title"><span>每日流水线 · 咪咕</span></div>
                        <div style="display:flex;flex-direction:column;gap:6px;margin-top:6px;">
-                           ${mpCb('mp-enabled', '启用咪咕每日流水线总开关（开启后接管旧自由任务/补试与旧定时兑换）', mp.enabled, '关闭后回到旧的日常轮/兑换排程')}
-                           <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;padding-top:3px;">
+                           ${mpCb('mp-enabled', '启用咪咕每日流水线（接管旧自由任务/定时兑换）', mp.enabled, '关闭后回到旧的日常轮/兑换排程')}
+                           <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:nowrap;gap:8px;padding-top:3px;">
                                ${mpCb('mp-night-main-enabled', '凌晨主阶段（国风听歌→全领）', mp.nightMainEnabled, '凌晨主阶段总开关：播国风歌单补缺口→全领，再做视频与日常')}
                                ${mpWin('mp-night-s', mp.nightMainWindowStart || '00:20', 'mp-night-e', mp.nightMainWindowEnd || '01:00')}
                            </div>
@@ -6270,9 +6270,9 @@ class App {
                            <div style="padding-left:18px;">
                                ${mpCb('mp-redeem-enabled', '补差完成后自动兑换检查（+5~15分钟随机，余额/会员时效规则沿用上方 AI豆设置）', mp.redeemEnabled)}
                            </div>
-                           <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;padding-top:4px;border-top:1px dashed rgba(127,127,127,.2);">
-                               ${mpCb('mp-evening-enabled', '晚间轻补领（纯协议收待领豆，不占手机）', mp.eveningClaimEnabled, '收白天手动听歌产生的待领取档位豆')}
-                               ${mpWin('mp-evening-s', mp.eveningClaimWindowStart || '20:30', mp.eveningClaimWindowEnd || '21:00')}
+                           <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:nowrap;gap:8px;padding-top:4px;border-top:1px dashed rgba(127,127,127,.2);">
+                               ${mpCb('mp-evening-enabled', '晚间轻补领（纯HTTP不占手机）', mp.eveningClaimEnabled, '收白天手动听歌产生的待领取档位豆')}
+                               ${mpWin('mp-evening-s', mp.eveningClaimWindowStart || '20:30', 'mp-evening-e', mp.eveningClaimWindowEnd || '21:00')}
                            </div>
                            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:4px;">
                                <button type="button" class="btn btn-sm" style="font-size:.74rem;padding:.22rem .55rem;" onclick="app.runMiguPipeManual('claimAll', this)">立即全领一次</button>
