@@ -501,6 +501,16 @@ export async function runGapFillForAccount(itemId: string, opts: { includeSong?:
       notes.push(`普通7档已满(songTime=${gaps.songTimeMs}ms) 0秒跳过补播`)
     }
   }
+  // 第三步：国风视频缺口兜底（凌晨因熔断/异常未跑成时早上顺手补齐）
+  const cfg0 = getMiguPipeConfig()
+  if (cfg0.gfVideoEnabled && includeSong) {
+    gaps = await fetchMiguAccountGaps(itemId)
+    const vSec = Math.ceil(gaps.gfVideoNeedMs / 1000)
+    if (vSec > 0 && !gaps.gfVideoClaimed) {
+      const r = await enqueuePlayJob({ itemId, androidUser: user, mode: 'gf-video', seconds: vSec, label: `国风视频缺口补足${Math.round(vSec / 60)}分` })
+      notes.push(r.detail)
+    }
+  }
   // 结束前再全领兜底（executePlayJob 内部已全领过一次，此处兜 0 秒播放场景）
   await claimAllClaimable(itemId, { tag: (opts.tag || '') + '收尾全领' })
   return { detail: notes.join('；') }
@@ -527,12 +537,24 @@ export async function runGfVideoForAccounts(): Promise<void> {
 }
 
 /** 凌晨主阶段（顺序：国风听歌→全领→国风视频→全领→qsq/comment→全领；全部账号严格串行） */
-export async function runNightMain(opts: { source?: 'schedule' | 'manual'; ignoreWindow?: boolean } = {}): Promise<{ summary: string[] }> {
+export async function runNightMain(opts: { source?: 'schedule' | 'manual'; ignoreWindow?: boolean; _retry?: number } = {}): Promise<{ summary: string[] }> {
   const cfg = getMiguPipeConfig()
   if (!cfg.enabled && opts.source !== 'manual') return { summary: ['流水线总开关已关'] }
   if (!cfg.nightMainEnabled && opts.source !== 'manual') return { summary: ['凌晨主阶段开关已关'] }
   const items = store.getCookies('mg')
   const summary: string[] = []
+  // 熔断顺延：起跑遇账号风控熔断（例如熔断到 01:16 而窗口 00:30），30 分钟后自动重试（限 04:00 前且最多 6 次）
+  if (opts.source !== 'manual' && (opts._retry || 0) < 6 && items.length > 0 && riskAccountGate('mg', items[0].id).blocked) {
+    const bjHour = new Date(Date.now() + 8 * 3600_000).getUTCHours()
+    if (bjHour < 4) {
+      logStep('nightMainDefer', true, '起跑时账号风控熔断未解除，30 分钟后自动重试')
+      const t = setTimeout(() => {
+        void runNightMain({ source: 'schedule', _retry: (opts._retry || 0) + 1 }).catch(e => console.log('[任务][咪咕][pipeline] 熔断后补跑异常:', e?.message || e))
+      }, 30 * 60_000)
+      if (typeof t.unref === 'function') t.unref()
+      return { summary: ['起跑时风控熔断中，已排 30 分钟后自动重试'] }
+    }
+  }
 
   // 协议类任务（qsq/comment）单独窗口处理：仅当未启用独立窗口（dailyFollowNightMain）时才在凌晨主阶段内做
   for (let i = 0; i < items.length; i++) {
@@ -605,11 +627,20 @@ export async function runStandaloneDailyKinds(): Promise<{ summary: string[] }> 
 }
 
 /** 早上联动链：签到 → 全领 → 缺口补足 → 全领 → +5~15min 自动兑换 */
-export async function runMorningChain(opts: { source?: 'schedule' | 'manual' } = {}): Promise<{ summary: string[] }> {
+export async function runMorningChain(opts: { source?: 'schedule' | 'manual'; _retry?: number } = {}): Promise<{ summary: string[] }> {
   const cfg = getMiguPipeConfig()
   const summary: string[] = []
   const source = opts.source || 'schedule'
   if (!cfg.enabled && source !== 'manual') return { summary: ['流水线总开关已关'] }
+  const mItems = store.getCookies('mg')
+  if (source !== 'manual' && (opts._retry || 0) < 2 && mItems.length > 0 && riskAccountGate('mg', mItems[0].id).blocked) {
+    const t = setTimeout(() => {
+      void runMorningChain({ source: 'schedule', _retry: (opts._retry || 0) + 1 }).catch(e => console.log('[任务][咪咕][pipeline] 早上链补跑异常:', e?.message || e))
+    }, 30 * 60_000)
+    if (typeof t.unref === 'function') t.unref()
+    logStep('morningDefer', true, '签到时风控熔断未解除，30 分钟后自动重试')
+    return { summary: ['风控熔断中，已排 30 分钟后重试'] }
+  }
 
   if (cfg.signEnabled || source === 'manual') {
     const signs = await runMiguDailySigns({ source: source === 'manual' ? 'manual' : 'schedule' })
