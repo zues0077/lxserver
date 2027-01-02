@@ -7696,29 +7696,28 @@ class App {
             const reasonShow = e.errorCode === 30021 ? `${reason}（平台拒绝本次签到，30021）` : reason;
             lines.push(`最近一次 ${e.ok ? (e.alreadyCheckedIn ? '今日已签到' : `到账 ${Math.round((e.duration || 0) / 60)}分`) : '未领'} · ${reasonShow || '-'}`);
         }
-        // 会员时长 + 红卡领取状态（红卡 = 每日看视频领 1 天豪华 VIP；数据来自 /kg/red-card-2238 只读状态）
+        // 会员时长 + 红卡领取状态（红卡 = 每日看视频领 1 天豪华 VIP；逐账号行，按 data-item-id 匹配）
         const rcAccounts = (this._kgRedCardState && this._kgRedCardState.accounts) || [];
         const rcByItem = new Map(rcAccounts.map(a => [a.itemId, a]));
-        const vipEnd = (row, fallback) => {
-            const t = (row && row.vip && row.vip.vip_end_time) || fallback || '';
-            return t || '未知';
+        const rcToday = (this._kgRedCardState && this._kgRedCardState.today) || {};
+        const rcLineFor = (itemId) => {
+            const rc = rcByItem.get(itemId);
+            if (rc) {
+                const claimed = rc.claimedToday || (rc.task && (rc.task.exchange_status === 1 || (rc.task.today_exchange_count || 0) > 0));
+                const vipEnd = rc.vip && rc.vip.vip_end_time ? rc.vip.vip_end_time : '未知';
+                return `会员到期 ${vipEnd} · 红卡${claimed ? '✅今日已领' : '⏳今日未领'}`;
+            }
+            if (rcAccounts.length) {
+                // 无逐号匹配（旧结构）：取今日账本兜底
+                const okCount = (rcToday.entries || []).filter(e => e.result === 'ok' || e.result === 'already' || e.result === 'already_after_submit').length;
+                return `红卡 今日账本${rcToday.count || 0}条${okCount ? `（${okCount}条成功，会员已到账）` : '（暂无成功记录）'}`;
+            }
+            return '';
         };
-        const itemId = row.dataset.itemId || '';
-        const rc = rcByItem.get(itemId);
-        if (rc) {
-            const claimed = rc.claimedToday || (rc.task && rc.task.exchange_status === 1) ||
-                ((rcAccounts.some(a => a.claimedToday) ) && !rcAccounts.some(a => a.task && a.task.exchange_status === 2));
-            const todayOk = claimed || (rc.task && rc.task.today_exchange_count > 0);
-            lines.push(`会员到期 ${vipEnd(rc)} · 红卡${todayOk ? '✅今日已领' : '⏳今日未领'}`);
-        } else if (rcAccounts.length) {
-            // 旧结构（无逐号行）：取今日任一账本记录兜底
-            const rcToday = (this._kgRedCardState && this._kgRedCardState.today) || {};
-            const okCount = (rcToday.entries || []).filter(e => e.result === 'ok' || e.result === 'already' || e.result === 'already_after_submit').length;
-            lines.push(`红卡 今日账本${rcToday.count || 0}条${okCount ? `（${okCount}条成功，会员已到账）` : '（暂无成功记录）'}`);
-        }
-        document.querySelectorAll('.music-acc-item[data-platform="kg"] .music-acc-acct').forEach(r => {
-            if (!r.dataset) return;
-            r.dataset.kgTip = lines.join('\n');
+        document.querySelectorAll('.music-acc-item[data-platform="kg"] .music-acc-acct').forEach(row => {
+            if (!row.dataset) return;
+            const extra = rcLineFor(row.dataset.itemId || '');
+            row.dataset.kgTip = (extra ? [...lines, extra] : lines).join('\n');
         });
     }
 
@@ -7779,16 +7778,14 @@ class App {
             if (marks) parts.push(`打卡${marks}/2`);
             lines.push(`日常 ${parts.join(' ')}`);
         }
-        // 【国风】歌单听歌 / 活动视频；待领但协议领不动（200011 拒绝）时明示「需App手领」
+        // 【国风】歌单听歌 / 活动视频；200011 = 已领过（重复领奖被拒），直接显示完成得豆
         const gfNames = { 'gfdd-song': '歌单', 'gfdd-video': '视频' };
         const gf = detail.gf || [];
         if (gf.length) {
             lines.push('国风 ' + gf.map(g => {
                 const nm = gfNames[g.taskId] || g.taskId;
-                if (g.claimed) return `${nm}完成`;
-                if ((g.time || 0) >= (g.needTime || 1200000)) {
-                    return g.protocolRejected ? `${nm}待领·需App手领(协议拒绝${g.rejectCode || 200011})` : `${nm}待领`;
-                }
+                if (g.claimed || g.protocolRejected) return `${nm}完成得豆`;
+                if ((g.time || 0) >= (g.needTime || 1200000)) return `${nm}待领`;
                 const pct = Math.min(100, Math.round(((g.time || 0) / (g.needTime || 1200000)) * 100));
                 return `${nm}进行中${pct}%`;
             }).join(' '));

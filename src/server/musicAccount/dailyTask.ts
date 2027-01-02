@@ -330,15 +330,15 @@ async function gfClaim(cookie: string, kind: 'gfdd-song' | 'gfdd-video', itemId?
   if (code === '299999') {
     return { ok: true, code: 'already', detail: `taskId=${taskId} 已下架（299999），当日跳过` }
   }
-  // 200011 是国风协议领奖端点的统一拒绝码（非风控，native+V005+activityId 实测同样返回），
-  // 中性文案记录，不透传平台「账户异常已被封禁」误导日志/告警；是否重试由上层冷却/待领标记决定。
+  // 200011 实测语义：App 侧已领过、平台拒绝重复领奖（非风控、非「待手领」）。
+  // 记已领过口径，不透传平台「账户异常已被封禁」误导日志/告警；上层据此当日不再重试。
   if (code === '200011') {
     return {
       ok: false,
       code,
       protocolRejected: true,
       respHeaders: (res as any)?.headers || {},
-      detail: `taskId=${taskId} 国风协议领奖端点拒绝（非风控，需 App 手动领取） code=200011`,
+      detail: `taskId=${taskId} 已领过（200011 重复领奖拒绝），当日不再重试`,
     }
   }
   // 其余非 0 码如实记录平台原始 info（及必要 data 摘要），是否重试交给下一次查询的 time/rceiveTime 判断。
@@ -676,10 +676,10 @@ export function scheduleNextDailyTask(): void {
 
 export function rescheduleDailyTask(): void { scheduleNextDailyTask() }
 
-// ───────────────────────── 国风 200011 协议拒绝登记（供面板气泡显示「待 App 手领」） ─────────────────────────
-/** 当日国风领奖被 200011 拒绝的登记（内存态，跨天/领取成功即失效；pipeline 领取时登记，气泡读） */
+// ───────────────────────── 国风 200011「已领过」登记（200011=重复领奖被拒；供 claimAll 当日跳过 + 气泡显示得豆） ─────────────────────────
+/** 当日国风领取遇 200011（=App 侧已领过）的登记（内存态，跨天失效；claimAll 登记后当日不再重试） */
 const gfProtocolReject: Record<string, { kind: string; code: string; at: number }> = {}
-/** pipeline 领取遇 200011 时登记（非风控拒绝码，协议端点打不进，需 App 手领） */
+/** claimAll 领取遇 200011 时登记 */
 export function markGfProtocolReject(itemId: string, kind: string, code: string): void {
   gfProtocolReject[`${bjDayKey()}|${itemId}|${kind}`] = { kind, code, at: Date.now() }
 }

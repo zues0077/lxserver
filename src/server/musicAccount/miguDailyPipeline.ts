@@ -28,7 +28,7 @@ import { riskAccountGate, riskLineGate } from './riskGuard'
 import { notify } from './notify.js'
 import { fetchMiguAiBeanTasks, fetchMiguAiBeanBalance, claimMiguTierRewards, phoneFromLabel } from './miguAiBean'
 import { claimMiguAiBean, runMiguDailySigns } from './miguAiBeanSchedule'
-import { runMgProtocolDailyKind, claimMiguGfTask, queryMiguGfTasks, markGfProtocolReject } from './dailyTask'
+import { runMgProtocolDailyKind, claimMiguGfTask, queryMiguGfTasks, markGfProtocolReject, getGfProtocolRejectToday } from './dailyTask'
 
 const LEDGER_FILE = 'migu-pipeline-ledger.json'
 const TIMEOUT = 15000
@@ -320,15 +320,20 @@ export async function claimAllClaimable(itemId: string, opts: { source?: 'schedu
     for (const k of ['gfdd-song', 'gfdd-video'] as const) {
       const st = gf[k]
       if (st && st.time >= (st.needTime || GF_DEFAULT_NEED_MS) && st.rceiveTime === 0) {
+        // 200011 = 已领过（重复领奖被拒）：当日登记后直接跳过，不再打端点
+        if (getGfProtocolRejectToday(itemId)[k]) {
+          out.details.push(`${k}: 已领过（200011 重复领奖拒绝），当日不再重试`)
+          continue
+        }
         if (gfRejectCooldownActive(itemId, k, st)) {
-          out.details.push(`${k}: 协议领奖拒绝冷却中（非风控，待 App 手领或冷却后再试）`)
+          out.details.push(`${k}: 领取冷却中（稍后自动重试）`)
           continue
         }
         const r = await claimMiguGfTask(k, itemId, opts.source || 'schedule')
         if (r.code === '200011') {
           gfRejectMark(itemId, k, st, r.code)
           markGfProtocolReject(itemId, k, r.code)
-          out.details.push(`${k}: 待 App 手领（协议端点拒绝 200011，非风控，30min 后或满额进展时自动重试）`)
+          out.details.push(`${k}: 已领过（200011 重复领奖拒绝），当日不再重试`)
         } else {
           if (r.ok && r.code !== 'not_full') gfRejectClear(itemId, k)
           out.details.push(`${k}: ok=${r.ok} ${r.code || ''} ${r.detail || ''}`)
