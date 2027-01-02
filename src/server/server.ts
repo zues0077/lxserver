@@ -15085,6 +15085,9 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             kgCheckInState: await musicAccount.getKugouStdCheckInState(),
             // 酷狗标准版积分档位领奖：配置（供面板设置区回填）
             kgH5Claim: musicAccount.getKugouH5ClaimConfig(),
+            // 酷狗标准版福利红卡 2238：配置 + 今日状态（供面板回填/悬停气泡）
+            kgRedCard: musicAccount.getKugouStdRedCardConfig(),
+            kgRedCardState: await musicAccount.getKugouStdRedCardState(),
             // 咪咕日常任务：配置 + 四组窗口（供面板设置区回填）
             mgDailyTask: {
               enabled: musicAccount.getDailyTaskConfig().enabled,
@@ -15562,6 +15565,27 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               global.lx.config['musicAccount.kg.h5Claim.maxLevelsPerRun'] = Math.min(12, Math.max(1, Math.floor(patch.kgH5ClaimMaxLevelsPerRun)))
             }
             if (kgH5ClaimDirty) musicAccount.rescheduleKugouStdH5Claim()
+
+            // 酷狗标准版福利红卡 2238：enabled / startHour / accountGap / submitInterval，改完立即重排
+            let kgRedCardDirty = false
+            if (typeof patch.kgRedCardEnabled === 'boolean') {
+              global.lx.config['musicAccount.kg.redCard.enabled'] = patch.kgRedCardEnabled
+              kgRedCardDirty = true
+            }
+            if (typeof patch.kgRedCardStartHour === 'number' && Number.isFinite(patch.kgRedCardStartHour)) {
+              global.lx.config['musicAccount.kg.redCard.startHour'] = Math.min(23, Math.max(0, Math.floor(patch.kgRedCardStartHour)))
+              kgRedCardDirty = true
+            }
+            if (typeof patch.kgRedCardAccountGapMinSeconds === 'number' && Number.isFinite(patch.kgRedCardAccountGapMinSeconds)) {
+              global.lx.config['musicAccount.kg.redCard.accountGapMinSeconds'] = Math.min(3600, Math.max(5, Math.floor(patch.kgRedCardAccountGapMinSeconds)))
+            }
+            if (typeof patch.kgRedCardAccountGapMaxSeconds === 'number' && Number.isFinite(patch.kgRedCardAccountGapMaxSeconds)) {
+              global.lx.config['musicAccount.kg.redCard.accountGapMaxSeconds'] = Math.min(7200, Math.max(5, Math.floor(patch.kgRedCardAccountGapMaxSeconds)))
+            }
+            if (typeof patch.kgRedCardSubmitIntervalSec === 'number' && Number.isFinite(patch.kgRedCardSubmitIntervalSec)) {
+              global.lx.config['musicAccount.kg.redCard.submitIntervalSec'] = Math.min(60, Math.max(3, Math.floor(patch.kgRedCardSubmitIntervalSec)))
+            }
+            if (kgRedCardDirty) musicAccount.rescheduleKugouStdRedCard()
 
             // 咪咕日常任务（dailyTask）：开关 + 四组窗口（noon/night 打卡窗、free/catchup 补试窗），改完立即重排
             let mgDailyTaskDirty = false
@@ -16101,6 +16125,35 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         })
         return
       }
+      // 告警中心：当前冷却/计数/静默条目（只读）
+      if (pathname === '/api/music/accounts/notify/agg' && req.method === 'GET') {
+        const auth = req.headers['x-frontend-auth']
+        if (auth !== global.lx.config['admin.password']) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ success: true, data: musicAccount.getNotifyAggState() }))
+        return
+      }
+      // 告警中心：标记已阅 → 同类静默至次日 08:00
+      if (pathname === '/api/music/accounts/notify/mute' && req.method === 'POST') {
+        const auth = req.headers['x-frontend-auth']
+        if (auth !== global.lx.config['admin.password']) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        void readBody(req).then(raw => {
+          let body: any = {}
+          try { body = raw ? JSON.parse(raw) : {} } catch { /* 忽略 */ }
+          const r = musicAccount.muteAlreadyRead(String(body.category || ''), String(body.title || ''))
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: true, data: r }))
+        })
+        return
+      }
       if (pathname === '/api/music/accounts/notify/report' && req.method === 'POST') {
         const auth = req.headers['x-frontend-auth']
         if (auth !== global.lx.config['admin.password']) {
@@ -16171,6 +16224,47 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         void musicAccount.claimKugouH5ActOnce({ source: 'manual' })
           .then(data => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ success: true, data })) })
           .catch((e: any) => { res.writeHead(500, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ success: false, error: e?.message || String(e) })) })
+        return
+      }
+
+      // 酷狗标准版福利红卡 2238：读状态（GET 只读，不发任何领取/兑换请求）
+      if (pathname === '/api/music/accounts/kg/red-card-2238' && req.method === 'GET') {
+        const auth = req.headers['x-frontend-auth']
+        if (auth !== global.lx.config['admin.password']) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        void musicAccount.getKugouStdRedCardState()
+          .then(data => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ success: true, data })) })
+          .catch((e: any) => { res.writeHead(500, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ success: false, error: e?.message || String(e) })) })
+        return
+      }
+      // 酷狗标准版福利红卡 2238：手动领一次（body 可选 {itemId}，缺省遍历全账号）
+      if (pathname === '/api/music/accounts/kg/red-card-2238/claim' && req.method === 'POST') {
+        const auth = req.headers['x-frontend-auth']
+        if (auth !== global.lx.config['admin.password']) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        let bodyItemId: string | undefined
+        try {
+          const chunks: Buffer[] = []
+          req.on('data', (c: Buffer) => chunks.push(c))
+          req.on('end', () => {
+            try {
+              const body = JSON.parse(Buffer.concat(chunks).toString('utf-8') || '{}')
+              if (body && typeof body.itemId === 'string' && body.itemId) bodyItemId = body.itemId
+            } catch { /* 空 body 或非 JSON：走全账号遍历 */ }
+            void musicAccount.claimKugouStdRedCardOnce({ source: 'manual', itemId: bodyItemId })
+              .then(data => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ success: true, data })) })
+              .catch((e: any) => { res.writeHead(500, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ success: false, error: e?.message || String(e) })) })
+          })
+        } catch (e: any) {
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, error: e?.message || String(e) }))
+        }
         return
       }
 
@@ -17863,6 +17957,12 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
       musicAccount.scheduleNextKugouH5Claim()
     } catch (e: any) {
       console.warn('[平台账号] 酷狗标准版积分领奖启动失败（不影响服务运行）:', e?.message || e)
+    }
+    // 酷狗标准版福利红卡 2238（默认开，开了才排程；风控/凭据熔断模块内自管）
+    try {
+      musicAccount.scheduleNextKugouStdRedCard()
+    } catch (e: any) {
+      console.warn('[平台账号] 酷狗标准版红卡启动失败（不影响服务运行）:', e?.message || e)
     }
     // 咪咕 AI豆自动兑换（默认关，开了才排程）
     try {

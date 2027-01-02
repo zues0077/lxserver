@@ -1154,7 +1154,7 @@
                                                 placeholder="已设置，留空则不修改" autocomplete="off" />
                                             <small class="config-hint">在
                                                 <a href="https://www.pushplus.plus/" target="_blank" rel="noopener">pushplus.plus</a>
-                                                微信扫码登录后复制 token（一对一推送需实名）。同类事件 10 分钟窗口内自动聚合，不会刷屏。</small>
+                                                微信扫码登录后复制 token（一对一推送需实名）。同类事件 30 分钟冷却窗口内自动聚合；已知告警可在下方「告警中心」点「已阅」，静默至次日 08:00 不再打扰。</small>
                                         </div>
                                         <div class="config-subhead">推送类目（勾选才推）</div>
                                         <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px 16px;">
@@ -1187,6 +1187,11 @@
                                             <button type="button" class="btn-secondary" id="notify-test-btn"
                                                 onclick="app.testNotifyPush(this)">发送测试消息</button>
                                             <small class="config-hint">先点上方「保存」，再点测试（测试不走类目开关，配置了 token 即发）</small>
+                                        </div>
+                                        <div class="config-field" style="margin-top:12px;">
+                                            <button type="button" class="btn-secondary" onclick="app.loadNotifyAgg()">刷新告警中心</button>
+                                            <small class="config-hint">同类告警 30 分钟冷却 + 当日推送上限 3 条；「已阅」后同类静默至次日 08:00，不再打扰微信</small>
+                                            <div id="notify-agg-list" style="margin-top:8px;font-size:12px;opacity:.85;">点「刷新告警中心」查看当前冷却/静默条目</div>
                                         </div>
                                     </div>
                                 </div>

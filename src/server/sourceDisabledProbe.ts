@@ -158,34 +158,27 @@ const readSourcesManifest = (owner: string): { path: string; sources: any[] } =>
  * 跑一轮「停用源复检」。任务调度入口（也是 probe-now 手动触发的复用点）。
  * `only` 指定则只探这些源（owner_id），用于测试与手动触发。
  */
+const RESULT_TEMPLATE: DisabledProbeRunResult = {
+    startedAt: 0, durationMs: 0, sourcesChecked: 0, enabledCount: 0,
+    markedDeadCount: 0, trashedCount: 0, skippedThrottled: 0, skippedAfterImport: 0, message: '',
+}
+
 export async function runDisabledSourceProbe(options: { only?: Array<{ owner: string; id: string }> } = {}): Promise<DisabledProbeRunResult> {
     const startedAt = Date.now()
     const conf = configOf()
-    const empty: DisabledProbeRunResult = {
-        startedAt, durationMs: 0, sourcesChecked: 0, enabledCount: 0,
-        markedDeadCount: 0, trashedCount: 0, skippedThrottled: 0, skippedAfterImport: 0, message: '',
-    }
+    const empty: DisabledProbeRunResult = { ...RESULT_TEMPLATE, startedAt }
     if (!conf.enabled) return { ...empty, message: '巡检已关闭' }
     if (!conf.restoreIntervalMinutes) return { ...empty, message: '复检间隔为 0，停用源复检不执行' }
 
     beginHostActivity('sourceDisabledProbe', '停用源复检中')
     try {
-      return await runDisabledSourceProbeInner()
+      return await _runDisabledSourceProbeInner(conf, options, startedAt)
     } finally {
       endHostActivity('sourceDisabledProbe')
     }
 }
 
-const runDisabledSourceProbeInner = async (options: { only?: Array<{ owner: string; id: string }> } = {}): Promise<DisabledProbeRunResult> => {
-    const startedAt = Date.now()
-    const conf = configOf()
-    const empty: DisabledProbeRunResult = {
-        startedAt, durationMs: 0, sourcesChecked: 0, enabledCount: 0,
-        markedDeadCount: 0, trashedCount: 0, skippedThrottled: 0, skippedAfterImport: 0, message: '',
-    }
-    if (!conf.enabled) return { ...empty, message: '巡检已关闭' }
-    if (!conf.restoreIntervalMinutes) return { ...empty, message: '复检间隔为 0，停用源复检不执行' }
-
+const _runDisabledSourceProbeInner = async (conf: ReturnType<typeof configOf>, options: { only?: Array<{ owner: string; id: string }> } = {}, startedAt: number = Date.now()): Promise<DisabledProbeRunResult> => {
     markSourceBusy(conf.timeoutMs * 4)
 
     // 收集候选：enabled=false 且标签为 after-import / probe-dead 的条目
@@ -221,7 +214,7 @@ const runDisabledSourceProbeInner = async (options: { only?: Array<{ owner: stri
         }
     }
 
-    const result: DisabledProbeRunResult = { ...empty, startedAt, sourcesChecked: candidates.length, skippedAfterImport }
+    const result: DisabledProbeRunResult = { ...RESULT_TEMPLATE, startedAt, sourcesChecked: candidates.length, skippedAfterImport }
 
     if (!candidates.length) {
         result.durationMs = Date.now() - startedAt

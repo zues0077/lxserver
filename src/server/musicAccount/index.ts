@@ -2395,7 +2395,12 @@ export type { KugouStdCheckInConfig, KugouStdCheckInState } from './kugouStdFree
 export { claimKugouH5ActOnce, getKugouH5ClaimState, runKugouH5ClaimRound, scheduleNextKugouH5Claim, rescheduleKugouStdH5Claim, getKugouH5ClaimConfig } from './kugouStdH5Claim'
 export type { KugouH5ClaimConfig, KugouH5ClaimState } from './kugouStdH5Claim'
 export { pickClaimableLevels } from './kugouStdH5ActPick'
+// ---- 酷狗标准版福利红卡 2238（看视频领 1 天豪华 VIP，纯协议） ----
+export { getKugouStdRedCardConfig, claimKugouStdRedCardOnce, runKugouStdRedCardRound, scheduleNextKugouStdRedCard, rescheduleKugouStdRedCard, getKugouStdRedCardState } from './kugouStdRedCard'
+export type { KugouStdRedCardConfig } from './kugouStdRedCard'
 export { getNotifyConfigPublic, sendTestNotify, reportScriptEvent, startNotifyFlush, notify } from './notify'
+// ---- 告警中心：降噪/已阅静默 ----
+export { notifyMuteUntil, muteAlreadyRead, getNotifyAggState } from './notify'
 export { fetchKugouH5ActList, claimKugouH5ActLevel, kgH5AuthSign, kgH5UrlSignature } from './resolvers/kugouStdH5Act'
 export type { KugouH5ActList, KugouH5ClaimResult } from './resolvers/kugouStdH5Act'
 

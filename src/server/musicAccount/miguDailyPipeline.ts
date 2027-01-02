@@ -35,6 +35,20 @@ const TIMEOUT = 15000
 /** 普通听歌满额兜底毫秒（当任务表为空/读取异常时使用；正常取 tasks 最大 needTime，实测 SONG_7=1785000ms） */
 const DEFAULT_SONG_NEED_MS = 1785000
 const GF_DEFAULT_NEED_MS = 1200000
+/** 国风协议领奖 200011 冷却：同账号+kind 同一满额状态下 30 分钟内不重复打端点（非放弃，冷却后或满额进展时继续自动试） */
+const GF_REJECT_COOLDOWN_MS = 30 * 60_000
+const gfRejectState = new Map<string, { until: number; fullTime: number; code: string }>()
+function gfRejectKey(itemId: string, kind: string): string { return `${bjDayKey()}|${itemId}|${kind}` }
+function gfRejectCooldownActive(itemId: string, kind: string, st: { time: number }): boolean {
+  const v = gfRejectState.get(gfRejectKey(itemId, kind))
+  return !!(v && Date.now() < v.until && v.fullTime === st.time)
+}
+function gfRejectMark(itemId: string, kind: string, st: { time: number }, code: string): void {
+  gfRejectState.set(gfRejectKey(itemId, kind), { until: Date.now() + GF_REJECT_COOLDOWN_MS, fullTime: st.time, code })
+}
+function gfRejectClear(itemId: string, kind: string): void {
+  gfRejectState.delete(gfRejectKey(itemId, kind))
+}
 
 function config(): any { return (global as any).lx?.config || {} }
 
@@ -306,11 +320,22 @@ export async function claimAllClaimable(itemId: string, opts: { source?: 'schedu
     for (const k of ['gfdd-song', 'gfdd-video'] as const) {
       const st = gf[k]
       if (st && st.time >= (st.needTime || GF_DEFAULT_NEED_MS) && st.rceiveTime === 0) {
+        if (gfRejectCooldownActive(itemId, k, st)) {
+          out.details.push(`${k}: 协议领奖拒绝冷却中（非风控，待 App 手领或冷却后再试）`)
+          continue
+        }
         const r = await claimMiguGfTask(k, itemId, opts.source || 'schedule')
-        out.details.push(`${k}: ok=${r.ok} ${r.code || ''} ${r.detail || ''}`)
-        if (r.ok) out.gfClaimed.push(k)
+        if (r.code === '200011') {
+          gfRejectMark(itemId, k, st, r.code)
+          out.details.push(`${k}: 待 App 手领（协议端点拒绝 200011，非风控，30min 后或满额进展时自动重试）`)
+        } else {
+          if (r.ok && r.code !== 'not_full') gfRejectClear(itemId, k)
+          out.details.push(`${k}: ok=${r.ok} ${r.code || ''} ${r.detail || ''}`)
+          if (r.ok) out.gfClaimed.push(k)
+        }
         await sleep(rand(3000, 8000))
       } else if (st) {
+        if (st.rceiveTime > 0) gfRejectClear(itemId, k)
         out.details.push(`${k}: 未满足领取条件 time=${st.time} rceiveTime=${st.rceiveTime}`)
       }
     }
@@ -472,47 +497,79 @@ export function reportPipeCallback(body: { token?: string; ok?: boolean; detail?
 // ───────────────────────── 业务阶段函数（可单阶段手动触发） ─────────────────────────
 
 /** 单账号缺口补足：国风缺口 + 普通 songTime 缺口；返回播了多少秒 */
-export async function runGapFillForAccount(itemId: string, opts: { includeSong?: boolean; tag?: string } = {}): Promise<{ detail: string }> {
+export async function runGapFillForAccount(itemId: string, opts: { includeSong?: boolean; tag?: string; maxRounds?: number } = {}): Promise<{ detail: string }> {
   const includeSong = opts.includeSong !== false
+  const maxRounds = Math.min(3, Math.max(1, Number(opts.maxRounds) || 3))
   const items = store.getCookies('mg')
   const idx = Math.max(0, items.findIndex(i => i.id === itemId))
   const user = resolveAndroidUser(itemId, idx, items, getMiguPipeConfig())
-  let gaps = await fetchMiguAccountGaps(itemId)
   const notes: string[] = []
+  let gaps = await fetchMiguAccountGaps(itemId)
   if (!gaps.ok) return { detail: `进度读取失败：${gaps.error || '-'}` }
 
-  // 第一步：国风听歌缺口
-  const gfSongSec = Math.ceil(gaps.gfSongNeedMs / 1000)
-  if (gfSongSec > 0) {
-    const r = await enqueuePlayJob({ itemId, androidUser: user, mode: 'gf-song', seconds: gfSongSec, label: `国风听歌补缺口${Math.round(gfSongSec / 60)}分(${opts.tag || ''})` })
-    notes.push(r.detail)
-  } else {
-    notes.push(`国风听歌已达标/已领(gf.time=${gaps.gfSongTimeMs})无需播放`)
-  }
-
-  // 第二步：普通 songTime 缺口（重读账本，国风 20 分钟可能已经喂满普通 7 档）
-  if (includeSong) {
-    gaps = await fetchMiguAccountGaps(itemId)
-    const songSec = Math.ceil(gaps.songNeedMs / 1000)
-    if (songSec > 0) {
-      const r = await enqueuePlayJob({ itemId, androidUser: user, mode: 'gf-song', seconds: songSec, label: `普通听歌缺口补足${Math.round(songSec / 60)}分` })
+  for (let round = 1; round <= maxRounds; round++) {
+    const tag = `${opts.tag || '缺口补足'}${round > 1 ? `·补第${round}轮` : ''}`
+    const before = gaps
+    // 第一步：国风听歌缺口
+    const gfSongSec = Math.ceil(before.gfSongNeedMs / 1000)
+    if (gfSongSec > 0) {
+      const r = await enqueuePlayJob({ itemId, androidUser: user, mode: 'gf-song', seconds: gfSongSec, label: `国风听歌补缺口${Math.round(gfSongSec / 60)}分(${tag})` })
       notes.push(r.detail)
     } else {
-      notes.push(`普通7档已满(songTime=${gaps.songTimeMs}ms) 0秒跳过补播`)
+      notes.push(`国风听歌已达标/已领(gf.time=${before.gfSongTimeMs})无需播放`)
     }
-  }
-  // 第三步：国风视频缺口兜底（凌晨因熔断/异常未跑成时早上顺手补齐）
-  const cfg0 = getMiguPipeConfig()
-  if (cfg0.gfVideoEnabled && includeSong) {
+
+    // 第二步：普通 songTime 缺口（重读账本，国风 20 分钟可能已经喂满普通 7 档）
+    if (includeSong) {
+      gaps = await fetchMiguAccountGaps(itemId)
+      const songSec = Math.ceil(gaps.songNeedMs / 1000)
+      if (songSec > 0) {
+        const r = await enqueuePlayJob({ itemId, androidUser: user, mode: 'gf-song', seconds: songSec, label: `普通听歌缺口补足${Math.round(songSec / 60)}分(${tag})` })
+        notes.push(r.detail)
+      } else {
+        notes.push(`普通7档已满(songTime=${gaps.songTimeMs}ms) 0秒跳过补播`)
+      }
+    }
+    // 第三步：国风视频缺口兜底（凌晨因熔断/异常未跑成时早上顺手补齐）
+    const cfg0 = getMiguPipeConfig()
+    if (cfg0.gfVideoEnabled && includeSong) {
+      gaps = await fetchMiguAccountGaps(itemId)
+      const vSec = Math.ceil(gaps.gfVideoNeedMs / 1000)
+      if (vSec > 0 && !gaps.gfVideoClaimed) {
+        const r = await enqueuePlayJob({ itemId, androidUser: user, mode: 'gf-video', seconds: vSec, label: `国风视频缺口补足${Math.round(vSec / 60)}分(${tag})` })
+        notes.push(r.detail)
+      }
+    }
+    // 回读校验：对比本轮起跑缺口与当前缺口，判断是否发生计次折损
+    await claimAllClaimable(itemId, { tag: tag + '收尾全领' })
+    const after = await fetchMiguAccountGaps(itemId)
+    if (!after.ok) {
+      notes.push('回读任务表失败，停止补轮')
+      break
+    }
+    gaps = after
+    const remaining = Math.ceil((gaps.songNeedMs + gaps.gfSongNeedMs + (cfg0.gfVideoEnabled && includeSong && !gaps.gfVideoClaimed ? gaps.gfVideoNeedMs : 0)) / 1000)
+    if (remaining <= 0) {
+      notes.push(`回读校验通过：全部缺口已清（songTime=${gaps.songTimeMs}ms）`)
+      break
+    }
+    // 若本轮仅派 0 秒（无需播放却仍有缺口，多为领奖/权限或接口口径异常），重派不会改善，直接停
+    const dispatched = notes.some(n => n.includes('派单') || n.includes('完成:'))
+    if (!dispatched || round >= maxRounds) {
+      if (remaining > 0) {
+        logStep('gapFillIncomplete', false, `补满${round}轮后仍余 ${remaining}s（songNeed=${gaps.songNeedMs}ms gfSongNeed=${gaps.gfSongNeedMs}ms gfVideoNeed=${gaps.gfVideoNeedMs}ms）`, itemId)
+        notes.push(`回读校验：${round}轮后仍余 ${remaining}s，已留痕停手防空转`)
+      }
+      break
+    }
+    // 计次折损/结算延迟：等待 5~8 分钟让平台结算，再派下一轮
+    const waitMs = rand(5 * 60_000, 8 * 60_000)
+    logStep('gapFillRecheck', true, `第${round}轮回读仍余 ${remaining}s（songTime=${gaps.songTimeMs}ms），${Math.round(waitMs / 60000)}分后补第${round + 1}轮`, itemId)
+    notes.push(`回读校验余 ${remaining}s，${Math.round(waitMs / 60000)}分后补下一轮`)
+    await sleep(waitMs)
     gaps = await fetchMiguAccountGaps(itemId)
-    const vSec = Math.ceil(gaps.gfVideoNeedMs / 1000)
-    if (vSec > 0 && !gaps.gfVideoClaimed) {
-      const r = await enqueuePlayJob({ itemId, androidUser: user, mode: 'gf-video', seconds: vSec, label: `国风视频缺口补足${Math.round(vSec / 60)}分` })
-      notes.push(r.detail)
-    }
+    if (!gaps.ok) break
   }
-  // 结束前再全领兜底（executePlayJob 内部已全领过一次，此处兜 0 秒播放场景）
-  await claimAllClaimable(itemId, { tag: (opts.tag || '') + '收尾全领' })
   return { detail: notes.join('；') }
 }
 
@@ -654,8 +711,13 @@ export async function runMorningChain(opts: { source?: 'schedule' | 'manual'; _r
     const items = store.getCookies('mg')
     for (let i = 0; i < items.length; i++) {
       const item = items[i]
-      const r = await runGapFillForAccount(item.id, { includeSong: cfg.songCatchupEnabled, tag: '早上缺口补足' })
-      summary.push(`${item.label || item.id} 早上补差: ${r.detail}`)
+      try {
+        const r = await runGapFillForAccount(item.id, { includeSong: cfg.songCatchupEnabled, tag: '早上缺口补足' })
+        summary.push(`${item.label || item.id} 早上补差: ${r.detail}`)
+      } catch (e: any) {
+        logStep('morningCatchupError', false, `${item.label || item.id} 补差异常：${e?.message || e}`, item.id)
+        summary.push(`${item.label || item.id} 早上补差异常: ${e?.message || e}`)
+      }
       if (i < items.length - 1) await sleep(rand(60_000, 120_000))
     }
     logStep('morningCatchup', true, summary.join(' | '))
@@ -672,6 +734,7 @@ export async function runMorningChain(opts: { source?: 'schedule' | 'manual'; _r
     if (typeof t.unref === 'function') t.unref()
     summary.push(`已排 ${Math.round(delay / 60000)} 分钟后自动兑换`)
   }
+  logStep('morningChain', true, summary.join(' | ') || '早上链完成')
   return { summary }
 }
 
@@ -744,6 +807,64 @@ export function scheduleNextMiguPipe(): void {
     scheduleSlot('eveningClaim', nextWindowOccur(cfg.eveningClaimWindowStart, cfg.eveningClaimWindowEnd, now),
       () => runEveningClaim(), '晚间轻补领')
   }
+  // 6. 重启自愈：启动/重排时若早间窗口已过且当日早上链未成功执行（热补丁重启打断了早间场），
+  //    延迟 5~10 分钟补跑一次；hasStepToday('morningChain') 作幂等闸，避免与正常轮重复。
+  if (cfg.enabled && (cfg.signEnabled || cfg.morningCatchupEnabled)) {
+    const windowEnd = [cfg.signWindowEnd || cfg.signWindowStart, cfg.morningCatchupFallbackTime]
+      .filter(Boolean)
+      .map(s => {
+        const hhmm = String(s).match(/^(\d{1,2}):(\d{2})$/)
+        if (!hhmm) return 0
+        const bj = new Date(now + 8 * 3600_000)
+        bj.setUTCHours(Number(hhmm[1]), Number(hhmm[2]), 0, 0)
+        return bj.getTime() - 8 * 3600_000
+      })
+      .reduce((a, b) => Math.max(a, b), 0)
+    if (windowEnd && now > windowEnd && !hasStepToday('morningChain') && !hasStepToday('morningSelfHealArmed')) {
+      const delay = rand(5 * 60_000, 10 * 60_000)
+      logStep('morningSelfHealArmed', true, `早间窗已过（${new Date(windowEnd + 8 * 3600_000).toISOString().slice(11, 16)}BJ）且当日无早上链成功记录，${Math.round(delay / 60000)}分后自动补跑（当日仅排一次，后续重启不再推迟）`)
+      const t = setTimeout(() => {
+        void runMorningChain({ source: 'schedule' }).catch(e => console.log('[任务][咪咕][pipeline] 早间自愈补跑异常:', e?.message || e))
+      }, delay)
+      if (typeof t.unref === 'function') t.unref()
+    }
+  }
+  // 7. 状态驱动欠账自愈：窗过且当日欠账才补，不盲目触发写接口
+  //    7a) 凌晨主阶段失败自愈：窗过 + 当日无 nightMain 成功 → 补一次（限 1 次/日）
+  if (cfg.nightMainEnabled) {
+    const windowEnd = hhmmMin(cfg.nightMainWindowEnd || cfg.nightMainWindowStart)
+    if (windowEnd && now > windowEnd && !hasStepToday('nightMain') && !hasStepToday('nightMainSelfHealArmed')) {
+      const delay = rand(5 * 60_000, 10 * 60_000)
+      logStep('nightMainSelfHealArmed', true, `凌晨主阶段窗已过且当日无成功记录，${Math.round(delay / 60000)}分后自动补跑（当日仅排一次）`)
+      const t = setTimeout(() => {
+        void runNightMain({ source: 'schedule' }).catch(e => console.log('[任务][咪咕][pipeline] 凌晨主阶段自愈补跑异常:', e?.message || e))
+      }, delay)
+      if (typeof t.unref === 'function') t.unref()
+    }
+  }
+  //    7b) qsq/comment 欠账自愈：查当日 dailyTask 账本，有未完成才补；账本幂等 + armed 防重启反复推迟
+  if ((cfg.qsqEnabled || cfg.commentEnabled) && cfg.dailyWindowStart === '') {
+    try {
+      const dtLedger = JSON.parse(fs.readFileSync(path.join(getMusicAccountDataDir(), 'migu-dailytask-ledger.json'), 'utf8'))
+      const done: any[] = (dtLedger.days && dtLedger.days[bjDayKey()]) || []
+      const accounts = store.getCookies('mg')
+      const neededKinds = [cfg.qsqEnabled ? 'qsq' : null, cfg.commentEnabled ? 'comment' : null].filter(Boolean) as string[]
+      const missing = accounts.some(it => neededKinds.some(k => !done.some((e: any) => e.ok && e.kind === k && e.itemId === it.id)))
+      if (missing && !hasStepToday('dailyKindsSelfHealArmed')) {
+        const windowEnd = hhmmMin(cfg.nightMainWindowEnd || cfg.nightMainWindowStart)
+        if (windowEnd && now > windowEnd) {
+          const delay = rand(5 * 60_000, 10 * 60_000)
+          logStep('dailyKindsSelfHealArmed', true, `当日 qsq/comment 账本有未完成，${Math.round(delay / 60000)}分后自动补跑（状态驱动、账本幂等）`)
+          const t = setTimeout(() => {
+            void runStandaloneDailyKinds().catch(e => console.log('[任务][咪咕][pipeline] 日常协议任务自愈补跑异常:', e?.message || e))
+          }, delay)
+          if (typeof t.unref === 'function') t.unref()
+        }
+      }
+    } catch (e: any) {
+      console.log('[任务][咪咕][pipeline] 日常协议欠账检查异常:', e?.message || e)
+    }
+  }
   console.log(`[任务][咪咕][pipeline] 已排程 ${JSON.stringify(Object.fromEntries(Object.entries(scheduledTimes).map(([k, v]) => [k, v ? new Date(v + 8 * 3600_000).toISOString().slice(11, 16) + 'BJ' : null])))}`)
 }
 
@@ -784,6 +905,7 @@ export async function runMiguPipeManual(action: string, opts: { itemId?: string 
       return { summary: out }
     }
     case 'video': await runGfVideoForAccounts(); return { summary: ['国风视频处理完成'] }
+    case 'dailyKinds': return await runStandaloneDailyKinds()
     case 'claimAll': {
       const items = store.getCookies('mg').filter(i => !opts.itemId || i.id === opts.itemId)
       const out: ClaimAllResult[] = []

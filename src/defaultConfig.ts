@@ -144,6 +144,16 @@ const config: LX.Config = {
   'musicAccount.kg.h5Claim.minGapSeconds': 300,
   'musicAccount.kg.h5Claim.maxLevelsPerRun': 6,
 
+  // 酷狗标准版福利红卡 2238（看视频领 1 天豪华 VIP，纯协议，taskid=2238 / gift_id=3518）：
+  // 三道闸（本地账本 → task/info 权威闸 → exchange_status==1 && is_ok==1 硬闸）；
+  // 风控立停当日整线、凭据失效不漏号、瞬时失败重试 1 次，默认开（2027-01-02 上线）。
+  'musicAccount.kg.redCard.enabled': true,
+  'musicAccount.kg.redCard.startHour': 9,
+  'musicAccount.kg.redCard.jitterMaxSeconds': 1800,
+  'musicAccount.kg.redCard.accountGapMinSeconds': 60,
+  'musicAccount.kg.redCard.accountGapMaxSeconds': 600,
+  'musicAccount.kg.redCard.submitIntervalSec': 4,
+
   // 咪咕 AI豆兑换 1 天天籁体验会员（2026-12-28 真机签名逐字节对拍）：
   // 先读 /act-jbzx/song-task/v2.0 攒豆数，够 minBeans 再查 prize-and-status，最后打 member/redeem。
   'musicAccount.mg.aiBean.enabled': false, // 自动兑换总开关（默认关，需手动打开）

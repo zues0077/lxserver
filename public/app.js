@@ -5430,6 +5430,8 @@ class App {
             this._mgAiBeanState = data.mgAiBeanState || {};
             this._mgDailyTask = data.mgDailyTask || {};
             this._kgH5Claim = data.kgH5Claim || {};
+            this._kgRedCard = data.kgRedCard || {};
+            this._kgRedCardState = data.kgRedCardState || {};
             this._mgDailyTask.mgPipe = data.mgPipe || null;
             this.renderMusicAccounts(data.accounts || [], data.health || null);
             this.fillMusicAccountCheckSchedule(data.healthCheck || null);
@@ -6140,6 +6142,48 @@ class App {
                    </div>`
                 : '';
 
+            // 酷狗标准版福利红卡 2238：每日看视频领 1 天豪华 VIP（纯协议，taskid=2238 / gift_id=3518）
+            const rc = this._kgRedCard || {};
+            const rcState = this._kgRedCardState || {};
+            const rcAccounts = Array.isArray(rcState.accounts) ? rcState.accounts : [];
+            const rcRow = (acc) => {
+                const mark = acc.claimedToday ? '✅今日已领' : (acc.task && acc.task.exchange_status === 2 ? '✅已领(平台)' : '⏳待领');
+                const vipEnd = acc.vip && acc.vip.vip_end_time;
+                const vip = acc.vip && acc.vip.is_vip === 1
+                    ? `· 豪华VIP至 ${vipEnd}` : (acc.vip && acc.vip.error ? `· VIP查询失败` : '');
+                const err = acc.error ? `· ❌${acc.error}` : '';
+                return `<div>· ${this.escapeHtml(acc.label || acc.itemId)}：${mark}${vip}${err}</div>`;
+            };
+            const kgRedCardSection = isKg
+                ? `<div class="music-acc-section">
+                       <div class="music-acc-section-title"><span>福利红卡 1 天豪华 VIP · 酷狗标准版</span></div>
+                       <div class="music-acc-auto-grid">
+                           <label class="music-acc-auto-field music-acc-auto-field--switch"
+                               title="每日自动看视频领 1 天豪华 VIP（taskid=2238）。默认开；风控/凭据失效自动熔断当日整线，次日恢复">
+                               <input type="checkbox" id="kg-rc-enabled" ${rc.enabled === true ? 'checked' : ''}
+                                   onchange="app.saveKugouRedCard()"> 启用福利红卡自动领取
+                           </label>
+                           <label class="music-acc-auto-field" title="每日自动领取的开始小时（0~23，北京时间，实际执行再加 0~30 分钟抖动）">开始小时
+                               <input type="number" id="kg-rc-start-hour" min="0" max="23" step="1" value="${typeof rc.startHour === 'number' ? rc.startHour : 9}"
+                                   onchange="app.saveKugouRedCard()">
+                           </label>
+                           <label class="music-acc-auto-field" title="多账号之间最小间隔秒（5~3600）">账号间隔下限（秒）
+                               <input type="number" id="kg-rc-gap-min" min="5" max="3600" step="1" value="${typeof rc.accountGapMinSeconds === 'number' ? rc.accountGapMinSeconds : 60}"
+                                   onchange="app.saveKugouRedCard()">
+                           </label>
+                           <label class="music-acc-auto-field" title="多账号之间最大间隔秒（5~7200）">账号间隔上限（秒）
+                               <input type="number" id="kg-rc-gap-max" min="5" max="7200" step="1" value="${typeof rc.accountGapMaxSeconds === 'number' ? rc.accountGapMaxSeconds : 600}"
+                                   onchange="app.saveKugouRedCard()">
+                           </label>
+                       </div>
+                       <div class="music-acc-auto-actions">
+                           <button type="button" class="btn-primary" onclick="app.claimKugouRedCardNow(this)">立即领取一次</button>
+                       </div>
+                       <div class="music-acc-auto-tip" id="kg-rc-state">${rcAccounts.length ? rcAccounts.map(rcRow).join('') : '无账号或尚未读状态；先刷新页面读取。'}${rcState.breaker && rcState.breaker.tripped ? `<div>⚠️ 当日熔断：${this.escapeHtml(rcState.breaker.reason || '')}（次日自动恢复）</div>` : ''}</div>
+                       <div class="music-acc-auto-tip">领取链路：task/info 闸 → submit（看视频档）→ gift/excharge 兑换（coins 取服务端原值）→ vipinfoV2 核实。账本 14 天滚动、幂等闸防重复；详细过程（三道闸/失败分型/熔断）见服务器日志。</div>
+                   </div>`
+                : '';
+
             // 咪咕卡片内的 AI豆兑换设置区：攒够豆自动兑 1 天天籁体验会员
             const mgBean = this._mgAiBean || {};
             const mgBeanCfg = mgBean.config || {};
@@ -6513,6 +6557,7 @@ class App {
                 miguPlaybackSection,
                 kgCheckInSection,
                 kgH5ClaimSection,
+                kgRedCardSection,
                 mgBeanSection,
                 mgDailyTaskSection,
                 mgPipeSection,
@@ -7900,6 +7945,38 @@ class App {
         finally { if (btn) btn.disabled = false; }
     }
 
+    /** 酷狗标准版福利红卡 2238：保存设置（开关/开始小时/账号间隔） */
+    async saveKugouRedCard() {
+        const numOf = (id, def) => {
+            const el = document.getElementById(id);
+            if (!el || String(el.value).trim() === '') return def;
+            const n = Number(el.value);
+            return Number.isFinite(n) ? n : def;
+        };
+        const body = {
+            kgRedCardEnabled: !!(document.getElementById('kg-rc-enabled') || {}).checked,
+            kgRedCardStartHour: numOf('kg-rc-start-hour', 9),
+            kgRedCardAccountGapMinSeconds: numOf('kg-rc-gap-min', 60),
+            kgRedCardAccountGapMaxSeconds: numOf('kg-rc-gap-max', 600),
+        };
+        try {
+            await this.request('/api/music/accounts/config', { method: 'POST', body: JSON.stringify(body) });
+            showSuccess('已保存，酷狗标准版福利红卡按新设置执行');
+        } catch (e) { showError(`保存失败：${e.message}`); }
+    }
+
+    /** 酷狗标准版福利红卡 2238：手动领一次（遍历全账号，间隔内置随机） */
+    async claimKugouRedCardNow(btn) {
+        if (btn) btn.disabled = true;
+        try {
+            const res = await this.request('/api/music/accounts/kg/red-card-2238/claim', { method: 'POST', body: '{}' });
+            const d = (res && res.data) || {};
+            const lines = (d.results || []).map(r => `${r.itemId}: ${r.message || r.result}`);
+            showSuccess([d.message || '红卡领取完成', ...lines].join('\n'));
+        } catch (e) { showError(`领取失败：${e.message}`); }
+        finally { if (btn) btn.disabled = false; }
+    }
+
     /** 手动签到一次 */
     async claimKugouStdCheckInNow(btn) {
         if (btn) btn.disabled = true;
@@ -8265,6 +8342,42 @@ class App {
         } finally {
             if (btn) { btn.disabled = false; btn.textContent = old || '发送测试消息'; }
         }
+    }
+
+    /** 告警中心：读当前冷却/静默条目 */
+    async loadNotifyAgg() {
+        const box = document.getElementById('notify-agg-list');
+        if (!box) return;
+        try {
+            const res = await this.request('/api/music/accounts/notify/agg');
+            const d = (res && res.data) || { items: [] };
+            const items = d.items || [];
+            if (!items.length) {
+                box.textContent = `当前无冷却/静默告警（今日已推送 ${d.dailyPushCount || 0} 条）`;
+                return;
+            }
+            box.innerHTML = `<div>今日已推送 ${d.dailyPushCount || 0} 条，冷却 ${d.cooldownMinutes || 30} 分钟</div>` +
+                items.map(it => {
+                    const label = (this.NOTIFY_LABELS || {})[it.category] || it.category || '-';
+                    const until = new Date(it.until).toLocaleString();
+                    return `<div style="display:flex;gap:8px;align-items:center;margin-top:4px;padding:4px 6px;background:rgba(128,128,128,.1);border-radius:4px;">
+                        <span>${this.escapeHtml(label)} · ${this.escapeHtml(it.title)}（已吞 ${it.count || 0} 条${it.muted ? ' · 已静默' : ''}，至 ${until}）</span>
+                        ${it.muted ? '' : `<button type="button" class="btn-secondary" style="padding:2px 8px;font-size:11px" data-cat="${this.escapeHtml(it.category || '')}" data-title="${this.escapeHtml(it.title)}" onclick="app.muteNotifyAlert(this)">已阅</button>`}
+                    </div>`;
+                }).join('');
+        } catch (e) { box.textContent = `读取失败：${e.message || e}`; }
+    }
+
+    /** 告警中心：标记已阅 → 同类静默至次日 08:00 */
+    async muteNotifyAlert(btn) {
+        try {
+            await this.request('/api/music/accounts/notify/mute', {
+                method: 'POST',
+                body: JSON.stringify({ category: btn.dataset.cat || '', title: btn.dataset.title || '' }),
+            });
+            showSuccess('已阅，同类告警静默至次日 08:00');
+            await this.loadNotifyAgg();
+        } catch (e) { showError(`操作失败：${e.message || e}`); }
     }
 
     async saveNeteaseBenefits(btn) {

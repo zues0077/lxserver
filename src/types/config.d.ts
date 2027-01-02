@@ -391,6 +391,18 @@ declare namespace LX {
     /** 单次调用最多连领几档 */
     'musicAccount.kg.h5Claim.maxLevelsPerRun'?: number
 
+    /** 酷狗标准版福利红卡 2238（看视频领 1 天豪华 VIP，纯协议）：总开关（默认 true） */
+    'musicAccount.kg.redCard.enabled'?: boolean
+    /** 每天起跑小时（0-23，北京时间；错开签到 8:05 / h5Claim 8:00） */
+    'musicAccount.kg.redCard.startHour'?: number
+    /** 起跑随机偏移上限（秒） */
+    'musicAccount.kg.redCard.jitterMaxSeconds'?: number
+    /** 多账号随机错峰下限/上限（秒） */
+    'musicAccount.kg.redCard.accountGapMinSeconds'?: number
+    'musicAccount.kg.redCard.accountGapMaxSeconds'?: number
+    /** submit 档位间隔（秒） */
+    'musicAccount.kg.redCard.submitIntervalSec'?: number
+
     /** 咪咕 AI豆自动兑换 1 天天籁体验会员：总开关（默认 false） */
     'musicAccount.mg.aiBean.enabled'?: boolean
     /** 自动兑换阈值（豆数，默认 5） */

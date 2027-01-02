@@ -202,7 +202,7 @@ function pickComment(itemId: string): string {
 
 // ───────────────────────── 单项任务 ─────────────────────────
 
-interface TaskResult { ok: boolean; code?: string; detail?: string; commentId?: string; respHeaders?: Record<string, any> }
+interface TaskResult { ok: boolean; code?: string; detail?: string; commentId?: string; protocolRejected?: boolean; respHeaders?: Record<string, any> }
 
 // task-report / comment 响应都可能 Set-Cookie 下发新 pacmtoken，统一在编排层续票
 function renewCookie(itemId: string, cookie: string, headers: Record<string, any>): void {
@@ -308,7 +308,7 @@ async function gfQuery(cookie: string): Promise<Record<string, GfTaskState>> {
 async function gfClaim(cookie: string, kind: 'gfdd-song' | 'gfdd-video', itemId?: string): Promise<TaskResult> {
   const endpoint = 'inner-task-report'
   const who = itemId || cookie.slice(-24)
-  // 风控线级闸：当日该号领奖端点已被 200011 标记（或账号已熔断）——直接跳过，不再触碰
+  // 风控线级闸：仅当账号/端点被真实风控码封禁时拦截；200011 已降级为协议端点拒绝码，不在此列
   const gate = riskLineGate('mg', who, endpoint)
   if (gate.blocked) return { ok: false, code: 'risk_blocked', detail: gate.reason || '领奖通道当日已被风控标记，跳过' }
   const st = (await gfQuery(cookie))[kind]
@@ -330,8 +330,18 @@ async function gfClaim(cookie: string, kind: 'gfdd-song' | 'gfdd-video', itemId?
   if (code === '299999') {
     return { ok: true, code: 'already', detail: `taskId=${taskId} 已下架（299999），当日跳过` }
   }
-  // 2027-01-01 纠偏：200011 等所有非 0 失败码一律如实记录平台返回的原始 info（及必要 data 摘要），
-  // 不再把 200011 硬编码写成「账户异常」而丢掉平台原话；是否重试交给下一次查询的 time/rceiveTime 判断。
+  // 200011 是国风协议领奖端点的统一拒绝码（非风控，native+V005+activityId 实测同样返回），
+  // 中性文案记录，不透传平台「账户异常已被封禁」误导日志/告警；是否重试由上层冷却/待领标记决定。
+  if (code === '200011') {
+    return {
+      ok: false,
+      code,
+      protocolRejected: true,
+      respHeaders: (res as any)?.headers || {},
+      detail: `taskId=${taskId} 国风协议领奖端点拒绝（非风控，需 App 手动领取） code=200011`,
+    }
+  }
+  // 其余非 0 码如实记录平台原始 info（及必要 data 摘要），是否重试交给下一次查询的 time/rceiveTime 判断。
   return {
     ok: res?.statusCode === 200 && code === '000000',
     code,

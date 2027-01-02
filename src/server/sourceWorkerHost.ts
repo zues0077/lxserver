@@ -8,6 +8,7 @@
 
 import { Worker } from 'worker_threads'
 import * as path from 'path'
+import * as fs from 'node:fs'
 import { isThrottled } from './sourceGovernor'
 import {
     type MainToWorkerMessage,
@@ -25,6 +26,8 @@ import {
 
 const WORKER_START_TIMEOUT_MS = 20000
 const MAX_WORKER_FAILURES = 2
+const fallbackLogAt = new Map<string, number>()
+const BURNT_FILE = '/server/data/worker-burnt.json'
 
 const keyOf = (owner: string, id: string) => `${owner}_${id}`
 const readConfig = (): Record<string, any> => (global as any).lx?.config || {}
@@ -48,7 +51,20 @@ export class WorkerPolicy {
     constructor(
         private readonly cfg: () => Record<string, any> = readConfig,
         private readonly throttled: (owner: string, id: string) => boolean = isThrottled,
-    ) { }
+    ) {
+        // 进程启动时恢复已熔断名单（避免每次重启都重新踩 2 次超时才熔断）
+        try {
+            const arr = JSON.parse(fs.readFileSync(BURNT_FILE, 'utf8'))
+            if (Array.isArray(arr)) for (const k of arr) if (typeof k === 'string') this.disabledKeys.add(k)
+        } catch { /* 首次运行无文件 */ }
+    }
+
+    persistBurnt(): void {
+        try {
+            fs.writeFileSync(BURNT_FILE + '.tmp', JSON.stringify([...this.disabledKeys], null, 2))
+            fs.renameSync(BURNT_FILE + '.tmp', BURNT_FILE)
+        } catch { /* 忽略落盘失败，不影响进程内熔断 */ }
+    }
 
     get enabled(): boolean {
         return configBool(this.cfg(), 'customSource.governor.worker.enabled', true)
@@ -94,6 +110,7 @@ export class WorkerPolicy {
         this.failures.set(key, n)
         if (n >= MAX_WORKER_FAILURES) {
             this.disabledKeys.add(key)
+            this.persistBurnt()
             return true
         }
         return false
@@ -105,6 +122,7 @@ export class WorkerPolicy {
         this.workerKeys.delete(key)
         this.disabledKeys.delete(key)
         this.failures.delete(key)
+        this.persistBurnt()
     }
     /** 仅供单测与运维自检：当前被放进 worker 的源。 */
     snapshot(): { workerKeys: string[]; disabledKeys: string[] } {
@@ -112,6 +130,7 @@ export class WorkerPolicy {
     }
     resetForTest(): void {
         this.workerKeys.clear(); this.disabledKeys.clear(); this.failures.clear()
+        this.persistBurnt()
     }
 }
 
@@ -322,7 +341,14 @@ export async function tryWorkerCall(info: WorkerSourceInfo, action: string, sour
         // 原样抛给上层换源，不熔断、不回退重跑同一份脚本。
         if (!decision.countFailure) return { handled: true, error: err }
         const burnt = workerPolicy.noteFailure(info.owner, info.id)
-        console.warn(`[自定义源-worker] ${info.name} 调用失败（${err.message}）${burnt ? '，已停用该源的 worker' : ''}${decision.fallback ? '，回退主线程' : ''}`)
+        const fallbackLogKey = `${info.owner}_${info.id}`
+        const now = Date.now()
+        const lastLog = fallbackLogAt.get(fallbackLogKey) || 0
+        const noisyFallback = decision.fallback && now - lastLog < 3600_000
+        if (!noisyFallback) fallbackLogAt.set(fallbackLogKey, now)
+        if (!noisyFallback) {
+            console.warn(`[自定义源-worker] ${info.name} 调用失败（${err.message}）${burnt ? '，已停用该源的 worker' : ''}${decision.fallback ? '，回退主线程' : ''}`)
+        }
         if (burnt) dropHost(info.owner, info.id)
         if (decision.fallback) return { handled: false, error: err }
         return { handled: true, error: err }
