@@ -28,7 +28,7 @@ import { riskAccountGate, riskLineGate } from './riskGuard'
 import { notify } from './notify.js'
 import { fetchMiguAiBeanTasks, fetchMiguAiBeanBalance, claimMiguTierRewards, phoneFromLabel } from './miguAiBean'
 import { claimMiguAiBean, runMiguDailySigns } from './miguAiBeanSchedule'
-import { runMgProtocolDailyKind, claimMiguGfTask, queryMiguGfTasks } from './dailyTask'
+import { runMgProtocolDailyKind, claimMiguGfTask, queryMiguGfTasks, markGfProtocolReject } from './dailyTask'
 
 const LEDGER_FILE = 'migu-pipeline-ledger.json'
 const TIMEOUT = 15000
@@ -327,6 +327,7 @@ export async function claimAllClaimable(itemId: string, opts: { source?: 'schedu
         const r = await claimMiguGfTask(k, itemId, opts.source || 'schedule')
         if (r.code === '200011') {
           gfRejectMark(itemId, k, st, r.code)
+          markGfProtocolReject(itemId, k, r.code)
           out.details.push(`${k}: 待 App 手领（协议端点拒绝 200011，非风控，30min 后或满额进展时自动重试）`)
         } else {
           if (r.ok && r.code !== 'not_full') gfRejectClear(itemId, k)

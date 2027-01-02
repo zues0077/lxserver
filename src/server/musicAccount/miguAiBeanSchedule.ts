@@ -16,7 +16,7 @@ import { request, withTimeout } from './http'
 import { fetchMiguAiBeanTasks, fetchMiguAiBeanBalance, redeemMiguAiBean, claimMiguTierRewards, type MiguAiBeanRedeemResult, type MiguAiBeanState as MiguTaskState, phoneFromLabel } from './miguAiBean'
 import { mergePacmToken, pickPacmTokenFromHeaders } from './resolvers/migu'
 import { riskAccountGate, riskLineGate, riskObserve, extractRiskCode, getRiskState } from './riskGuard'
-import { gfQueryForState } from './dailyTask'
+import { gfQueryForState, getGfProtocolRejectToday } from './dailyTask'
 
 export interface MiguAiBeanConfig {
   enabled: boolean
@@ -131,7 +131,7 @@ export interface MiguAiBeanState {
 export interface MgDetailState {
   sign: Array<{ kind: string; ok: boolean; skipped?: string; reason?: string; at?: number }>
   daily: Array<{ kind: string; ok: boolean; code?: string; reason?: string; at?: number }>
-  gf: Array<{ taskId: string; time: number; needTime: number; rceiveTime: number; claimed: boolean }>
+  gf: Array<{ taskId: string; time: number; needTime: number; rceiveTime: number; claimed: boolean; protocolRejected?: boolean; rejectCode?: string }>
   risk: ReturnType<typeof getRiskState>
 }
 
@@ -147,13 +147,15 @@ function readDailyTaskLedgerToday(): Array<any> {
 }
 
 /** 国风两任务只读快照（query-tasks 本就只读；失败静默返回空数组，不影响整体） */
-async function readGfSnapshot(cookie: string): Promise<MgDetailState['gf']> {
+async function readGfSnapshot(cookie: string, itemId?: string): Promise<MgDetailState['gf']> {
   try {
     const st = await gfQueryForState(cookie)
+    const rejected = itemId ? getGfProtocolRejectToday(itemId) : {}
     return ['gfdd-song', 'gfdd-video'].map(k => {
       const s = st[k]
+      const rj = rejected[k]
       return s
-        ? { taskId: k, time: s.time, needTime: 1200000, rceiveTime: s.rceiveTime, claimed: s.rceiveTime > 0 }
+        ? { taskId: k, time: s.time, needTime: 1200000, rceiveTime: s.rceiveTime, claimed: s.rceiveTime > 0, ...(rj ? { protocolRejected: true, rejectCode: rj.code } : {}) }
         : { taskId: k, time: 0, needTime: 1200000, rceiveTime: 0, claimed: false }
     })
   } catch { return [] }
@@ -174,7 +176,7 @@ export async function getMiguAiBeanState(itemId?: string): Promise<MiguAiBeanSta
     const detailItemId = prim?.id || itemId || 'primary'
     // 只读明细并行取：国风快照（H5 query-tasks）+ 日常/签到账本
     const [gfSnap] = await Promise.all([
-      primaryCookie ? readGfSnapshot(primaryCookie) : Promise.resolve([]),
+      primaryCookie ? readGfSnapshot(primaryCookie, detailItemId) : Promise.resolve([]),
     ])
     const signLedger = todayEntries().filter(e => e.kind === 'sign-ninan' || e.kind === 'sign-aibean')
     const dailyLedger = readDailyTaskLedgerToday().filter(e => !e.itemId || e.itemId === detailItemId)

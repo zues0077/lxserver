@@ -676,6 +676,24 @@ export function scheduleNextDailyTask(): void {
 
 export function rescheduleDailyTask(): void { scheduleNextDailyTask() }
 
+// ───────────────────────── 国风 200011 协议拒绝登记（供面板气泡显示「待 App 手领」） ─────────────────────────
+/** 当日国风领奖被 200011 拒绝的登记（内存态，跨天/领取成功即失效；pipeline 领取时登记，气泡读） */
+const gfProtocolReject: Record<string, { kind: string; code: string; at: number }> = {}
+/** pipeline 领取遇 200011 时登记（非风控拒绝码，协议端点打不进，需 App 手领） */
+export function markGfProtocolReject(itemId: string, kind: string, code: string): void {
+  gfProtocolReject[`${bjDayKey()}|${itemId}|${kind}`] = { kind, code, at: Date.now() }
+}
+export function getGfProtocolRejectToday(itemId: string): Record<string, { code: string; at: number }> {
+  const day = bjDayKey()
+  const out: Record<string, { code: string; at: number }> = {}
+  for (const key of Object.keys(gfProtocolReject)) {
+    if (!key.startsWith(`${day}|${itemId}|`)) continue
+    const v = gfProtocolReject[key]
+    out[v.kind] = { code: v.code, at: v.at }
+  }
+  return out
+}
+
 /** 供 miguAiBeanSchedule detail 读国风只读快照（query-tasks 本就只读） */
 export async function gfQueryForState(cookie: string): Promise<Record<string, GfTaskState>> {
   return gfQuery(cookie)
